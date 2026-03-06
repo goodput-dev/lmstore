@@ -37,7 +37,7 @@ from spans(project = "checkout")
 | to traces by trace_id
 | match {
     span(name = "tool.call" and attributes.tool = "browser")
-    -> span(name = "llm.completion" and attributes.model = "fallback") within 30s
+    -> span(name = "llm.completion" and attributes.model = "fallback") within 20s
   }
 | summarize
     count(*) as traces,

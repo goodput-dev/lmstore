@@ -156,11 +156,10 @@ Distributed execution MUST use `async-nng` messaging for coordinator/worker cont
 
 ### NFR-1 Latency targets (interactive)
 
-On warm cache and indexed predicates:
-- p50 <= 1.5s
-- p95 <= 5s
-
-for top-N/debug style queries over last 24h for a single tenant.
+See [Performance Specification](performance.md) for detailed SLOs by query class. Summary targets on warm cache:
+- Indexed lookup (24h): p95 <= 1s
+- Selective search (24h): p95 <= 5s
+- Aggregation (7d): p95 <= 15s
 
 ### NFR-2 Throughput targets (ingest)
 
@@ -197,6 +196,7 @@ The system MUST optimize for object-storage-backed durability with minimal alway
 1. Exact UDF sandbox and security model.
 2. Cross-tenant federation semantics.
 3. Cost-based optimizer details for mixed index + scan plans.
-4. `bf-tree` snapshot/checkpoint and recovery strategy across restarts.
-5. `rkyv` schema evolution and backward compatibility policy for persisted records.
-6. `async-nng` delivery guarantees and retry model for distributed operators.
+4. `rkyv` schema evolution and backward compatibility policy for persisted records.
+5. `async-nng` delivery guarantees and retry model for distributed operators.
+
+Note: `bf-tree` recovery strategy is addressed in [Architecture Specification](architecture.md) section 11.11.

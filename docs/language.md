@@ -52,6 +52,24 @@ watermark    = "watermark" , time_expr , "lag" , duration ;
 project      = "select" , expr_list ;
 sort         = "sort" , sort_key_list ;
 limit        = "limit" , integer ;
+
+arg_list     = arg , { "," , arg } ;
+arg          = ident , "=" , expr ;
+param_list   = ident , { "," , ident } ;
+expr_list    = expr , { "," , expr } ;
+agg_list     = agg_expr , { "," , agg_expr } ;
+agg_expr     = agg_func , "(" , expr , ")" , [ "as" , ident ] ;
+sort_key_list= sort_key , { "," , sort_key } ;
+sort_key     = expr , [ "asc" | "desc" ] ;
+bool_expr    = expr ;
+expr         = literal | field_ref | func_call | "(" , expr , ")" | expr , op , expr ;
+pattern_expr = span_match , { "->" , span_match , [ "within" , duration ] } ;
+span_match   = [ ident , ":" ] , "span" , "(" , bool_expr , ")" ;
+time_expr    = field_ref | func_call ;
+duration     = integer , ( "s" | "m" | "h" | "d" ) ;
+integer      = digit , { digit } ;
+tumble       = "tumble" , "(" , duration , ")" ;
+hop          = "hop" , "(" , duration , "," , duration , ")" ;
 ```
 
 ## 5. Expressions
@@ -65,11 +83,16 @@ limit        = "limit" , integer ;
 - `link.<attr>`
 - `trace:<intrinsic>` (e.g. `trace:duration`, `trace:rootName`, `trace:rootService`)
 
+Trace intrinsics use colon notation to distinguish computed trace-level properties from span field paths.
+
 ### 5.2 Predicate operators
 
 - Comparison: `=`, `!=`, `<`, `<=`, `>`, `>=`
 - Logical: `and`, `or`, `not`
 - Set/text: `in`, `includes`, `matches`
+  - `expr in (value1, value2, ...)` - set membership
+  - `array_field includes value` - array contains element
+  - `string_field matches "regex"` - regex match
 
 ### 5.3 Null behavior
 
@@ -84,13 +107,26 @@ LMQL examples and conformance tests MUST use explicit scoped paths.
 - Avoid unscoped shorthands such as bare `ts`, `duration_ms`, or `attrs.*` in normative examples.
 Exception: inside `span(...)` match predicates, field names are implicitly span-scoped.
 
+### 5.5 Built-in functions
+
+#### Time functions
+- `now()` - current timestamp
+- `day(timestamp)` - extract day from timestamp
+- `hour(timestamp)` - extract hour from timestamp
+
+#### Aggregation functions
+- `count(*)` - count rows
+- `count(expr)` - count non-null values
+- `sum(expr)`, `avg(expr)`, `min(expr)`, `max(expr)` - basic aggregations
+- `p50(expr)`, `p95(expr)`, `p99(expr)` - percentile functions
+
 ## 6. Trace-structural semantics
 
 LMQL introduces trace match expressions.
 
 ```lmql
 match {
-  span(<predA>) -> span(<predB>) within 30s
+  span(<predA>) -> span(<predB>) within 20s
 }
 ```
 
@@ -111,11 +147,13 @@ These operate within trace scope unless otherwise specified.
 3. Sequence operator `->` enforces timestamp order by default; explicit parent/child constraints are separate predicates.
 4. `within <duration>` applies to adjacent sequence terms unless grouped.
 5. A trace matches only if the full pattern is satisfied.
+6. Self-referential bindings (`a: span(... and a.field ...)`) are evaluated with the binding available within its own predicate scope for cross-field correlation.
+7. Bound span variables (`p`, `c`, etc.) provide direct access to span fields without the `span.` prefix (e.g., `p.name` instead of `p.span.name`).
 
 ## 7. Reuse and parameterization
 
 ```lmql
-let high_latency(threshold_ms) = span(name = "llm.completion" and span.duration_ms > threshold_ms);
+let high_latency(threshold_ms) = span(name = "llm.completion" and duration_ms > threshold_ms);
 
 from traces(project = "support")
 | where exists high_latency(1500)
