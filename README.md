@@ -19,6 +19,7 @@ This repository currently contains the LMQL specification set.
 - [Architecture](docs/architecture.md)
 - [Performance and SLOs](docs/performance.md)
 - [Research and references](docs/research.md)
+- [Implementation roadmap](docs/roadmap.md)
 
 ## What LMQL adds beyond BTQL-style pipelines
 
