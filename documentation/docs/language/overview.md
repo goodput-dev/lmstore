@@ -1,0 +1,89 @@
+# Language Overview
+
+LMQL (Language for Monitoring Query Language) is a trace-native query language designed for AI observability systems.
+
+## Design Principles
+
+1. **Trace-Native** - Relationships inside traces (parent/child, ordering) are first-class concepts
+2. **Explicit Shapes** - Type transitions between stream types are visible and checked
+3. **Composable** - Queries are reusable and parameterizable
+4. **Performance-Aware** - Users can predict and inspect execution behavior
+
+## Core Entities
+
+LMQL operates on OpenTelemetry-aligned entities:
+
+| Entity | Description |
+|--------|-------------|
+| **Span** | A unit of work with name, timestamps, attributes, and relationships |
+| **Trace** | A rooted tree of causally related spans sharing a trace ID |
+| **Event** | A timestamped annotation attached to a span |
+| **Link** | A causal reference to another span |
+
+## Stream Types
+
+LMQL uses three stream types to represent query state:
+
+### SpanStream
+
+A row-like stream of individual spans. This is the default stream type when querying `from spans()`.
+
+```lmql
+from spans()                     -- SpanStream
+| where span.duration_ms > 100   -- Still SpanStream
+| select span.name, span.duration_ms
+```
+
+### TraceStream
+
+A grouped stream keyed by `trace_id` with span collections. Created by `from traces()` or `to traces`.
+
+```lmql
+from spans()
+| to traces              -- Converts SpanStream to TraceStream
+| where trace.span_count > 5
+```
+
+### TableStream
+
+An aggregated/tabular projection. Created by `summarize`.
+
+```lmql
+from spans()
+| summarize count() by span.name    -- Converts to TableStream
+| sort count desc
+```
+
+## Query Structure
+
+LMQL uses left-to-right pipeline stages:
+
+```lmql
+from spans(project = "myapp")    -- Source
+| where span.start_time > ago(1h) -- Filter
+| to traces                       -- Shape transition
+| summarize count() by trace.root_service  -- Aggregate
+| sort count desc                 -- Sort
+| limit 10                        -- Limit
+```
+
+### Pipeline Operators
+
+| Operator | Input Type | Output Type | Description |
+|----------|------------|-------------|-------------|
+| `from spans()` | - | SpanStream | Start with spans |
+| `from traces()` | - | TraceStream | Start with traces |
+| `where` | Any | Same | Filter rows |
+| `select` | Any | Same | Project columns |
+| `to traces` | SpanStream | TraceStream | Group by trace |
+| `summarize` | Span/Trace | TableStream | Aggregate |
+| `sort` | Any | Same | Order rows |
+| `limit` | Any | Same | Limit rows |
+| `match` | TraceStream | TraceStream | Pattern match |
+
+## Next Steps
+
+- [Queries](queries.md) - Query syntax details
+- [Operators](operators.md) - Comparison and logical operators
+- [Functions](functions.md) - Aggregation and utility functions
+- [Pattern Matching](patterns.md) - Structural pattern matching
