@@ -64,6 +64,59 @@ service:
 - **Performance-first** — `EXPLAIN` and `PROFILE` as language primitives with predictable pushdown behavior
 - **OpenTelemetry native** — OTLP gRPC and HTTP ingestion with semantic convention support
 
+## Why LMQL?
+
+LMQL is the **query language built specifically for AI observability**. While general-purpose databases and APM tools treat traces as logs or tables, LMQL understands trace structure natively.
+
+### Key Differentiators
+
+| Capability | LMQL | Traditional Tools |
+|------------|------|-------------------|
+| **Structural Patterns** | Native `match { a -> b }` syntax | Complex JOINs or custom code |
+| **Typed Stream Shapes** | Explicit SpanStream/TraceStream/TableStream | Implicit, error-prone |
+| **Sequence Operators** | `->` (followed-by), `within` constraints | Manual timestamp logic |
+| **Performance Visibility** | `EXPLAIN`/`PROFILE` as language primitives | Bolt-on, if available |
+| **Cost Model** | Object-storage native, scale-to-zero | Always-on compute |
+
+### Built for AI/LLM Debugging
+
+LMQL excels at the queries AI engineers need most:
+
+```lmql
+-- Find traces where a tool failed and triggered model fallback
+from spans(project = "agent")
+| to traces by trace_id
+| match {
+    span(name = "tool.call" and status = "error")
+    -> span(name = "llm.completion" and attributes.model = "fallback")
+    within 30s
+  }
+```
+
+This query is **4 lines in LMQL**. In SQL, it requires complex self-joins, window functions, and careful timestamp handling — typically 25+ lines.
+
+### Comparison with Alternatives
+
+| vs. | LMQL Advantage |
+|-----|----------------|
+| **Braintrust** | Real-time queries, structural patterns, streaming alerts |
+| **ClickHouse** | Trace-native semantics, no complex JOINs for patterns |
+| **Datadog** | Query depth, cost efficiency, open source |
+| **Honeycomb** | Deterministic patterns, explicit stream shapes |
+
+See the full [Comparison Guide](https://lmql.dev/comparison/) for detailed analysis.
+
+## Use Cases
+
+LMQL includes ready-to-use queries for common AI/LLM debugging scenarios:
+
+- **[Tool Call Failures](https://lmql.dev/use-cases/tool-call-failures/)** — Find failures, retries, and abandonment patterns
+- **[Model Fallbacks](https://lmql.dev/use-cases/fallback-detection/)** — Detect GPT-4 → GPT-3.5 fallback chains
+- **[Latency Analysis](https://lmql.dev/use-cases/latency-analysis/)** — Break down prompt-to-response time
+- **[Agent Root Cause](https://lmql.dev/use-cases/agent-root-cause/)** — Debug complex agent failures
+
+Browse all [Use Cases](https://lmql.dev/use-cases/).
+
 ## Example
 
 Find traces where a browser tool call was followed by a fallback LLM completion:

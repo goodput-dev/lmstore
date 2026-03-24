@@ -61,6 +61,16 @@ nav:
     - Installation: getting-started/installation.md
     - Quickstart: getting-started/quickstart.md
     - Configuration: getting-started/configuration.md
+  - Why LMQL?: comparison.md
+  - Use Cases:
+    - Overview: use-cases/index.md
+    - Tool Call Failures: use-cases/tool-call-failures.md
+    - Fallback Detection: use-cases/fallback-detection.md
+    - Latency Analysis: use-cases/latency-analysis.md
+    - Behavior Anomalies: use-cases/behavior-anomalies.md
+    - Score Regression: use-cases/score-regression.md
+    - Agent Root Cause: use-cases/agent-root-cause.md
+    - Streaming Alerts: use-cases/streaming-alerts.md
   - Language:
     - Overview: language/overview.md
     - Queries: language/queries.md
