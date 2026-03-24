@@ -1,0 +1,277 @@
+//! Segment flusher for persisting segments to storage
+//!
+//! Serializes segments and writes them to object storage, updating the manifest.
+//! Uses rayon for parallel serialization (CPU-bound) and tokio for parallel uploads (IO-bound).
+
+use bytes::Bytes;
+use lmql_core::{Error, Result};
+use lmql_storage::{ManifestManager, ObjectStorage, Segment, SegmentEntry, SegmentMetadata};
+use rayon::prelude::*;
+use std::sync::Arc;
+use tracing::instrument;
+
+/// Intermediate structure holding serialized segment data for parallel upload
+struct SerializedSegment {
+    data: Vec<u8>,
+    storage_key: String,
+    metadata: SegmentMetadata,
+    size_bytes: usize,
+}
+
+/// Statistics from a flush operation
+#[derive(Debug, Default, Clone)]
+pub struct FlushStats {
+    /// Number of segments flushed
+    pub segments: usize,
+    /// Total spans flushed
+    pub spans: usize,
+    /// Total bytes written
+    pub bytes: usize,
+    /// New manifest version
+    pub manifest_version: u64,
+}
+
+/// Segment flusher that writes segments to storage
+pub struct SegmentFlusher {
+    /// Object storage backend
+    storage: Arc<dyn ObjectStorage>,
+
+    /// Manifest manager for atomic commits
+    manifest: Arc<ManifestManager>,
+}
+
+impl SegmentFlusher {
+    /// Create a new segment flusher
+    pub fn new(storage: Arc<dyn ObjectStorage>, manifest: Arc<ManifestManager>) -> Self {
+        Self { storage, manifest }
+    }
+
+    /// Flush a single segment to storage
+    #[instrument(skip(self, segment), fields(segment_id = %segment.metadata.id, span_count = segment.metadata.span_count))]
+    pub async fn flush(&self, segment: Segment) -> Result<FlushStats> {
+        // Serialize the segment
+        let data = segment.serialize()?;
+        let size_bytes = data.len();
+
+        // Get storage key
+        let storage_key = segment.metadata.storage_key();
+
+        // Write to storage
+        self.storage
+            .put(&storage_key, Bytes::from(data))
+            .await?;
+
+        tracing::debug!(
+            storage_key = %storage_key,
+            size_bytes = size_bytes,
+            "wrote segment to storage"
+        );
+
+        // Create manifest entry
+        let entry = SegmentEntry {
+            id: segment.metadata.id,
+            storage_key,
+            created_at: segment.metadata.created_at,
+            span_count: segment.metadata.span_count,
+            min_timestamp: segment.metadata.min_timestamp,
+            max_timestamp: segment.metadata.max_timestamp,
+            size_bytes,
+            projects: segment.metadata.projects.clone(),
+            checksum: segment.metadata.checksum.clone(),
+        };
+
+        // Commit to manifest
+        let manifest_version = self.manifest.commit_segment(entry).await?;
+
+        tracing::info!(
+            manifest_version = manifest_version,
+            "committed segment to manifest"
+        );
+
+        Ok(FlushStats {
+            segments: 1,
+            spans: segment.metadata.span_count,
+            bytes: size_bytes,
+            manifest_version,
+        })
+    }
+
+    /// Flush multiple segments atomically with parallel serialization and upload
+    ///
+    /// Uses rayon for CPU-bound parallel serialization, then tokio for parallel
+    /// I/O uploads to storage. The manifest commit is atomic after all uploads succeed.
+    #[instrument(skip(self, segments), fields(count = segments.len()))]
+    pub async fn flush_batch(&self, segments: Vec<Segment>) -> Result<FlushStats> {
+        if segments.is_empty() {
+            return Ok(FlushStats::default());
+        }
+
+        // Phase 1: Parallel serialization (CPU-bound) using rayon
+        // Each segment is serialized independently
+        let serialized: Vec<Result<SerializedSegment>> = segments
+            .into_par_iter()
+            .map(|segment| {
+                let data = segment.serialize()?;
+                let size_bytes = data.len();
+                let storage_key = segment.metadata.storage_key();
+                Ok(SerializedSegment {
+                    data,
+                    storage_key,
+                    metadata: segment.metadata,
+                    size_bytes,
+                })
+            })
+            .collect();
+
+        // Check for serialization errors and collect successful results
+        let mut prepared = Vec::with_capacity(serialized.len());
+        for result in serialized {
+            prepared.push(result?);
+        }
+
+        // Phase 2: Parallel upload (IO-bound) using tokio
+        let upload_futures: Vec<_> = prepared
+            .into_iter()
+            .map(|seg| {
+                let storage = self.storage.clone();
+                async move {
+                    storage
+                        .put(&seg.storage_key, Bytes::from(seg.data))
+                        .await?;
+
+                    Ok::<_, Error>(SegmentEntry {
+                        id: seg.metadata.id,
+                        storage_key: seg.storage_key,
+                        created_at: seg.metadata.created_at,
+                        span_count: seg.metadata.span_count,
+                        min_timestamp: seg.metadata.min_timestamp,
+                        max_timestamp: seg.metadata.max_timestamp,
+                        size_bytes: seg.size_bytes,
+                        projects: seg.metadata.projects,
+                        checksum: seg.metadata.checksum,
+                    })
+                }
+            })
+            .collect();
+
+        // Wait for all uploads to complete
+        let upload_results = futures::future::join_all(upload_futures).await;
+
+        // Collect successful uploads and aggregate stats
+        let mut entries = Vec::with_capacity(upload_results.len());
+        let mut total_spans = 0;
+        let mut total_bytes = 0;
+
+        for result in upload_results {
+            let entry = result?;
+            total_spans += entry.span_count;
+            total_bytes += entry.size_bytes;
+            entries.push(entry);
+        }
+
+        // Phase 3: Atomic manifest commit
+        let segment_count = entries.len();
+        let manifest_version = self.manifest.commit_segments(entries).await?;
+
+        tracing::info!(
+            segments = segment_count,
+            spans = total_spans,
+            bytes = total_bytes,
+            manifest_version = manifest_version,
+            "committed batch to manifest (parallel)"
+        );
+
+        Ok(FlushStats {
+            segments: segment_count,
+            spans: total_spans,
+            bytes: total_bytes,
+            manifest_version,
+        })
+    }
+
+    /// Get the current manifest version
+    pub async fn manifest_version(&self) -> u64 {
+        self.manifest.current().await.version
+    }
+
+    /// Get the total number of segments in the manifest
+    pub async fn segment_count(&self) -> usize {
+        self.manifest.current().await.segment_count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lmql_core::Span;
+    use lmql_storage::MemoryBackend;
+
+    async fn test_flusher() -> SegmentFlusher {
+        let storage = Arc::new(MemoryBackend::new());
+        let manifest = Arc::new(ManifestManager::new(storage.clone()).await.unwrap());
+        SegmentFlusher::new(storage, manifest)
+    }
+
+    #[tokio::test]
+    async fn test_flush_single_segment() {
+        let flusher = test_flusher().await;
+
+        let spans = vec![
+            Span::new("op1", "project"),
+            Span::new("op2", "project"),
+        ];
+        let segment = Segment::new(spans);
+
+        let stats = flusher.flush(segment).await.unwrap();
+
+        assert_eq!(stats.segments, 1);
+        assert_eq!(stats.spans, 2);
+        assert!(stats.bytes > 0);
+        assert_eq!(stats.manifest_version, 1);
+    }
+
+    #[tokio::test]
+    async fn test_flush_multiple_segments() {
+        let flusher = test_flusher().await;
+
+        // Flush first segment
+        let segment1 = Segment::new(vec![Span::new("op1", "proj")]);
+        flusher.flush(segment1).await.unwrap();
+
+        // Flush second segment
+        let segment2 = Segment::new(vec![Span::new("op2", "proj")]);
+        let stats = flusher.flush(segment2).await.unwrap();
+
+        assert_eq!(stats.manifest_version, 2);
+        assert_eq!(flusher.segment_count().await, 2);
+    }
+
+    #[tokio::test]
+    async fn test_flush_batch() {
+        let flusher = test_flusher().await;
+
+        let segments = vec![
+            Segment::new(vec![Span::new("op1", "proj")]),
+            Segment::new(vec![Span::new("op2", "proj")]),
+            Segment::new(vec![Span::new("op3", "proj")]),
+        ];
+
+        let stats = flusher.flush_batch(segments).await.unwrap();
+
+        assert_eq!(stats.segments, 3);
+        assert_eq!(stats.spans, 3);
+        assert_eq!(stats.manifest_version, 1); // Single atomic commit
+        assert_eq!(flusher.segment_count().await, 3);
+    }
+
+    #[tokio::test]
+    async fn test_flush_empty_batch() {
+        let flusher = test_flusher().await;
+
+        let stats = flusher.flush_batch(vec![]).await.unwrap();
+
+        assert_eq!(stats.segments, 0);
+        assert_eq!(stats.spans, 0);
+        assert_eq!(stats.manifest_version, 0);
+    }
+}

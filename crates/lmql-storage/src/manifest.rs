@@ -1,0 +1,760 @@
+//! Manifest for atomic segment commits
+//!
+//! The manifest tracks all committed segments and provides atomic commit semantics.
+//! Storage layout:
+//! - `manifests/v{version:010}.manifest` - versioned manifest files (rkyv format)
+//! - `manifests/CURRENT` - pointer to latest version
+//!
+//! Features:
+//! - Copy-on-write segments using Arc for efficient cloning
+//! - Secondary indexes for O(1) project and time-range lookups
+
+use chrono::{DateTime, TimeZone, Utc};
+use lmql_core::{Error, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use crate::backend::ObjectStorage;
+use crate::segment::SegmentId;
+use crate::wire::{WireManifest, WireSegmentEntry};
+
+/// Manifest file format version
+pub const MANIFEST_FORMAT_VERSION: u32 = 1;
+
+/// Entry for a segment in the manifest
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SegmentEntry {
+    /// Segment ID
+    pub id: SegmentId,
+
+    /// Storage key for the segment data
+    pub storage_key: String,
+
+    /// Segment creation time
+    pub created_at: DateTime<Utc>,
+
+    /// Number of spans in the segment
+    pub span_count: usize,
+
+    /// Minimum timestamp of spans in segment
+    pub min_timestamp: DateTime<Utc>,
+
+    /// Maximum timestamp of spans in segment
+    pub max_timestamp: DateTime<Utc>,
+
+    /// Size in bytes
+    pub size_bytes: usize,
+
+    /// Projects contained in this segment
+    pub projects: Vec<String>,
+
+    /// SHA-256 checksum of segment data
+    pub checksum: String,
+}
+
+/// Manifest tracking all committed segments
+///
+/// Uses Copy-on-Write (COW) for efficient cloning and secondary indexes
+/// for O(1) lookups by project and time range.
+///
+/// Note: Uses custom serialize/deserialize methods (rkyv-based), not serde.
+#[derive(Clone, Debug)]
+pub struct Manifest {
+    /// Format version for compatibility
+    pub format_version: u32,
+
+    /// Manifest version (monotonically increasing)
+    pub version: u64,
+
+    /// Creation timestamp
+    pub created_at: DateTime<Utc>,
+
+    /// All committed segments (COW with Arc for efficient cloning)
+    segments: Arc<Vec<SegmentEntry>>,
+
+    /// Secondary index: project name -> segment indices
+    /// Rebuilt on load, not persisted
+    project_index: HashMap<String, Vec<usize>>,
+
+    /// Secondary index: min_timestamp_ms -> segment indices
+    /// Uses BTreeMap for efficient range queries
+    time_index: BTreeMap<i64, Vec<usize>>,
+}
+
+impl Default for Manifest {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Manifest {
+    /// Create a new empty manifest
+    pub fn new() -> Self {
+        Self {
+            format_version: MANIFEST_FORMAT_VERSION,
+            version: 0,
+            created_at: Utc::now(),
+            segments: Arc::new(Vec::new()),
+            project_index: HashMap::new(),
+            time_index: BTreeMap::new(),
+        }
+    }
+
+    /// Get immutable reference to segments
+    pub fn segments(&self) -> &[SegmentEntry] {
+        &self.segments
+    }
+
+    /// Get mutable access to segments (COW - clones only if shared)
+    fn segments_mut(&mut self) -> &mut Vec<SegmentEntry> {
+        Arc::make_mut(&mut self.segments)
+    }
+
+    /// Add a segment and update indexes
+    pub fn add_segment(&mut self, entry: SegmentEntry) {
+        let idx = self.segments.len();
+
+        // Update project index
+        for project in &entry.projects {
+            self.project_index
+                .entry(project.clone())
+                .or_default()
+                .push(idx);
+        }
+
+        // Update time index
+        self.time_index
+            .entry(entry.min_timestamp.timestamp_millis())
+            .or_default()
+            .push(idx);
+
+        // Add segment (COW)
+        self.segments_mut().push(entry);
+    }
+
+    /// Add multiple segments and update indexes
+    pub fn add_segments(&mut self, entries: Vec<SegmentEntry>) {
+        for entry in entries {
+            self.add_segment(entry);
+        }
+    }
+
+    /// Remove segments by ID and rebuild indexes
+    pub fn remove_segments_by_id(&mut self, ids: &[SegmentId]) {
+        self.segments_mut().retain(|s| !ids.contains(&s.id));
+        self.rebuild_indexes();
+    }
+
+    /// Rebuild secondary indexes from segments
+    pub fn rebuild_indexes(&mut self) {
+        self.project_index.clear();
+        self.time_index.clear();
+
+        for (idx, segment) in self.segments.iter().enumerate() {
+            // Project index
+            for project in &segment.projects {
+                self.project_index
+                    .entry(project.clone())
+                    .or_default()
+                    .push(idx);
+            }
+
+            // Time index
+            self.time_index
+                .entry(segment.min_timestamp.timestamp_millis())
+                .or_default()
+                .push(idx);
+        }
+    }
+
+    /// Get the storage key for a manifest version
+    pub fn version_key(version: u64) -> String {
+        format!("manifests/v{:010}.manifest", version)
+    }
+
+    /// Get the storage key for the CURRENT pointer
+    pub fn current_key() -> String {
+        "manifests/CURRENT".to_string()
+    }
+
+    /// Get total span count across all segments
+    pub fn total_span_count(&self) -> usize {
+        self.segments().iter().map(|s| s.span_count).sum()
+    }
+
+    /// Get total size in bytes across all segments
+    pub fn total_size_bytes(&self) -> usize {
+        self.segments().iter().map(|s| s.size_bytes).sum()
+    }
+
+    /// Get number of segments
+    pub fn segment_count(&self) -> usize {
+        self.segments.len()
+    }
+
+    /// Find segment entry by ID
+    pub fn find_segment(&self, id: SegmentId) -> Option<&SegmentEntry> {
+        self.segments.iter().find(|s| s.id == id)
+    }
+
+    /// Get segments that may contain data in a time range
+    ///
+    /// Uses time_index for efficient lookups - O(log n + k) where k is result size
+    pub fn segments_in_range(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Vec<&SegmentEntry> {
+        let start_ms = start.timestamp_millis();
+        let end_ms = end.timestamp_millis();
+
+        // Use time index to find candidate segments
+        // We need segments where min_timestamp <= end AND max_timestamp >= start
+        let mut seen = std::collections::HashSet::new();
+        let mut results = Vec::new();
+
+        // Get all segments with min_timestamp <= end_ms
+        for (_, indices) in self.time_index.range(..=end_ms) {
+            for &idx in indices {
+                if seen.insert(idx) {
+                    if let Some(segment) = self.segments.get(idx) {
+                        // Final check: max_timestamp >= start
+                        if segment.max_timestamp.timestamp_millis() >= start_ms {
+                            results.push(segment);
+                        }
+                    }
+                }
+            }
+        }
+
+        results
+    }
+
+    /// Get segments for a specific project - O(1) lookup via index
+    pub fn segments_for_project(&self, project: &str) -> Vec<&SegmentEntry> {
+        self.project_index
+            .get(project)
+            .map(|indices| {
+                indices
+                    .iter()
+                    .filter_map(|&idx| self.segments.get(idx))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Serialize manifest to rkyv bytes
+    pub fn serialize(&self) -> Result<Vec<u8>> {
+        let wire_segments: Vec<WireSegmentEntry> = self
+            .segments()
+            .iter()
+            .map(|s| WireSegmentEntry {
+                id: s.id.to_string(),
+                storage_key: s.storage_key.clone(),
+                created_at_ms: s.created_at.timestamp_millis(),
+                span_count: s.span_count as u32,
+                min_timestamp_ms: s.min_timestamp.timestamp_millis(),
+                max_timestamp_ms: s.max_timestamp.timestamp_millis(),
+                size_bytes: s.size_bytes as u64,
+                projects: s.projects.clone(),
+                checksum: s.checksum.clone(),
+            })
+            .collect();
+
+        let wire = WireManifest {
+            format_version: self.format_version,
+            version: self.version,
+            created_at_ms: self.created_at.timestamp_millis(),
+            segments: wire_segments,
+        };
+
+        wire.to_bytes().map_err(|e| Error::Serialization(e))
+    }
+
+    /// Deserialize manifest from rkyv bytes
+    pub fn deserialize(data: &[u8]) -> Result<Self> {
+        let wire = WireManifest::from_bytes(data)
+            .map_err(|e| Error::Serialization(e))?;
+
+        if wire.format_version != MANIFEST_FORMAT_VERSION {
+            return Err(Error::Serialization(format!(
+                "unsupported manifest version: expected {}, got {}",
+                MANIFEST_FORMAT_VERSION, wire.format_version
+            )));
+        }
+
+        let segments: Vec<SegmentEntry> = wire
+            .segments
+            .into_iter()
+            .map(|ws| {
+                let id = ws.id.parse::<uuid::Uuid>()
+                    .map(SegmentId::from_uuid)
+                    .unwrap_or_else(|_| SegmentId::new());
+
+                SegmentEntry {
+                    id,
+                    storage_key: ws.storage_key,
+                    created_at: Utc
+                        .timestamp_millis_opt(ws.created_at_ms)
+                        .single()
+                        .unwrap_or_else(Utc::now),
+                    span_count: ws.span_count as usize,
+                    min_timestamp: Utc
+                        .timestamp_millis_opt(ws.min_timestamp_ms)
+                        .single()
+                        .unwrap_or_else(Utc::now),
+                    max_timestamp: Utc
+                        .timestamp_millis_opt(ws.max_timestamp_ms)
+                        .single()
+                        .unwrap_or_else(Utc::now),
+                    size_bytes: ws.size_bytes as usize,
+                    projects: ws.projects,
+                    checksum: ws.checksum,
+                }
+            })
+            .collect();
+
+        let mut manifest = Self {
+            format_version: wire.format_version,
+            version: wire.version,
+            created_at: Utc
+                .timestamp_millis_opt(wire.created_at_ms)
+                .single()
+                .unwrap_or_else(Utc::now),
+            segments: Arc::new(segments),
+            project_index: HashMap::new(),
+            time_index: BTreeMap::new(),
+        };
+
+        // Rebuild secondary indexes after deserialization
+        manifest.rebuild_indexes();
+
+        Ok(manifest)
+    }
+}
+
+/// Manages manifest operations with atomic commits
+pub struct ManifestManager {
+    storage: Arc<dyn ObjectStorage>,
+    current: tokio::sync::RwLock<Manifest>,
+}
+
+impl ManifestManager {
+    /// Create a new manifest manager, loading the latest manifest from storage
+    pub async fn new(storage: Arc<dyn ObjectStorage>) -> Result<Self> {
+        let manifest = Self::load_latest(&*storage).await?;
+        Ok(Self {
+            storage,
+            current: tokio::sync::RwLock::new(manifest),
+        })
+    }
+
+    /// Load the latest manifest from storage
+    async fn load_latest(storage: &dyn ObjectStorage) -> Result<Manifest> {
+        // Try to read CURRENT pointer
+        match storage.get(&Manifest::current_key()).await {
+            Ok(current_data) => {
+                // Parse version from CURRENT
+                let version_str = String::from_utf8(current_data.to_vec())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                let version: u64 = version_str
+                    .trim()
+                    .parse()
+                    .map_err(|e: std::num::ParseIntError| Error::Serialization(e.to_string()))?;
+
+                // Load that version
+                let version_key = Manifest::version_key(version);
+                let manifest_data = storage.get(&version_key).await?;
+                Manifest::deserialize(&manifest_data)
+            }
+            Err(Error::SegmentNotFound { .. }) => {
+                // No manifest exists yet, create empty
+                Ok(Manifest::new())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Get a read lock on the current manifest
+    pub async fn current(&self) -> tokio::sync::RwLockReadGuard<'_, Manifest> {
+        self.current.read().await
+    }
+
+    /// Commit a new segment atomically
+    ///
+    /// This performs:
+    /// 1. Write new manifest version to storage
+    /// 2. Update CURRENT pointer
+    /// 3. Update in-memory state
+    ///
+    /// Uses COW - the clone is O(1) as it only clones the Arc pointer
+    pub async fn commit_segment(&self, entry: SegmentEntry) -> Result<u64> {
+        let mut manifest = self.current.write().await;
+
+        // Create new manifest version (COW - cheap Arc clone)
+        let new_version = manifest.version + 1;
+        let mut new_manifest = manifest.clone();
+        new_manifest.version = new_version;
+        new_manifest.created_at = Utc::now();
+        new_manifest.add_segment(entry);
+
+        // Serialize new manifest
+        let manifest_data = new_manifest.serialize()?;
+
+        // Write new manifest version (step 1)
+        let version_key = Manifest::version_key(new_version);
+        self.storage
+            .put(&version_key, bytes::Bytes::from(manifest_data))
+            .await?;
+
+        // Update CURRENT pointer (step 2)
+        // This is the commit point - if this succeeds, the commit is durable
+        self.storage
+            .put(
+                &Manifest::current_key(),
+                bytes::Bytes::from(new_version.to_string()),
+            )
+            .await?;
+
+        // Update in-memory state (step 3)
+        *manifest = new_manifest;
+
+        Ok(new_version)
+    }
+
+    /// Commit multiple segments atomically
+    ///
+    /// Uses COW for efficient manifest updates
+    pub async fn commit_segments(&self, entries: Vec<SegmentEntry>) -> Result<u64> {
+        if entries.is_empty() {
+            return Ok(self.current.read().await.version);
+        }
+
+        let mut manifest = self.current.write().await;
+
+        // Create new manifest version (COW - cheap Arc clone)
+        let new_version = manifest.version + 1;
+        let mut new_manifest = manifest.clone();
+        new_manifest.version = new_version;
+        new_manifest.created_at = Utc::now();
+        new_manifest.add_segments(entries);
+
+        // Serialize new manifest
+        let manifest_data = new_manifest.serialize()?;
+
+        // Write new manifest version
+        let version_key = Manifest::version_key(new_version);
+        self.storage
+            .put(&version_key, bytes::Bytes::from(manifest_data))
+            .await?;
+
+        // Update CURRENT pointer (commit point)
+        self.storage
+            .put(
+                &Manifest::current_key(),
+                bytes::Bytes::from(new_version.to_string()),
+            )
+            .await?;
+
+        // Update in-memory state
+        *manifest = new_manifest;
+
+        Ok(new_version)
+    }
+
+    /// Remove segments from the manifest (for compaction/deletion)
+    pub async fn remove_segments(&self, segment_ids: &[SegmentId]) -> Result<u64> {
+        if segment_ids.is_empty() {
+            return Ok(self.current.read().await.version);
+        }
+
+        let mut manifest = self.current.write().await;
+
+        // Create new manifest version (COW - cheap Arc clone)
+        let new_version = manifest.version + 1;
+        let mut new_manifest = manifest.clone();
+        new_manifest.version = new_version;
+        new_manifest.created_at = Utc::now();
+        new_manifest.remove_segments_by_id(segment_ids);
+
+        // Serialize new manifest
+        let manifest_data = new_manifest.serialize()?;
+
+        // Write new manifest version
+        let version_key = Manifest::version_key(new_version);
+        self.storage
+            .put(&version_key, bytes::Bytes::from(manifest_data))
+            .await?;
+
+        // Update CURRENT pointer (commit point)
+        self.storage
+            .put(
+                &Manifest::current_key(),
+                bytes::Bytes::from(new_version.to_string()),
+            )
+            .await?;
+
+        // Update in-memory state
+        *manifest = new_manifest;
+
+        Ok(new_version)
+    }
+
+    /// Atomic compaction commit: add new segment and remove old ones in a single version
+    ///
+    /// This is used by the compactor to atomically replace multiple source segments
+    /// with a single merged segment.
+    pub async fn commit_compaction(
+        &self,
+        new_segment: SegmentEntry,
+        removed_segment_ids: Vec<SegmentId>,
+    ) -> Result<u64> {
+        let mut manifest = self.current.write().await;
+
+        // Create new manifest version (COW - cheap Arc clone)
+        let new_version = manifest.version + 1;
+        let mut new_manifest = manifest.clone();
+        new_manifest.version = new_version;
+        new_manifest.created_at = Utc::now();
+
+        // Remove old segments (rebuilds indexes)
+        new_manifest.remove_segments_by_id(&removed_segment_ids);
+
+        // Add new merged segment (updates indexes)
+        new_manifest.add_segment(new_segment);
+
+        // Serialize new manifest
+        let manifest_data = new_manifest.serialize()?;
+
+        // Write new manifest version
+        let version_key = Manifest::version_key(new_version);
+        self.storage
+            .put(&version_key, bytes::Bytes::from(manifest_data))
+            .await?;
+
+        // Update CURRENT pointer (commit point)
+        self.storage
+            .put(
+                &Manifest::current_key(),
+                bytes::Bytes::from(new_version.to_string()),
+            )
+            .await?;
+
+        // Update in-memory state
+        *manifest = new_manifest;
+
+        Ok(new_version)
+    }
+
+    /// List all manifest versions (for debugging/cleanup)
+    pub async fn list_versions(&self) -> Result<Vec<u64>> {
+        let keys = self.storage.list("manifests/v").await?;
+        let mut versions = Vec::new();
+
+        for key in keys {
+            if let Some(version_str) = key
+                .strip_prefix("manifests/v")
+                .and_then(|s| s.strip_suffix(".manifest"))
+            {
+                if let Ok(version) = version_str.parse::<u64>() {
+                    versions.push(version);
+                }
+            }
+        }
+
+        versions.sort();
+        Ok(versions)
+    }
+
+    /// Clean up old manifest versions, keeping only the last N
+    pub async fn cleanup_old_versions(&self, keep_count: usize) -> Result<usize> {
+        let versions = self.list_versions().await?;
+
+        if versions.len() <= keep_count {
+            return Ok(0);
+        }
+
+        let to_delete = &versions[..versions.len() - keep_count];
+        let mut deleted = 0;
+
+        for version in to_delete {
+            let key = Manifest::version_key(*version);
+            if self.storage.delete(&key).await.is_ok() {
+                deleted += 1;
+            }
+        }
+
+        Ok(deleted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::MemoryBackend;
+
+    fn create_test_entry(id: SegmentId) -> SegmentEntry {
+        SegmentEntry {
+            id,
+            storage_key: format!("segments/test/{}.seg", id),
+            created_at: Utc::now(),
+            span_count: 100,
+            min_timestamp: Utc::now(),
+            max_timestamp: Utc::now(),
+            size_bytes: 1024,
+            projects: vec!["test-project".to_string()],
+            checksum: "abc123".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_manifest_serialization() {
+        let mut manifest = Manifest::new();
+        manifest.add_segment(create_test_entry(SegmentId::new()));
+
+        let data = manifest.serialize().unwrap();
+        let restored = Manifest::deserialize(&data).unwrap();
+
+        assert_eq!(manifest.version, restored.version);
+        assert_eq!(manifest.segment_count(), restored.segment_count());
+    }
+
+    #[test]
+    fn test_version_key_format() {
+        assert_eq!(Manifest::version_key(0), "manifests/v0000000000.manifest");
+        assert_eq!(Manifest::version_key(1), "manifests/v0000000001.manifest");
+        assert_eq!(
+            Manifest::version_key(9999999999),
+            "manifests/v9999999999.manifest"
+        );
+    }
+
+    #[test]
+    fn test_segments_in_range() {
+        let mut manifest = Manifest::new();
+
+        let now = Utc::now();
+        let hour_ago = now - chrono::Duration::hours(1);
+        let two_hours_ago = now - chrono::Duration::hours(2);
+
+        let mut entry1 = create_test_entry(SegmentId::new());
+        entry1.min_timestamp = two_hours_ago;
+        entry1.max_timestamp = hour_ago;
+        manifest.add_segment(entry1);
+
+        let mut entry2 = create_test_entry(SegmentId::new());
+        entry2.min_timestamp = hour_ago;
+        entry2.max_timestamp = now;
+        manifest.add_segment(entry2);
+
+        // Query that covers both
+        let results = manifest.segments_in_range(two_hours_ago, now);
+        assert_eq!(results.len(), 2);
+
+        // Query that covers only the newer segment
+        let results = manifest.segments_in_range(now - chrono::Duration::minutes(30), now);
+        assert_eq!(results.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_manifest_manager_empty() {
+        let storage = Arc::new(MemoryBackend::new());
+        let manager = ManifestManager::new(storage).await.unwrap();
+
+        let manifest = manager.current().await;
+        assert_eq!(manifest.version, 0);
+        assert!(manifest.segments().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_manifest_commit_segment() {
+        let storage = Arc::new(MemoryBackend::new());
+        let manager = ManifestManager::new(storage.clone()).await.unwrap();
+
+        let entry = create_test_entry(SegmentId::new());
+        let new_version = manager.commit_segment(entry).await.unwrap();
+
+        assert_eq!(new_version, 1);
+
+        let manifest = manager.current().await;
+        assert_eq!(manifest.version, 1);
+        assert_eq!(manifest.segment_count(), 1);
+
+        // Verify persistence
+        let current_data = storage.get(&Manifest::current_key()).await.unwrap();
+        let current_version: u64 =
+            String::from_utf8(current_data.to_vec()).unwrap().parse().unwrap();
+        assert_eq!(current_version, 1);
+    }
+
+    #[tokio::test]
+    async fn test_manifest_recovery() {
+        let storage = Arc::new(MemoryBackend::new());
+
+        // Commit some segments
+        {
+            let manager = ManifestManager::new(storage.clone()).await.unwrap();
+            manager
+                .commit_segment(create_test_entry(SegmentId::new()))
+                .await
+                .unwrap();
+            manager
+                .commit_segment(create_test_entry(SegmentId::new()))
+                .await
+                .unwrap();
+        }
+
+        // Create new manager (simulating restart)
+        let manager = ManifestManager::new(storage).await.unwrap();
+        let manifest = manager.current().await;
+
+        assert_eq!(manifest.version, 2);
+        assert_eq!(manifest.segment_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_manifest_remove_segments() {
+        let storage = Arc::new(MemoryBackend::new());
+        let manager = ManifestManager::new(storage).await.unwrap();
+
+        let id1 = SegmentId::new();
+        let id2 = SegmentId::new();
+
+        manager.commit_segment(create_test_entry(id1)).await.unwrap();
+        manager.commit_segment(create_test_entry(id2)).await.unwrap();
+
+        assert_eq!(manager.current().await.segment_count(), 2);
+
+        manager.remove_segments(&[id1]).await.unwrap();
+
+        let manifest = manager.current().await;
+        assert_eq!(manifest.segment_count(), 1);
+        assert_eq!(manifest.segments()[0].id, id2);
+    }
+
+    #[test]
+    fn test_project_index() {
+        let mut manifest = Manifest::new();
+
+        let mut entry1 = create_test_entry(SegmentId::new());
+        entry1.projects = vec!["project-a".to_string(), "project-b".to_string()];
+        manifest.add_segment(entry1);
+
+        let mut entry2 = create_test_entry(SegmentId::new());
+        entry2.projects = vec!["project-b".to_string(), "project-c".to_string()];
+        manifest.add_segment(entry2);
+
+        // Project A: 1 segment
+        assert_eq!(manifest.segments_for_project("project-a").len(), 1);
+
+        // Project B: 2 segments
+        assert_eq!(manifest.segments_for_project("project-b").len(), 2);
+
+        // Project C: 1 segment
+        assert_eq!(manifest.segments_for_project("project-c").len(), 1);
+
+        // Non-existent project: 0 segments
+        assert_eq!(manifest.segments_for_project("project-d").len(), 0);
+    }
+}

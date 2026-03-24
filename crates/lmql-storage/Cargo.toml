@@ -1,0 +1,46 @@
+[package]
+name = "lmql-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Storage layer for LMQL (segments, object storage)"
+
+[dependencies]
+lmql-core = { workspace = true }
+
+# Async
+tokio = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
+rkyv = { workspace = true }
+bytes = { workspace = true }
+
+# Crypto
+sha2 = { workspace = true }
+
+# Storage
+object_store = { workspace = true }
+parquet = { workspace = true }
+arrow = { workspace = true }
+
+# Error handling
+thiserror = { workspace = true }
+
+# Utilities
+chrono = { workspace = true }
+uuid = { workspace = true }
+
+# Observability
+tracing = { workspace = true }
+
+# Parallelization
+rayon = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

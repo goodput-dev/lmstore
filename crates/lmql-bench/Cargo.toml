@@ -1,0 +1,55 @@
+[package]
+name = "lmql-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Benchmarking suite for LMQL"
+
+[dependencies]
+# Internal crates
+lmql-core = { workspace = true }
+lmql-storage = { workspace = true }
+lmql-index = { workspace = true }
+lmql-ingest = { workspace = true }
+lmql-query = { workspace = true }
+
+# Async runtime
+tokio = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
+bytes = { workspace = true }
+
+# Utilities
+chrono = { workspace = true }
+uuid = { workspace = true }
+rand = { workspace = true }
+tempfile = { workspace = true }
+
+# Observability
+tracing = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+mimalloc = { workspace = true }
+
+[[bench]]
+name = "ingest"
+harness = false
+
+[[bench]]
+name = "query"
+harness = false
+
+[[bench]]
+name = "storage"
+harness = false
+
+[[bench]]
+name = "e2e_small"
+harness = false

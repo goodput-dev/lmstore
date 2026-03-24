@@ -1,0 +1,48 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# IDE and editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Claude Code
+.claude/
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Log files
+*.log
+logs/
+
+# Test and benchmark data
+*.profraw
+*.profdata
+/data/
+/tmp/
+
+# Coverage reports
+/coverage/
+lcov.info
+*.lcov
+
+# Documentation build
+/docs/book/
+
+# OS files
+Thumbs.db
+ehthumbs.db
+
+# MinIO/S3 local data
+/minio-data/
+
+# Sled database files (local testing)
+*.sled/
+sled_data/

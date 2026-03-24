@@ -1,0 +1,137 @@
+name: Benchmarks
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+env:
+  CARGO_TERM_COLOR: always
+  LMQL_S3_ENDPOINT: http://localhost:9000
+  LMQL_S3_BUCKET: lmql-bench
+  LMQL_S3_ACCESS_KEY: lmql-bench
+  LMQL_S3_SECRET_KEY: lmql-bench-secret
+  LMQL_S3_ALLOW_HTTP: "true"
+
+jobs:
+  benchmark:
+    name: Run Benchmarks
+    runs-on: ubuntu-latest
+
+    services:
+      minio:
+        image: minio/minio:latest
+        ports:
+          - 9000:9000
+        env:
+          MINIO_ROOT_USER: lmql-bench
+          MINIO_ROOT_PASSWORD: lmql-bench-secret
+        options: >-
+          --health-cmd "curl -f http://localhost:9000/minio/health/live"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        volumes:
+          - /tmp/minio-data:/data
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-bench-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-bench-
+            ${{ runner.os }}-cargo-
+
+      - name: Create MinIO bucket
+        run: |
+          # Install MinIO client
+          curl -sL https://dl.min.io/client/mc/release/linux-amd64/mc -o /tmp/mc
+          chmod +x /tmp/mc
+
+          # Configure and create bucket
+          /tmp/mc alias set lmql http://localhost:9000 lmql-bench lmql-bench-secret
+          /tmp/mc mb lmql/lmql-bench --ignore-existing
+
+      - name: Build benchmarks
+        run: cargo build --package lmql-bench --release
+
+      - name: Run storage benchmarks
+        run: cargo bench --package lmql-bench --bench storage -- --noplot
+
+      - name: Run ingest benchmarks
+        run: cargo bench --package lmql-bench --bench ingest -- --noplot
+
+      - name: Run query benchmarks
+        run: cargo bench --package lmql-bench --bench query -- --noplot
+
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results
+          path: target/criterion/
+          retention-days: 30
+
+  benchmark-compare:
+    name: Compare with Baseline
+    runs-on: ubuntu-latest
+    needs: benchmark
+    if: github.event_name == 'pull_request'
+
+    steps:
+      - name: Download current results
+        uses: actions/download-artifact@v4
+        with:
+          name: benchmark-results
+          path: current/
+
+      - name: Download baseline (if available)
+        uses: actions/download-artifact@v4
+        with:
+          name: benchmark-baseline
+          path: baseline/
+        continue-on-error: true
+
+      - name: Compare results
+        run: |
+          if [ -d "baseline" ]; then
+            echo "## Benchmark Comparison" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "Comparing with baseline from main branch." >> $GITHUB_STEP_SUMMARY
+            # Add comparison logic here if needed
+          else
+            echo "No baseline available for comparison." >> $GITHUB_STEP_SUMMARY
+          fi
+
+  save-baseline:
+    name: Save Baseline
+    runs-on: ubuntu-latest
+    needs: benchmark
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+
+    steps:
+      - name: Download results
+        uses: actions/download-artifact@v4
+        with:
+          name: benchmark-results
+          path: baseline/
+
+      - name: Upload as baseline
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-baseline
+          path: baseline/
+          retention-days: 90

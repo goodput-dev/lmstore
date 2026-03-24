@@ -1,0 +1,47 @@
+[package]
+name = "lmql-ingest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Ingest pipeline for LMQL (OTLP receiver, WAL)"
+
+[dependencies]
+lmql-core = { workspace = true }
+lmql-storage = { workspace = true }
+lmql-index = { workspace = true }
+
+# Async
+tokio = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
+rkyv = { workspace = true }
+bytes = { workspace = true }
+
+# Storage (WAL)
+sled = { workspace = true }
+
+# Error handling
+thiserror = { workspace = true }
+
+# Utilities
+chrono = { workspace = true }
+
+# Observability
+tracing = { workspace = true }
+
+# Parallelization
+rayon = { workspace = true }
+
+# gRPC/OTLP
+tonic = { workspace = true }
+prost = { workspace = true }
+opentelemetry-proto = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

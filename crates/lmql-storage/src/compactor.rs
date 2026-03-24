@@ -1,0 +1,471 @@
+//! Segment compaction
+//!
+//! Identifies and merges small segments to improve query performance.
+//! Compaction runs in the background and uses atomic manifest commits.
+
+use bytes::Bytes;
+use chrono::{Duration, Utc};
+use lmql_core::{CompactionConfig, Result};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tracing::instrument;
+
+use crate::backend::ObjectStorage;
+use crate::manifest::{ManifestManager, SegmentEntry};
+use crate::segment::{Segment, SegmentId};
+use crate::segment_merger::{MergeStats, SegmentMerger};
+
+/// Statistics from a compaction run
+#[derive(Debug, Clone, Default)]
+pub struct CompactionStats {
+    /// Number of compaction tasks identified
+    pub tasks_identified: usize,
+    /// Number of tasks completed successfully
+    pub tasks_completed: usize,
+    /// Total segments merged
+    pub segments_merged: usize,
+    /// Total segments created
+    pub segments_created: usize,
+    /// Total bytes freed (source - merged)
+    pub bytes_freed: i64,
+    /// Total spans processed
+    pub spans_processed: usize,
+}
+
+/// A compaction task to merge a group of segments
+#[derive(Debug, Clone)]
+pub struct CompactionTask {
+    /// Source segments to merge
+    pub source_segments: Vec<SegmentEntry>,
+    /// Time bucket these segments belong to (optional grouping key)
+    pub time_bucket: Option<u64>,
+    /// Estimated total size of source segments
+    pub estimated_size: usize,
+}
+
+impl CompactionTask {
+    /// Get source segment IDs
+    pub fn source_ids(&self) -> Vec<SegmentId> {
+        self.source_segments.iter().map(|e| e.id).collect()
+    }
+}
+
+/// Compaction policy configuration
+#[derive(Debug, Clone)]
+pub struct CompactionPolicy {
+    /// Maximum number of segments before triggering compaction
+    pub max_segments: usize,
+    /// Maximum total size before compaction (bytes)
+    pub max_total_size: usize,
+    /// Compact segments older than this duration
+    pub age_threshold: std::time::Duration,
+    /// Minimum segments to merge (avoid single-segment compaction)
+    pub min_segments_to_merge: usize,
+    /// Target merged segment size (bytes)
+    pub target_segment_size: usize,
+}
+
+impl Default for CompactionPolicy {
+    fn default() -> Self {
+        Self {
+            max_segments: 100,
+            max_total_size: 1024 * 1024 * 1024, // 1GB
+            age_threshold: std::time::Duration::from_secs(3600), // 1 hour
+            min_segments_to_merge: 4,
+            target_segment_size: 128 * 1024 * 1024, // 128MB
+        }
+    }
+}
+
+impl From<&CompactionConfig> for CompactionPolicy {
+    fn from(config: &CompactionConfig) -> Self {
+        Self {
+            max_segments: config.max_segments,
+            max_total_size: config.max_total_size_bytes,
+            age_threshold: config.age_threshold,
+            min_segments_to_merge: config.min_segments_to_merge,
+            target_segment_size: config.target_segment_size_bytes,
+        }
+    }
+}
+
+/// Segment compactor
+pub struct Compactor {
+    storage: Arc<dyn ObjectStorage>,
+    manifest: Arc<ManifestManager>,
+    policy: CompactionPolicy,
+}
+
+impl Compactor {
+    /// Create a new compactor with default policy
+    pub fn new(storage: Arc<dyn ObjectStorage>, manifest: Arc<ManifestManager>) -> Self {
+        Self {
+            storage,
+            manifest,
+            policy: CompactionPolicy::default(),
+        }
+    }
+
+    /// Create a compactor with custom policy
+    pub fn with_policy(
+        storage: Arc<dyn ObjectStorage>,
+        manifest: Arc<ManifestManager>,
+        policy: CompactionPolicy,
+    ) -> Self {
+        Self {
+            storage,
+            manifest,
+            policy,
+        }
+    }
+
+    /// Create a compactor from config
+    pub fn from_config(
+        storage: Arc<dyn ObjectStorage>,
+        manifest: Arc<ManifestManager>,
+        config: &CompactionConfig,
+    ) -> Self {
+        Self::with_policy(storage, manifest, CompactionPolicy::from(config))
+    }
+
+    /// Identify segments that should be compacted
+    ///
+    /// Groups segments by time bucket and identifies groups that exceed thresholds.
+    #[instrument(skip(self))]
+    pub async fn identify_tasks(&self) -> Result<Vec<CompactionTask>> {
+        let manifest = self.manifest.current().await;
+        let now = Utc::now();
+        let age_threshold = Duration::from_std(self.policy.age_threshold)
+            .unwrap_or_else(|_| Duration::hours(1));
+
+        // Group segments by time bucket (6-hour windows)
+        let bucket_duration = Duration::hours(6);
+        let mut buckets: HashMap<u64, Vec<SegmentEntry>> = HashMap::new();
+
+        for segment in manifest.segments() {
+            // Only consider segments older than age threshold
+            if (now - segment.created_at) < age_threshold {
+                continue;
+            }
+
+            // Calculate time bucket
+            let bucket = (segment.min_timestamp.timestamp() / bucket_duration.num_seconds()) as u64;
+            buckets.entry(bucket).or_default().push(segment.clone());
+        }
+
+        // Find buckets with enough segments to compact
+        let mut tasks = Vec::new();
+
+        for (bucket, segments) in buckets {
+            if segments.len() < self.policy.min_segments_to_merge {
+                continue;
+            }
+
+            // Split into compaction groups based on target segment size
+            let mut current_group = Vec::new();
+            let mut current_size = 0;
+
+            for segment in segments {
+                current_group.push(segment.clone());
+                current_size += segment.size_bytes;
+
+                // If we've reached target size, create a task
+                if current_size >= self.policy.target_segment_size
+                    && current_group.len() >= self.policy.min_segments_to_merge
+                {
+                    tasks.push(CompactionTask {
+                        source_segments: std::mem::take(&mut current_group),
+                        time_bucket: Some(bucket),
+                        estimated_size: current_size,
+                    });
+                    current_size = 0;
+                }
+            }
+
+            // Handle remaining segments if enough
+            if current_group.len() >= self.policy.min_segments_to_merge {
+                tasks.push(CompactionTask {
+                    source_segments: current_group,
+                    time_bucket: Some(bucket),
+                    estimated_size: current_size,
+                });
+            }
+        }
+
+        // Sort tasks by age (oldest first)
+        tasks.sort_by(|a, b| {
+            let a_oldest = a.source_segments.iter().map(|s| s.created_at).min();
+            let b_oldest = b.source_segments.iter().map(|s| s.created_at).min();
+            a_oldest.cmp(&b_oldest)
+        });
+
+        Ok(tasks)
+    }
+
+    /// Execute a single compaction task
+    ///
+    /// 1. Load source segments from storage
+    /// 2. Merge them into a new segment
+    /// 3. Write merged segment to storage
+    /// 4. Atomically update manifest (add new, remove old)
+    /// 5. Delete old segment files
+    #[instrument(skip(self, task), fields(source_count = task.source_segments.len()))]
+    pub async fn compact(&self, task: CompactionTask) -> Result<(SegmentEntry, MergeStats)> {
+        let source_ids = task.source_ids();
+        let source_count = task.source_segments.len();
+
+        tracing::info!(
+            source_segments = source_count,
+            estimated_size = task.estimated_size,
+            "starting compaction"
+        );
+
+        // Phase 1: Load source segments
+        let mut segments = Vec::with_capacity(source_count);
+        for entry in &task.source_segments {
+            let data = self.storage.get(&entry.storage_key).await?;
+            let segment = Segment::deserialize(&data)?;
+            segments.push(segment);
+        }
+
+        // Phase 2: Merge segments
+        let (merged, merge_stats) = SegmentMerger::merge(segments)?;
+
+        // Phase 3: Serialize and write merged segment
+        let merged_data = merged.serialize()?;
+        let storage_key = merged.metadata.storage_key();
+
+        self.storage
+            .put(&storage_key, Bytes::from(merged_data.clone()))
+            .await?;
+
+        // Create manifest entry for merged segment
+        let new_entry = SegmentEntry {
+            id: merged.metadata.id,
+            storage_key: storage_key.clone(),
+            created_at: merged.metadata.created_at,
+            span_count: merged.metadata.span_count,
+            min_timestamp: merged.metadata.min_timestamp,
+            max_timestamp: merged.metadata.max_timestamp,
+            size_bytes: merged_data.len(),
+            projects: merged.metadata.projects.clone(),
+            checksum: merged.metadata.checksum.clone(),
+        };
+
+        // Phase 4: Atomic manifest update
+        self.manifest.commit_compaction(new_entry.clone(), source_ids.clone()).await?;
+
+        // Phase 5: Delete old segment files (best effort)
+        for entry in &task.source_segments {
+            if let Err(e) = self.storage.delete(&entry.storage_key).await {
+                tracing::warn!(
+                    storage_key = %entry.storage_key,
+                    error = %e,
+                    "failed to delete compacted segment"
+                );
+            }
+        }
+
+        tracing::info!(
+            merged_size = new_entry.size_bytes,
+            merged_span_count = new_entry.span_count,
+            "compaction complete"
+        );
+
+        Ok((new_entry, merge_stats))
+    }
+
+    /// Run a full compaction cycle
+    ///
+    /// Identifies tasks and executes them one by one.
+    #[instrument(skip(self))]
+    pub async fn run(&self) -> Result<CompactionStats> {
+        let tasks = self.identify_tasks().await?;
+        let tasks_count = tasks.len();
+
+        if tasks.is_empty() {
+            tracing::debug!("no compaction tasks identified");
+            return Ok(CompactionStats::default());
+        }
+
+        tracing::info!(tasks = tasks_count, "identified compaction tasks");
+
+        let mut stats = CompactionStats {
+            tasks_identified: tasks_count,
+            ..Default::default()
+        };
+
+        for task in tasks {
+            let source_size: usize = task.source_segments.iter().map(|s| s.size_bytes).sum();
+            let source_count = task.source_segments.len();
+
+            match self.compact(task).await {
+                Ok((entry, merge_stats)) => {
+                    stats.tasks_completed += 1;
+                    stats.segments_merged += source_count;
+                    stats.segments_created += 1;
+                    stats.spans_processed += merge_stats.total_spans;
+                    stats.bytes_freed += source_size as i64 - entry.size_bytes as i64;
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "compaction task failed");
+                    // Continue with other tasks
+                }
+            }
+        }
+
+        tracing::info!(
+            tasks_completed = stats.tasks_completed,
+            segments_merged = stats.segments_merged,
+            bytes_freed = stats.bytes_freed,
+            "compaction run complete"
+        );
+
+        Ok(stats)
+    }
+
+    /// Check if compaction should run based on current state
+    pub async fn should_compact(&self) -> bool {
+        let manifest = self.manifest.current().await;
+
+        // Check segment count threshold
+        if manifest.segment_count() >= self.policy.max_segments {
+            return true;
+        }
+
+        // Check total size threshold
+        let total_size: usize = manifest.segments().iter().map(|s| s.size_bytes).sum();
+        if total_size >= self.policy.max_total_size {
+            return true;
+        }
+
+        false
+    }
+
+    /// Get policy configuration
+    pub fn policy(&self) -> &CompactionPolicy {
+        &self.policy
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::MemoryBackend;
+    use crate::segment::Segment;
+    use lmql_core::Span;
+
+    async fn create_test_compactor() -> (Compactor, Arc<MemoryBackend>, Arc<ManifestManager>) {
+        let storage = Arc::new(MemoryBackend::new());
+        let manifest = Arc::new(ManifestManager::new(storage.clone()).await.unwrap());
+
+        let mut policy = CompactionPolicy::default();
+        policy.min_segments_to_merge = 2; // Lower threshold for testing
+        policy.age_threshold = std::time::Duration::from_secs(0); // No age threshold for testing
+
+        let compactor = Compactor::with_policy(storage.clone(), manifest.clone(), policy);
+
+        (compactor, storage, manifest)
+    }
+
+    async fn add_segment(storage: &Arc<MemoryBackend>, manifest: &Arc<ManifestManager>, span_count: usize) {
+        let spans: Vec<Span> = (0..span_count)
+            .map(|i| Span::new(format!("op{}", i), "test-project"))
+            .collect();
+
+        let segment = Segment::new(spans);
+        let data = segment.serialize().unwrap();
+        let storage_key = segment.metadata.storage_key();
+
+        storage.put(&storage_key, Bytes::from(data.clone())).await.unwrap();
+
+        let entry = SegmentEntry {
+            id: segment.metadata.id,
+            storage_key,
+            created_at: segment.metadata.created_at,
+            span_count: segment.metadata.span_count,
+            min_timestamp: segment.metadata.min_timestamp,
+            max_timestamp: segment.metadata.max_timestamp,
+            size_bytes: data.len(),
+            projects: segment.metadata.projects,
+            checksum: segment.metadata.checksum,
+        };
+
+        manifest.commit_segment(entry).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_identify_no_tasks() {
+        let (compactor, _, _) = create_test_compactor().await;
+
+        let tasks = compactor.identify_tasks().await.unwrap();
+        assert!(tasks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_identify_tasks_with_segments() {
+        let (compactor, storage, manifest) = create_test_compactor().await;
+
+        // Add enough segments to trigger compaction
+        for _ in 0..4 {
+            add_segment(&storage, &manifest, 10).await;
+        }
+
+        let tasks = compactor.identify_tasks().await.unwrap();
+        // Should identify at least one task
+        assert!(!tasks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_compact_single_task() {
+        let (compactor, storage, manifest) = create_test_compactor().await;
+
+        // Add segments
+        for _ in 0..3 {
+            add_segment(&storage, &manifest, 10).await;
+        }
+
+        let tasks = compactor.identify_tasks().await.unwrap();
+        assert!(!tasks.is_empty());
+
+        let task = tasks.into_iter().next().unwrap();
+        let source_count = task.source_segments.len();
+
+        let (entry, merge_stats) = compactor.compact(task).await.unwrap();
+
+        assert_eq!(merge_stats.source_segments, source_count);
+        assert!(entry.span_count > 0);
+    }
+
+    #[tokio::test]
+    async fn test_full_compaction_run() {
+        let (compactor, storage, manifest) = create_test_compactor().await;
+
+        // Add several segments
+        for _ in 0..6 {
+            add_segment(&storage, &manifest, 5).await;
+        }
+
+        let stats = compactor.run().await.unwrap();
+
+        assert!(stats.tasks_identified > 0);
+        assert!(stats.tasks_completed > 0);
+        assert!(stats.segments_merged > 0);
+    }
+
+    #[tokio::test]
+    async fn test_should_compact() {
+        let (compactor, storage, manifest) = create_test_compactor().await;
+
+        // Initially should not need compaction
+        assert!(!compactor.should_compact().await);
+
+        // Add many segments
+        for _ in 0..100 {
+            add_segment(&storage, &manifest, 1).await;
+        }
+
+        // Now should need compaction
+        assert!(compactor.should_compact().await);
+    }
+}

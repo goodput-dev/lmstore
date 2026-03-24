@@ -1,0 +1,42 @@
+[package]
+name = "lmql-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "LMQL command-line interface"
+
+[[bin]]
+name = "lmql"
+path = "src/main.rs"
+
+[dependencies]
+lmql-core = { workspace = true }
+lmql-storage = { workspace = true }
+lmql-index = { workspace = true }
+lmql-query = { workspace = true }
+
+# Async
+tokio = { workspace = true }
+
+# CLI
+clap = { version = "4.4", features = ["derive"] }
+comfy-table = "7.1"
+dirs = "5.0"
+
+# Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# Error handling
+anyhow = { workspace = true }
+
+# Observability
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# HTTP client
+reqwest = { workspace = true }
+
+# Memory allocator
+mimalloc = { workspace = true }
