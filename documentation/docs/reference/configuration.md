@@ -1,6 +1,8 @@
-# Configuration Reference
+# LMStore Configuration Reference
 
-Complete reference for all LMQL configuration options.
+Complete reference for all LMStore configuration options.
+
+**Note:** Environment variables use the `LMQL_` prefix for historical reasons and backward compatibility.
 
 ## Configuration Methods
 
@@ -48,6 +50,30 @@ LMQL can be configured through:
 | `LMQL_QUERY_TIMEOUT_MS` | Query timeout in milliseconds | `300000` (5 min) |
 | `LMQL_MAX_RESULT_ROWS` | Maximum rows returned per query | `10000` |
 | `LMQL_QUERY_MEMORY_LIMIT` | Memory limit per query | `1GB` |
+
+### Distributed Mode Configuration
+
+Enable distributed mode for horizontal scaling with separate ingest and query nodes.
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `LMQL_DISTRIBUTED_ENABLED` | Enable distributed mode (requires S3 + Redis) | `false` |
+| `LMQL_DISTRIBUTED_REDIS_URL` | Redis URL for coordination | `redis://127.0.0.1:6379` |
+| `LMQL_DISTRIBUTED_NODE_MODE` | Node mode: `full`, `ingest_only`, `query_only` | `full` |
+| `LMQL_DISTRIBUTED_NODE_ID` | Unique node identifier (auto-generated if not set) | - |
+| `LMQL_DISTRIBUTED_WAL_FLUSH_INTERVAL_MS` | Hot WAL flush interval in milliseconds | `100` |
+| `LMQL_DISTRIBUTED_HOT_WINDOW_SECS` | Hot WAL retention window in seconds | `30` |
+| `LMQL_DISTRIBUTED_WAL_PREFIX` | S3 prefix for WAL files | `hot-wal` |
+| `LMQL_DISTRIBUTED_COMPACTION_ENABLED` | Enable background compaction | `true` |
+| `LMQL_DISTRIBUTED_COMPACTION_INTERVAL_SECS` | Compaction interval in seconds | `10` |
+
+#### Node Modes
+
+| Mode | OTLP Receiver | HTTP API | Use Case |
+|------|---------------|----------|----------|
+| `full` | Yes | Yes | Single-node or small deployments |
+| `ingest_only` | Yes | No | Dedicated ingest nodes behind OTLP load balancer |
+| `query_only` | No | Yes | Dedicated query nodes for read scaling |
 
 ## Storage Backends
 
@@ -235,6 +261,69 @@ services:
       LMQL_S3_ALLOW_HTTP: "true"
     depends_on:
       - minio
+
+  minio:
+    image: minio/minio
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+```
+
+### Distributed Mode (Docker Compose)
+
+Scalable deployment with separate ingest and query nodes:
+
+```yaml
+version: '3.8'
+services:
+  # Ingest nodes - scale horizontally for write throughput
+  ingest:
+    image: lmql/lmql:latest
+    deploy:
+      replicas: 3
+    ports:
+      - "4317"  # OTLP gRPC (load balanced)
+    environment:
+      LMQL_DISTRIBUTED_ENABLED: "true"
+      LMQL_DISTRIBUTED_NODE_MODE: ingest_only
+      LMQL_DISTRIBUTED_REDIS_URL: redis://redis:6379
+      LMQL_S3_ENDPOINT: http://minio:9000
+      LMQL_S3_BUCKET: lmql
+      LMQL_S3_ACCESS_KEY: minioadmin
+      LMQL_S3_SECRET_KEY: minioadmin
+      LMQL_S3_ALLOW_HTTP: "true"
+    depends_on:
+      - redis
+      - minio
+
+  # Query nodes - scale horizontally for read throughput
+  query:
+    image: lmql/lmql:latest
+    deploy:
+      replicas: 2
+    ports:
+      - "8080"  # HTTP API (load balanced)
+    environment:
+      LMQL_DISTRIBUTED_ENABLED: "true"
+      LMQL_DISTRIBUTED_NODE_MODE: query_only
+      LMQL_DISTRIBUTED_REDIS_URL: redis://redis:6379
+      LMQL_S3_ENDPOINT: http://minio:9000
+      LMQL_S3_BUCKET: lmql
+      LMQL_S3_ACCESS_KEY: minioadmin
+      LMQL_S3_SECRET_KEY: minioadmin
+      LMQL_S3_ALLOW_HTTP: "true"
+    depends_on:
+      - redis
+      - minio
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
 
   minio:
     image: minio/minio

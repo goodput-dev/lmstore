@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use lmql_core::Result;
 
-use crate::exec::operators::Operator;
+use crate::exec::operators::{Operator, OperatorStats, OperatorTimer};
 use crate::exec::Row;
 
 /// Operator that limits output to N rows
@@ -11,6 +11,10 @@ pub struct LimitOperator {
     input: Box<dyn Operator>,
     limit: u64,
     emitted: u64,
+    /// Profiling: rows received from input
+    rows_in: usize,
+    /// Profiling: timer
+    timer: OperatorTimer,
 }
 
 impl LimitOperator {
@@ -19,6 +23,8 @@ impl LimitOperator {
             input,
             limit,
             emitted: 0,
+            rows_in: 0,
+            timer: OperatorTimer::new(),
         }
     }
 }
@@ -35,10 +41,13 @@ impl Operator for LimitOperator {
         match self.input.next_batch().await? {
             None => Ok(None),
             Some(batch) => {
+                self.timer.start();
+                self.rows_in += batch.len();
                 let remaining = (self.limit - self.emitted) as usize;
 
                 if batch.len() <= remaining {
                     self.emitted += batch.len() as u64;
+                    self.timer.stop();
                     Ok(Some(batch))
                 } else {
                     // We got more than we need - take only what's required
@@ -46,6 +55,7 @@ impl Operator for LimitOperator {
                     self.emitted += truncated.len() as u64;
                     // Signal upstream to stop since limit is satisfied
                     self.input.cancel();
+                    self.timer.stop();
                     Ok(Some(truncated))
                 }
             }
@@ -66,5 +76,26 @@ impl Operator for LimitOperator {
 
     fn cancel(&mut self) {
         self.input.cancel();
+    }
+
+    fn stats(&self) -> Option<OperatorStats> {
+        Some(OperatorStats {
+            rows_in: self.rows_in,
+            rows_out: self.emitted as usize,
+            elapsed: self.timer.elapsed(),
+            details: Some(format!("limit: {}", self.limit)),
+        })
+    }
+
+    fn operator_name(&self) -> &'static str {
+        "Limit"
+    }
+
+    fn operator_type(&self) -> &'static str {
+        "Limit"
+    }
+
+    fn children(&self) -> Vec<&dyn Operator> {
+        vec![self.input.as_ref()]
     }
 }

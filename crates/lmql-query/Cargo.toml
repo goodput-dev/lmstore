@@ -10,6 +10,7 @@ description = "LMQL query engine: lexer, parser, planner, and executor"
 lmql-core = { workspace = true }
 lmql-storage = { workspace = true }
 lmql-index = { workspace = true }
+lmql-ingest = { workspace = true }
 
 tokio = { workspace = true }
 async-trait = { workspace = true }
@@ -20,6 +21,8 @@ chrono = { workspace = true }
 tracing = { workspace = true }
 regex = { workspace = true }
 tdigest = "0.2"  # Streaming percentile estimation with O(1) memory
+parquet = { workspace = true }
+arrow = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

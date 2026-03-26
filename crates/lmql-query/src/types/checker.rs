@@ -57,9 +57,13 @@ impl TypeChecker {
         let mut checker = TypeChecker::new();
 
         // Initialize type from source
-        checker.current_type = match query.source.kind {
+        checker.current_type = match &query.source.kind {
             SourceKind::Spans => StreamType::SpanStream,
             SourceKind::Traces => StreamType::TraceStream,
+            // External tables produce table streams with unknown schema
+            SourceKind::CsvFile { .. }
+            | SourceKind::ParquetFile { .. }
+            | SourceKind::Table { .. } => StreamType::table(vec![]),
         };
 
         // Check each stage
@@ -139,6 +143,10 @@ impl TypeChecker {
                     ));
                 }
                 // Output remains SpanStream (windowed spans ready for aggregation)
+            }
+            Stage::Anomaly(_) => {
+                // Anomaly stage can be applied to any stream type
+                // It adds _anomaly_score and _is_anomaly columns but preserves the stream type
             }
         }
 

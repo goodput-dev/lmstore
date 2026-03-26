@@ -156,6 +156,96 @@ fn query_benchmark(c: &mut Criterion) {
         });
     });
 
+    // Q8: Full-text search (match operator)
+    group.bench_function("fulltext_match_single_word", |b| {
+        b.iter_custom(|iters| {
+            let mut total = std::time::Duration::ZERO;
+            for _ in 0..iters {
+                let start = Instant::now();
+                rt.block_on(async {
+                    executor
+                        .execute(r#"from spans() | where span.attributes.message match "timeout" | limit 100"#)
+                        .await
+                        .unwrap()
+                });
+                total += start.elapsed();
+            }
+            total
+        });
+    });
+
+    // Q9: Full-text search with multiple words
+    group.bench_function("fulltext_match_multi_word", |b| {
+        b.iter_custom(|iters| {
+            let mut total = std::time::Duration::ZERO;
+            for _ in 0..iters {
+                let start = Instant::now();
+                rt.block_on(async {
+                    executor
+                        .execute(r#"from spans() | where span.attributes.message match "database query" | limit 100"#)
+                        .await
+                        .unwrap()
+                });
+                total += start.elapsed();
+            }
+            total
+        });
+    });
+
+    // Q10: Regex matching (for comparison)
+    group.bench_function("regex_matches", |b| {
+        b.iter_custom(|iters| {
+            let mut total = std::time::Duration::ZERO;
+            for _ in 0..iters {
+                let start = Instant::now();
+                rt.block_on(async {
+                    executor
+                        .execute(r#"from spans() | where span.attributes.message matches ".*timeout.*" | limit 100"#)
+                        .await
+                        .unwrap()
+                });
+                total += start.elapsed();
+            }
+            total
+        });
+    });
+
+    // Q11: Full-text search with additional filter
+    group.bench_function("fulltext_with_filter", |b| {
+        b.iter_custom(|iters| {
+            let mut total = std::time::Duration::ZERO;
+            for _ in 0..iters {
+                let start = Instant::now();
+                rt.block_on(async {
+                    executor
+                        .execute(r#"from spans() | where span.attributes.message match "error" and span.duration_ms > 100 | limit 100"#)
+                        .await
+                        .unwrap()
+                });
+                total += start.elapsed();
+            }
+            total
+        });
+    });
+
+    // Q12: Full-text search on error_message field
+    group.bench_function("fulltext_error_message", |b| {
+        b.iter_custom(|iters| {
+            let mut total = std::time::Duration::ZERO;
+            for _ in 0..iters {
+                let start = Instant::now();
+                rt.block_on(async {
+                    executor
+                        .execute(r#"from spans() | where span.attributes.error_message match "connection timeout" | limit 100"#)
+                        .await
+                        .unwrap()
+                });
+                total += start.elapsed();
+            }
+            total
+        });
+    });
+
     group.finish();
 }
 

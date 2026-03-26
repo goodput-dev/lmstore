@@ -33,32 +33,32 @@ Implementation roadmap for LMQL: MVP-first approach with dev focus initially, op
 ### Deliverables
 
 #### 0.1 Project Setup
-- [ ] Rust workspace structure
-- [ ] CI/CD pipeline (build, test, lint)
-- [ ] Development environment setup docs
-- [ ] Dependency integration: `bf-tree`, `sled`, `rkyv`, `async-nng`
+- [x] Rust workspace structure
+- [x] CI/CD pipeline (build, test, lint)
+- [x] Development environment setup docs
+- [x] Dependency integration: `bf-tree`, `sled`, `rkyv`, `async-nng`
 
 #### 0.2 Storage Layer
-- [ ] Segment format implementation (columnar spans)
+- [x] Segment format implementation (columnar spans)
   - rkyv-encoded records
   - Per-column statistics
   - Integrity checksums
-- [ ] Object storage abstraction (S3/GCS/MinIO/local)
-- [ ] Manifest/snapshot protocol
+- [x] Object storage abstraction (S3/GCS/MinIO/local)
+- [x] Manifest/snapshot protocol
   - Atomic commits
   - Garbage collection
 
 #### 0.3 Ingest Pipeline
-- [ ] OTLP/gRPC receiver
-- [ ] Span normalization (trace_id, span_id validation)
-- [ ] WAL implementation (sled-backed)
-- [ ] Segment builder (WAL → columnar segment)
-- [ ] Segment flusher (segment → object storage)
+- [x] OTLP/gRPC receiver
+- [x] Span normalization (trace_id, span_id validation)
+- [x] WAL implementation (sled-backed)
+- [x] Segment builder (WAL → columnar segment)
+- [x] Segment flusher (segment → object storage)
 
 #### 0.4 Basic Indexing
-- [ ] bf-tree integration for trace_id index
-- [ ] Time-range partition index
-- [ ] Index persistence and recovery
+- [x] bf-tree integration for trace_id index
+- [x] Time-range partition index
+- [x] Index persistence and recovery
 
 ### Exit Criteria
 - Can ingest OTLP spans and write segments to object storage
@@ -168,50 +168,50 @@ async fn demo_phase0_crash_recovery() {
 ### Deliverables
 
 #### 1.1 LMQL Parser
-- [ ] Lexer and tokenizer
-- [ ] AST definition
-- [ ] Parser for core grammar:
+- [x] Lexer and tokenizer
+- [x] AST definition
+- [x] Parser for core grammar:
   - `from spans(...)`
   - `where` predicates
   - `to traces by trace_id`
   - `select` projection
   - `sort` and `limit`
-- [ ] Error messages with position info (E_PARSE_*)
+- [x] Error messages with position info (E_PARSE_*)
 
 #### 1.2 Type System
-- [ ] Stream shape types: SpanStream, TraceStream, TableStream
-- [ ] Shape transition validation
-- [ ] Field scope resolution (span.*, resource.*, trace:*)
-- [ ] Type errors (E_TYPE_*)
+- [x] Stream shape types: SpanStream, TraceStream, TableStream
+- [x] Shape transition validation
+- [x] Field scope resolution (span.*, resource.*, trace:*)
+- [x] Type errors (E_TYPE_*)
 
 #### 1.3 Query Planner
-- [ ] Logical plan representation
-- [ ] Physical plan representation
-- [ ] Basic optimizations:
+- [x] Logical plan representation
+- [x] Physical plan representation
+- [x] Basic optimizations:
   - Predicate pushdown
   - Column pruning
   - Index-first candidate generation
-- [ ] EXPLAIN output
+- [x] EXPLAIN output
 
 #### 1.4 Query Executor
-- [ ] Segment reader (from object storage)
-- [ ] Filter operator
-- [ ] Project operator
-- [ ] Sort operator
-- [ ] Limit operator
-- [ ] TraceStream grouping (by trace_id)
-- [ ] Result streaming/pagination
+- [x] Segment reader (from object storage)
+- [x] Filter operator
+- [x] Project operator
+- [x] Sort operator
+- [x] Limit operator
+- [x] TraceStream grouping (by trace_id)
+- [x] Result streaming/pagination
 
 #### 1.5 Basic Structural Queries
-- [ ] `match { span(...) -> span(...) }` syntax
-- [ ] Sequence operator (`->`) with timestamp ordering
-- [ ] `within` duration constraint
-- [ ] Named bindings (`a: span(...)`)
+- [x] `match { span(...) -> span(...) }` syntax
+- [x] Sequence operator (`->`) with timestamp ordering
+- [x] `within` duration constraint
+- [x] Named bindings (`a: span(...)`)
 
 #### 1.6 Integration
-- [ ] Query API endpoint (HTTP/gRPC)
-- [ ] End-to-end: ingest → query → results
-- [ ] Basic CLI for testing
+- [x] Query API endpoint (HTTP/gRPC)
+- [x] End-to-end: ingest → query → results
+- [x] Basic CLI for testing
 
 ### Exit Criteria
 - Can execute queries like:
@@ -467,60 +467,94 @@ async fn demo_phase1_end_to_end() {
 ### Deliverables
 
 #### 2.1 Full Indexing
-- [ ] Inverted index for attributes (bf-tree)
-- [ ] Numeric range index for latency/duration
-- [ ] Dedicated columns for high-value attributes
-- [ ] Index selection in planner
+- [x] Inverted index for attributes (bf-tree)
+- [x] Numeric range index for latency/duration
+- [x] Dedicated columns for high-value attributes
+- [x] Index selection in planner
 
 #### 2.2 Aggregation Engine
-- [ ] `summarize` operator
-- [ ] Aggregation functions: count, sum, avg, min, max
-- [ ] Percentile functions: p50, p95, p99
-- [ ] Group-by execution
-- [ ] TableStream output
+- [x] `summarize` operator
+- [x] Aggregation functions: count, sum, avg, min, max
+- [x] Percentile functions: p50, p95, p99
+- [x] Group-by execution
+- [x] TableStream output
 
 #### 2.3 Reuse & Composition
-- [ ] `let` bindings for predicates
-- [ ] Parameterized patterns
-- [ ] Lexical scoping
+- [x] `let` bindings for predicates
+- [x] Parameterized patterns
+- [x] Lexical scoping
 
 #### 2.4 Structural Operators
-- [ ] `parent_of`, `child_of`
-- [ ] `ancestor_of`, `descendant_of`
-- [ ] `before`, `after`
-- [ ] `exists` quantifier
+- [x] `parent_of`, `child_of`
+- [x] `ancestor_of`, `descendant_of`
+- [x] `before`, `after`
+- [x] `exists` quantifier
 
 #### 2.5 Distributed Execution (Stage 1-2)
-- [ ] Coordinator role implementation
-- [ ] async-nng transport layer
-- [ ] Ingest worker mode
-- [ ] Query worker mode
-- [ ] Worker registration and health checks
+- [x] Coordinator role implementation
+- [x] async-nng transport layer
+- [x] Ingest worker mode
+- [x] Query worker mode
+- [x] Worker registration and health checks
 
 #### 2.6 Sharded Index (Stage 3)
-- [ ] Shard assignment (hash-based)
-- [ ] Cross-shard query routing
-- [ ] Scatter-gather execution
-- [ ] Bucket migration for rebalancing
+- [x] Shard assignment (hash-based)
+- [x] Cross-shard query routing
+- [x] Scatter-gather execution
+- [x] Bucket migration for rebalancing
 
 #### 2.7 Streaming Mode
-- [ ] `mode streaming` parsing
-- [ ] Window operators: tumble, hop
-- [ ] Watermark handling
-- [ ] Incremental evaluation
-- [ ] Append/upsert output modes
+- [x] `mode streaming` parsing
+- [x] Window operators: tumble, hop
+- [x] Watermark handling
+- [x] Incremental evaluation
+- [x] Append/upsert output modes
 
-#### 2.8 SQL Mode
-- [ ] SQL parser (subset)
-- [ ] Query mode auto-detection
-- [ ] SQL-to-logical-plan compilation
-- [ ] Explicit mode override
+#### 2.8 SQL Mode (Full SQL-92+ Support)
+- [x] SQL parser (basic - SELECT/FROM/WHERE/GROUP BY/ORDER BY/LIMIT)
+- [x] Query mode auto-detection
+- [x] SQL-to-logical-plan compilation
+- [x] Explicit mode override
+- [x] **Phase 2.8.1: External Tables**
+  - [x] Table registry system (TableSource, TableSchema types)
+  - [x] CSV file reader integration
+  - [x] Parquet file reader integration
+  - [x] TableScan operator
+- [x] **Phase 2.8.2: JOINs**
+  - [x] JOIN syntax parsing (INNER, LEFT, RIGHT, FULL, CROSS)
+  - [x] ON and USING join conditions
+  - [x] NATURAL joins
+  - [x] HashJoin operator (primary strategy for equi-joins)
+  - [x] NestedLoopJoin operator (fallback for complex conditions)
+- [x] **Phase 2.8.3: Subqueries**
+  - [x] Scalar subqueries in SELECT/WHERE
+  - [x] EXISTS subqueries
+  - [x] IN subqueries (SELECT vs value list)
+  - [x] ANY/ALL quantified comparisons
+  - [x] Correlated subquery detection (execution deferred)
+  - [x] Subquery decorrelation optimization (SEMI/ANTI JOIN support)
+- [x] **Phase 2.8.4: CTEs (Common Table Expressions)**
+  - [x] WITH clause parsing
+  - [x] CTE materialization strategy
+  - [x] CTE inlining optimization (single-use CTEs inlined)
+  - [x] Recursive CTEs (WITH RECURSIVE)
+- [x] **Phase 2.8.5: Set Operations**
+  - [x] UNION / UNION ALL
+  - [x] INTERSECT / INTERSECT ALL
+  - [x] EXCEPT / EXCEPT ALL
+  - [x] Type compatibility checking
+- [x] **Phase 2.8.6: Extended Window Functions**
+  - [x] ROW_NUMBER, RANK, DENSE_RANK, NTILE
+  - [x] LAG, LEAD with offset and default
+  - [x] FIRST_VALUE, LAST_VALUE, NTH_VALUE
+  - [x] Window frame syntax (ROWS/RANGE BETWEEN)
+  - [x] PARTITION BY and ORDER BY clauses
 
 #### 2.9 PROFILE Support
-- [ ] Per-operator metrics collection
-- [ ] Rows/bytes in/out tracking
-- [ ] Index hit ratio
-- [ ] Wall/CPU time
+- [x] Per-operator metrics collection
+- [x] Rows/bytes in/out tracking
+- [x] Index hit ratio
+- [x] Wall/CPU time
 
 ### Exit Criteria
 - Sharded deployment working (3+ index nodes)
@@ -880,47 +914,50 @@ async fn demo_phase2_profile() {
 - [ ] Per-tenant resource accounting
 
 #### 3.2 Operational Tooling
-- [ ] `lmql admin` CLI commands:
+- [x] `lmql admin` CLI commands:
   - `status`, `check`
   - `list-workers`, `drain-worker`
   - `add-shard`, `drain-shard`, `migrate-buckets`
   - `rebuild-index`, `verify-segments`
   - `recover --from-object-storage`
-- [ ] Configuration management
-- [ ] Rolling restart support
+  - `ready` - check worker readiness
+  - `scale-status` - show scale triggers
+  - `recommend` - get scaling recommendations
+- [x] Configuration management
+- [x] Rolling restart support (drain-worker, readiness probes)
 
 #### 3.3 Observability
-- [ ] Metrics emission (Prometheus format)
+- [x] Metrics emission (Prometheus format)
   - Query latency by class/tenant
   - Ingest throughput
   - Index hit ratios
   - Worker health
-- [ ] Structured logging
+- [x] Structured logging
 - [ ] Distributed tracing (dogfooding LMQL)
 
 #### 3.4 Scale Automation
-- [ ] Scale trigger detection
-- [ ] Auto-scaling worker pools
-- [ ] Stage transition recommendations
-- [ ] Capacity planning tooling
+- [x] Scale trigger detection
+- [x] Auto-scaling worker pools (CLI tooling)
+- [x] Stage transition recommendations
+- [x] Capacity planning tooling
 
 #### 3.5 Recovery & HA
-- [ ] Automated WAL recovery
-- [ ] Index rebuild from object storage
-- [ ] Coordinator failover (future: leader election)
-- [ ] Shard replica support (future)
+- [x] Automated WAL recovery
+- [x] Index rebuild from object storage
+- [x] Coordinator failover (stateless coordinators, load balancer health checks)
+- [x] Shard replica support (WalCoordinatorTrait extended)
 
 #### 3.6 Security
-- [ ] Authentication (API keys / OAuth)
+- [x] Authentication (API keys / OAuth)
 - [ ] Authorization (tenant isolation)
 - [ ] Encryption at rest (object storage)
 - [ ] Encryption in transit (TLS)
 
 #### 3.7 Documentation
-- [ ] Operator guide
-- [ ] Query language reference
-- [ ] API documentation
-- [ ] Troubleshooting guide
+- [x] Operator guide (deployment, scaling, rolling restarts)
+- [x] Query language reference
+- [x] API documentation
+- [x] Troubleshooting guide
 
 ### Exit Criteria
 - Multi-tenant deployment with isolation

@@ -1,4 +1,4 @@
-# LMQL
+# LMQL + LMStore
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/lmql-dev/lmql/actions/workflows/ci.yml/badge.svg)](https://github.com/lmql-dev/lmql/actions)
@@ -6,9 +6,39 @@
 [![Docs](https://img.shields.io/badge/docs-lmql.dev-blue)](https://lmql.dev)
 [![Discord](https://img.shields.io/badge/discord-join-7289da)](https://discord.gg/lmql)
 
-**The query language for AI observability**
+**The query language and storage engine for AI observability**
 
-LMQL is a trace-native query language designed for AI observability systems. It provides first-class semantics for temporal and structural trace analysis, going beyond what SQL or pipeline-style query languages can express.
+**LMQL** is a trace-native query language designed for AI observability systems. **LMStore** is the high-performance storage and server engine that executes LMQL queries over distributed trace data.
+
+| Component | Purpose | Analogy |
+|-----------|---------|---------|
+| **LMQL** | Query language: syntax, operators, type system | SQL |
+| **LMStore** | Storage engine: ingestion, storage, execution | PostgreSQL |
+| **CLI** | Command-line interface for both | psql |
+
+```
+┌────────────────────────────────────────────┐
+│               User Query                    │
+│  "from spans() | where status = 'error'"   │
+└────────────────────┬───────────────────────┘
+                     │
+                     ▼
+┌────────────────────────────────────────────┐
+│                  LMQL                       │
+│  • Syntax and grammar                       │
+│  • Type system (SpanStream, TraceStream)    │
+│  • Operators (where, match, summarize)      │
+└────────────────────┬───────────────────────┘
+                     │
+                     ▼
+┌────────────────────────────────────────────┐
+│                LMStore                      │
+│  • Parse and optimize LMQL queries          │
+│  • OTLP ingestion (gRPC/HTTP)               │
+│  • Storage (bf-tree, S3, WAL)               │
+│  • Execute and return results               │
+└────────────────────────────────────────────┘
+```
 
 ## Quick Start
 
@@ -20,20 +50,20 @@ cd lmql
 cargo build --release
 ```
 
-### 2. Start the server
+### 2. Start LMStore
 
 ```bash
 ./target/release/lmql server
 ```
 
-The server exposes:
+LMStore exposes:
 - **HTTP API** on port 8080
 - **OTLP gRPC** on port 4317
 - **OTLP HTTP** on port 4318
 
 ### 3. Send traces
 
-Point your OpenTelemetry collector to LMQL:
+Point your OpenTelemetry collector to LMStore:
 
 ```yaml
 # otel-collector-config.yaml
@@ -57,52 +87,83 @@ service:
 
 ## Features
 
-- **Trace-native semantics** — First-class support for parent/child relationships, ordering, and structural patterns
-- **Typed stream shapes** — Explicit `SpanStream`, `TraceStream`, and `TableStream` transitions eliminate aggregation ambiguity
-- **Pattern matching** — Sequence operators with timing constraints (`->`, `within`) for finding complex trace patterns
-- **Dual query surface** — SQL and pipeline modes with automatic detection
-- **Performance-first** — `EXPLAIN` and `PROFILE` as language primitives with predictable pushdown behavior
+- **Full-text search** — Tantivy-powered sub-second search across error messages, span names, and attributes
+- **Sequence operators** — `->` and `within` for finding patterns like "error followed by fallback within 30s"
+- **Full-text + Sequence combo** — Combine text search with ordering constraints (unique to LMQL)
+- **Trace-native semantics** — First-class support for parent/child relationships and structural patterns
+- **Typed stream shapes** — Explicit `SpanStream`, `TraceStream`, and `TableStream` transitions
 - **OpenTelemetry native** — OTLP gRPC and HTTP ingestion with semantic convention support
 
-## Why LMQL?
+## Why LMQL + LMStore?
 
-LMQL is the **query language built specifically for AI observability**. While general-purpose databases and APM tools treat traces as logs or tables, LMQL understands trace structure natively.
+**LMQL** is the query language built specifically for AI observability. **LMStore** is the storage engine that makes it fast. While general-purpose databases treat traces as logs or tables, LMQL understands trace structure natively, and LMStore provides sub-second query visibility over petabytes of trace data.
 
-### Key Differentiators
+### LMQL Language Features
 
-| Capability | LMQL | Traditional Tools |
-|------------|------|-------------------|
-| **Structural Patterns** | Native `match { a -> b }` syntax | Complex JOINs or custom code |
-| **Typed Stream Shapes** | Explicit SpanStream/TraceStream/TableStream | Implicit, error-prone |
-| **Sequence Operators** | `->` (followed-by), `within` constraints | Manual timestamp logic |
-| **Performance Visibility** | `EXPLAIN`/`PROFILE` as language primitives | Bolt-on, if available |
-| **Cost Model** | Object-storage native, scale-to-zero | Always-on compute |
+| Capability | LMQL | BTQL | Traditional SQL |
+|------------|------|------|-----------------|
+| **Full-text search** | `match "query"` (Tantivy) | `MATCH()` (Tantivy) | Custom |
+| **Sequence operators** | `a -> b within 30s` | Not supported | Complex JOINs |
+| **Full-text + Sequence** | Yes | Not supported | Not supported |
+| **Typed stream shapes** | Explicit transitions | Implicit | N/A |
+
+### LMStore Engine Features
+
+| Capability | LMStore | BrainStore | Traditional |
+|------------|---------|------------|-------------|
+| **Full-text search** | < 500ms p95 | < 500ms p95 | ~1s+ |
+| **Object-storage native** | Yes | Yes | Varies |
+| **Distributed scaling** | Independent ingest/query | Yes | Coupled |
+| **Open source** | Yes | No | Varies |
+
+### The Killer Feature: Full-Text + Sequence
+
+LMQL can combine Tantivy-powered full-text search with sequence operators. **No other query language can do this:**
+
+```lmql
+-- Find "rate limit" errors followed by model fallback within 10 seconds
+from spans(project = "agent")
+| where span.attributes.error_message match "rate limit"   -- Full-text search
+| to traces
+| match {
+    rate_limited: span(status = "error")
+    -> fallback: span(name = "llm.completion" and attributes.is_fallback = true)
+    within 10s
+  }
+| summarize count() as rate_limit_fallbacks by rate_limited.resource.service_name
+```
+
+BTQL has full-text search. BTQL has trace filtering. But BTQL **cannot combine them with ordering constraints** - you'd need post-processing.
 
 ### Built for AI/LLM Debugging
 
-LMQL excels at the queries AI engineers need most:
+More examples of queries AI engineers need:
 
 ```lmql
--- Find traces where a tool failed and triggered model fallback
+-- Find tool retry chains: failure -> same tool succeeds
 from spans(project = "agent")
-| to traces by trace_id
+| to traces
 | match {
-    span(name = "tool.call" and status = "error")
-    -> span(name = "llm.completion" and attributes.model = "fallback")
-    within 30s
+    fail: span(name = "tool.call" and status = "error")
+    -> success: span(name = "tool.call" and attributes.tool = fail.attributes.tool and status = "ok")
+    within 60s
   }
 ```
 
-This query is **4 lines in LMQL**. In SQL, it requires complex self-joins, window functions, and careful timestamp handling — typically 25+ lines.
+These queries are **4-6 lines in LMQL**. In SQL, they require complex self-joins, window functions, and careful timestamp handling — typically 25+ lines. In BTQL, they're simply not expressible.
 
 ### Comparison with Alternatives
 
-| vs. | LMQL Advantage |
-|-----|----------------|
-| **Braintrust** | Real-time queries, structural patterns, streaming alerts |
+Like Braintrust separates BTQL (language) from BrainStore (engine), we separate LMQL (language) from LMStore (engine):
+
+| vs. | LMQL + LMStore Advantage |
+|-----|--------------------------|
+| **Braintrust (BTQL + BrainStore)** | Sequence operators, full-text + sequence combo, **open source** |
 | **ClickHouse** | Trace-native semantics, no complex JOINs for patterns |
 | **Datadog** | Query depth, cost efficiency, open source |
 | **Honeycomb** | Deterministic patterns, explicit stream shapes |
+
+**Honest note:** Braintrust has advantages too - managed SaaS, evals/experiments ecosystem, enterprise adoption. Choose LMQL when you need sequence detection or prefer open source.
 
 See the full [Comparison Guide](https://lmql.dev/comparison/) for detailed analysis.
 
@@ -151,13 +212,13 @@ from spans(project = "checkout")
 Full documentation is available at [lmql.dev](https://lmql.dev):
 
 - [Getting Started](https://lmql.dev/getting-started/quickstart/) — Installation and first query
-- [Language Reference](https://lmql.dev/language/overview/) — Query syntax and semantics
-- [Architecture](https://lmql.dev/architecture/overview/) — System design and storage
+- [LMQL Language Reference](https://lmql.dev/language/overview/) — Query syntax and semantics
+- [LMStore Architecture](https://lmql.dev/architecture/overview/) — Storage and server design
 - [API Reference](https://lmql.dev/api/rest-api/) — REST and CLI usage
 
 ## Technical Stack
 
-LMQL is built on a carefully chosen foundation:
+LMStore is built on a carefully chosen foundation:
 
 - **[bf-tree](https://github.com/microsoft/bf-tree)** — Hot mutable indexing and candidate generation
 - **[sled](https://sled.rs)** — Local durable metadata and WAL
@@ -166,7 +227,7 @@ LMQL is built on a carefully chosen foundation:
 
 ## Contributing
 
-We welcome contributions! See our [development guide](https://lmql.dev/contributing/development/) for setup instructions and guidelines.
+We welcome contributions to both LMQL and LMStore! See our [development guide](https://lmql.dev/contributing/development/) for setup instructions and guidelines.
 
 ## License
 

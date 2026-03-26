@@ -1,16 +1,30 @@
-# LMQL
+# LMQL + LMStore
 
-**The query language for AI observability**
+**The query language and storage engine for AI observability**
 
-LMQL is a trace-native query language designed for modern AI observability systems. It provides expressive, high-performance queries over distributed traces with first-class support for temporal relationships, structural patterns, and streaming analytics.
+**LMQL** is a trace-native query language designed for modern AI observability systems. **LMStore** is the high-performance storage and server engine that executes LMQL queries over distributed trace data.
 
-## Features
+## Components
 
-- **Trace-Native Semantics** - First-class support for parent/child relationships, trace ordering, and structural patterns
-- **Stream Types** - Explicit `SpanStream`, `TraceStream`, and `TableStream` types for predictable query behavior
-- **Pattern Matching** - Powerful structural matching with sequence operators and timing constraints
-- **High Performance** - Streaming aggregations, segment-level filtering, and query optimization
-- **OpenTelemetry Compatible** - Native OTLP ingestion via gRPC and HTTP
+| Component | What It Does | Analogy |
+|-----------|--------------|---------|
+| **LMQL** | Query language: syntax, operators, type system | SQL |
+| **LMStore** | Storage engine: ingestion, storage, execution | PostgreSQL |
+| **CLI** | Command-line interface for both | psql |
+
+## LMQL Language Features
+
+- **Trace-Native Semantics** — First-class support for parent/child relationships, trace ordering, and structural patterns
+- **Stream Types** — Explicit `SpanStream`, `TraceStream`, and `TableStream` types for predictable query behavior
+- **Pattern Matching** — Powerful structural matching with sequence operators (`->`) and timing constraints (`within`)
+- **Query Introspection** — `EXPLAIN` and `PROFILE` as language primitives
+
+## LMStore Engine Features
+
+- **Object-Storage Native** — S3/MinIO as source of truth with tiered hot/warm/cold storage
+- **Sub-Second Visibility** — Hot WAL architecture for querying recently ingested data
+- **Distributed Scaling** — Independent horizontal scaling of ingest and query nodes
+- **OpenTelemetry Compatible** — Native OTLP ingestion via gRPC and HTTP
 
 ## Quick Example
 
@@ -36,7 +50,7 @@ from spans(project = "checkout")
 
 - :material-download: **[Installation](getting-started/installation.md)**
 
-    Install LMQL via cargo or build from source
+    Install LMQL + LMStore via cargo or build from source
 
 - :material-rocket-launch: **[Quickstart](getting-started/quickstart.md)**
 
@@ -44,13 +58,13 @@ from spans(project = "checkout")
 
 - :material-cog: **[Configuration](getting-started/configuration.md)**
 
-    Configure storage, ingestion, and query settings
+    Configure LMStore storage, ingestion, and query settings
 
 </div>
 
 ## Learn More
 
-- **[Language Reference](language/overview.md)** - Complete guide to LMQL syntax and semantics
-- **[Architecture](architecture/overview.md)** - Understand how LMQL works under the hood
-- **[API Reference](api/rest-api.md)** - REST API and OTLP ingestion endpoints
-- **[Guides](guides/filtering-spans.md)** - Practical tutorials for common use cases
+- **[LMQL Language Reference](language/overview.md)** — Complete guide to LMQL syntax and semantics
+- **[LMStore Architecture](architecture/overview.md)** — Storage engine design and distributed deployment
+- **[API Reference](api/rest-api.md)** — LMStore REST API and OTLP ingestion endpoints
+- **[Guides](guides/filtering-spans.md)** — Practical tutorials for common use cases

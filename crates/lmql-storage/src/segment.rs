@@ -58,6 +58,10 @@ pub struct ColumnStats {
     pub service_names: HashSet<String>,
     /// Count of spans with errors
     pub error_count: usize,
+    /// Minimum duration in nanoseconds
+    pub duration_min_ns: Option<i64>,
+    /// Maximum duration in nanoseconds
+    pub duration_max_ns: Option<i64>,
 }
 
 impl ColumnStats {
@@ -77,6 +81,8 @@ impl ColumnStats {
         let mut span_name_counts: HashMap<String, usize> = HashMap::new();
         let mut service_names: HashSet<String> = HashSet::new();
         let mut error_count = 0;
+        let mut duration_min_ns: Option<i64> = None;
+        let mut duration_max_ns: Option<i64> = None;
 
         for span in spans {
             *span_name_counts.entry(span.name.clone()).or_insert(0) += 1;
@@ -88,6 +94,11 @@ impl ColumnStats {
             if matches!(span.status, lmql_core::SpanStatus::Error { .. }) {
                 error_count += 1;
             }
+
+            // Compute duration stats
+            let duration_ns = (span.end_time - span.start_time).num_nanoseconds().unwrap_or(0);
+            duration_min_ns = Some(duration_min_ns.map_or(duration_ns, |min| min.min(duration_ns)));
+            duration_max_ns = Some(duration_max_ns.map_or(duration_ns, |max| max.max(duration_ns)));
         }
 
         Self {
@@ -96,6 +107,8 @@ impl ColumnStats {
             span_name_counts,
             service_names,
             error_count,
+            duration_min_ns,
+            duration_max_ns,
         }
     }
 }
@@ -283,7 +296,20 @@ impl Segment {
             .map(|ws| ws.into_span())
             .collect();
 
-        // Reconstruct stats
+        // Reconstruct stats (recompute duration from spans)
+        let (duration_min_ns, duration_max_ns) = if spans.is_empty() {
+            (None, None)
+        } else {
+            let mut min = i64::MAX;
+            let mut max = i64::MIN;
+            for span in &spans {
+                let duration_ns = (span.end_time - span.start_time).num_nanoseconds().unwrap_or(0);
+                min = min.min(duration_ns);
+                max = max.max(duration_ns);
+            }
+            (Some(min), Some(max))
+        };
+
         let stats = ColumnStats {
             min_timestamp: Utc
                 .timestamp_millis_opt(wire_file.min_timestamp_ms)
@@ -300,6 +326,8 @@ impl Segment {
                 .collect(),
             service_names: wire_file.service_names.into_iter().collect(),
             error_count: wire_file.error_count as usize,
+            duration_min_ns,
+            duration_max_ns,
         };
 
         // Reconstruct metadata

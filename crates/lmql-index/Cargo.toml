@@ -27,6 +27,9 @@ thiserror = { workspace = true }
 # Utilities
 chrono = { workspace = true }
 
+# Full-text search
+tantivy = { workspace = true }
+
 # Observability
 tracing = { workspace = true }
 

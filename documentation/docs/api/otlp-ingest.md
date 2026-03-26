@@ -1,6 +1,6 @@
-# OTLP Ingest
+# LMStore OTLP Ingestion
 
-LMQL supports native OpenTelemetry Protocol (OTLP) ingestion for traces.
+LMStore supports native OpenTelemetry Protocol (OTLP) ingestion for traces.
 
 ## Endpoints
 
@@ -29,7 +29,7 @@ POST http://localhost:4318/v1/traces
 
 ## OpenTelemetry Collector
 
-Configure the OpenTelemetry Collector to export to LMQL:
+Configure the OpenTelemetry Collector to export to LMStore:
 
 ```yaml
 # otel-collector-config.yaml

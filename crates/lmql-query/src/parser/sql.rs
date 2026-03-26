@@ -14,10 +14,12 @@
 //! ```
 
 use crate::ast::{
-    AggregateExpr, AggregateKind, AggregateProjection, BinaryOp, Expr, FieldRef,
-    HavingStage, InExpr, IsNullExpr, LimitStage, Literal, Projection, Query, SelectStage,
-    SortKey, SortOrder, SortStage, Source, Stage, SummarizeStage, UnaryExpr, UnaryOp,
-    WhereStage,
+    AggregateExpr, AggregateKind, AggregateProjection, BinaryOp, Cte, ExistsSubqueryExpr, Expr,
+    FieldRef, FrameBound, FrameMode, HavingStage, InExpr, InSubqueryExpr, IsNullExpr, JoinClause,
+    JoinCondition, JoinType, LimitStage, Literal, Projection, Query, ScalarSubqueryExpr,
+    SelectStage, SetOperation, SetOperationType, SortKey, SortOrder, SortStage, Source, Stage,
+    SummarizeStage, TableRef, UnaryExpr, UnaryOp, WhereStage, WindowFrame, WindowFunctionExpr,
+    WindowFunctionKind,
 };
 use crate::lexer::{Lexer, Span, Token, TokenKind};
 use crate::parser::ParseError;
@@ -50,7 +52,29 @@ impl SqlParser {
 
     /// Parse a complete SQL query
     fn parse_query(&mut self) -> Result<Query, ParseError> {
+        let query = self.parse_query_inner()?;
+
+        // Expect end of input
+        if !self.is_at_end() {
+            return Err(self.error(format!(
+                "unexpected token at end of query: {}",
+                self.current().kind
+            )));
+        }
+
+        Ok(query)
+    }
+
+    /// Parse a SQL query (inner - doesn't check for EOF, used for subqueries)
+    fn parse_query_inner(&mut self) -> Result<Query, ParseError> {
         let start_span = self.current_span();
+
+        // Parse optional WITH clause (CTEs)
+        let ctes = if self.check(&TokenKind::With) {
+            self.parse_cte_list()?
+        } else {
+            Vec::new()
+        };
 
         // Expect SELECT
         if !self.check(&TokenKind::Select) {
@@ -75,8 +99,8 @@ impl SqlParser {
         }
         self.advance();
 
-        // Parse source (spans or traces)
-        let source = self.parse_source()?;
+        // Parse table reference (source with optional alias and JOINs)
+        let (source, source_alias, joins) = self.parse_table_ref_with_joins()?;
 
         // Build stages
         let mut stages: Vec<Stage> = Vec::new();
@@ -155,21 +179,139 @@ impl SqlParser {
             stages.insert(insert_pos, Stage::Select(select));
         }
 
-        // Expect end of input
-        if !self.is_at_end() {
-            return Err(self.error(format!(
-                "unexpected token at end of query: {}",
-                self.current().kind
-            )));
-        }
-
         let end_span = if self.pos > 0 {
             self.tokens[self.pos - 1].span
         } else {
             start_span
         };
 
-        Ok(Query::new(source, stages, Span::merge(start_span, end_span)))
+        let mut query = Query::new(source, stages, Span::merge(start_span, end_span));
+        if !ctes.is_empty() {
+            query = query.with_ctes(ctes);
+        }
+        if let Some(alias) = source_alias {
+            query = query.with_source_alias(alias);
+        }
+        if !joins.is_empty() {
+            query = query.with_joins(joins);
+        }
+
+        // Check for set operations (UNION, INTERSECT, EXCEPT)
+        if let Some(set_op) = self.parse_optional_set_operation()? {
+            query = query.with_set_operation(set_op);
+        }
+
+        Ok(query)
+    }
+
+    /// Parse an optional set operation (UNION, INTERSECT, EXCEPT)
+    fn parse_optional_set_operation(&mut self) -> Result<Option<SetOperation>, ParseError> {
+        let op_type = if self.check(&TokenKind::Union) {
+            self.advance();
+            SetOperationType::Union
+        } else if self.check(&TokenKind::Intersect) {
+            self.advance();
+            SetOperationType::Intersect
+        } else if self.check(&TokenKind::Except) {
+            self.advance();
+            SetOperationType::Except
+        } else {
+            return Ok(None);
+        };
+
+        let start = self.previous_span();
+
+        // Check for ALL (keeps duplicates)
+        let all = if self.check(&TokenKind::All) {
+            self.advance();
+            true
+        } else {
+            false
+        };
+
+        // Parse the right-hand query
+        let right_query = self.parse_query_inner()?;
+        let span = Span::merge(start, self.previous_span());
+
+        // Serialize the right query to JSON
+        let right_query_json = serde_json::to_value(&right_query)
+            .map_err(|e| self.error(format!("failed to serialize set operation query: {}", e)))?;
+
+        Ok(Some(SetOperation::new(op_type, all, right_query_json, span)))
+    }
+
+    /// Parse WITH clause (Common Table Expressions)
+    ///
+    /// Syntax:
+    /// ```sql
+    /// WITH [RECURSIVE] cte_name [(column_list)] AS (query)
+    /// [, cte_name [(column_list)] AS (query) ...]
+    /// ```
+    fn parse_cte_list(&mut self) -> Result<Vec<Cte>, ParseError> {
+        // Consume WITH
+        self.expect(&TokenKind::With)?;
+
+        // Check for RECURSIVE (applies to all CTEs in this WITH clause)
+        let recursive = if self.check(&TokenKind::Recursive) {
+            self.advance();
+            true
+        } else {
+            false
+        };
+
+        let mut ctes = Vec::new();
+
+        loop {
+            let cte = self.parse_single_cte(recursive)?;
+            ctes.push(cte);
+
+            // Check for comma (more CTEs)
+            if self.check(&TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+
+        Ok(ctes)
+    }
+
+    /// Parse a single CTE definition
+    fn parse_single_cte(&mut self, recursive: bool) -> Result<Cte, ParseError> {
+        let start = self.current_span();
+
+        // Parse CTE name
+        let name = self.parse_identifier()?;
+
+        // Parse optional column list
+        let columns = if self.check(&TokenKind::LParen) {
+            self.advance();
+            let cols = self.parse_identifier_list()?;
+            self.expect(&TokenKind::RParen)?;
+            Some(cols)
+        } else {
+            None
+        };
+
+        // Expect AS
+        self.expect(&TokenKind::As)?;
+
+        // Expect (
+        self.expect(&TokenKind::LParen)?;
+
+        // Parse the CTE query
+        let cte_query = self.parse_query_inner()?;
+
+        // Expect )
+        self.expect(&TokenKind::RParen)?;
+
+        let span = Span::merge(start, self.previous_span());
+
+        // Serialize the query to JSON
+        let query_json = serde_json::to_value(&cte_query)
+            .map_err(|e| self.error(format!("failed to serialize CTE query: {}", e)))?;
+
+        Ok(Cte::new(name, columns, query_json, recursive, span))
     }
 
     /// Parse select list, separating regular projections from aggregates
@@ -220,9 +362,9 @@ impl SqlParser {
         Ok((projections, aggregates, has_aggregates))
     }
 
-    /// Check if current position is an aggregate function
+    /// Check if current position is an aggregate function (but NOT a window function)
     fn is_aggregate_function(&self) -> bool {
-        matches!(
+        let is_agg = matches!(
             self.current().kind,
             TokenKind::Count
                 | TokenKind::Sum
@@ -233,7 +375,60 @@ impl SqlParser {
                 | TokenKind::P90
                 | TokenKind::P95
                 | TokenKind::P99
-        )
+        );
+
+        if !is_agg {
+            return false;
+        }
+
+        // Check if this looks like a window function (has OVER after the call)
+        // We need to look ahead past the function call to see if OVER follows
+        if self.looks_like_window_function() {
+            return false; // Not a simple aggregate, it's a window function
+        }
+
+        true
+    }
+
+    /// Look ahead to check if this aggregate call is followed by OVER (making it a window function)
+    fn looks_like_window_function(&self) -> bool {
+        let mut lookahead_pos = self.pos;
+
+        // Skip function name
+        lookahead_pos += 1;
+
+        // Check for LParen
+        if let Some(token) = self.tokens.get(lookahead_pos) {
+            if !matches!(token.kind, TokenKind::LParen) {
+                return false;
+            }
+            lookahead_pos += 1;
+        } else {
+            return false;
+        }
+
+        // Skip to matching RParen (handle nested parens)
+        let mut paren_depth = 1;
+        while paren_depth > 0 {
+            if let Some(token) = self.tokens.get(lookahead_pos) {
+                match token.kind {
+                    TokenKind::LParen => paren_depth += 1,
+                    TokenKind::RParen => paren_depth -= 1,
+                    TokenKind::Eof => return false,
+                    _ => {}
+                }
+                lookahead_pos += 1;
+            } else {
+                return false;
+            }
+        }
+
+        // Now check if OVER follows
+        if let Some(token) = self.tokens.get(lookahead_pos) {
+            matches!(token.kind, TokenKind::Over)
+        } else {
+            false
+        }
     }
 
     /// Parse aggregate function with optional alias
@@ -325,7 +520,7 @@ impl SqlParser {
         }))
     }
 
-    /// Parse source (spans or traces)
+    /// Parse source (spans, traces, csv, parquet, or named table)
     fn parse_source(&mut self) -> Result<Source, ParseError> {
         let span = self.current_span();
 
@@ -345,20 +540,258 @@ impl SqlParser {
                 self.expect(&TokenKind::RParen)?;
             }
             Ok(Source::traces(span))
-        } else if let TokenKind::Ident(name) = &self.current().kind.clone() {
-            // Handle unquoted table names like "spans" or "traces"
-            let lower = name.to_lowercase();
+        } else if self.check(&TokenKind::Csv) {
+            // csv('path/to/file.csv')
             self.advance();
-            if lower == "spans" {
-                Ok(Source::spans(span))
-            } else if lower == "traces" {
-                Ok(Source::traces(span))
-            } else {
-                Err(self.error(format!("unknown source '{}', expected 'spans' or 'traces'", name)))
+            self.expect(&TokenKind::LParen)?;
+            let path = self.parse_string_literal()?;
+            self.expect(&TokenKind::RParen)?;
+            Ok(Source::csv(path, span))
+        } else if self.check(&TokenKind::Parquet) {
+            // parquet('path/to/file.parquet')
+            self.advance();
+            self.expect(&TokenKind::LParen)?;
+            let path = self.parse_string_literal()?;
+            self.expect(&TokenKind::RParen)?;
+            Ok(Source::parquet(path, span))
+        } else if let TokenKind::Ident(name) = &self.current().kind.clone() {
+            // Handle table names (spans, traces, or named tables)
+            let lower = name.to_lowercase();
+            let name_owned = name.clone();
+            self.advance();
+
+            // Check for function call syntax: tablename()
+            if self.check(&TokenKind::LParen) {
+                self.advance();
+                self.expect(&TokenKind::RParen)?;
+            }
+
+            match lower.as_str() {
+                "spans" => Ok(Source::spans(span)),
+                "traces" => Ok(Source::traces(span)),
+                _ => Ok(Source::table(name_owned, span)),
             }
         } else {
-            Err(self.error("expected 'spans' or 'traces' after FROM".to_string()))
+            Err(self.error("expected table name after FROM".to_string()))
         }
+    }
+
+    /// Parse a string literal
+    fn parse_string_literal(&mut self) -> Result<String, ParseError> {
+        if let TokenKind::String(s) = &self.current().kind.clone() {
+            let s = s.clone();
+            self.advance();
+            Ok(s)
+        } else {
+            Err(self.error("expected string literal".to_string()))
+        }
+    }
+
+    // ==================== JOIN Parsing ====================
+
+    /// Parse a table reference with optional alias and JOINs
+    /// Returns (source, alias, joins)
+    fn parse_table_ref_with_joins(&mut self) -> Result<(Source, Option<String>, Vec<JoinClause>), ParseError> {
+        // Parse the initial source
+        let source = self.parse_source()?;
+
+        // Parse optional alias (AS alias or just alias)
+        let alias = self.parse_optional_alias()?;
+
+        // Parse any JOIN clauses
+        let joins = self.parse_joins()?;
+
+        Ok((source, alias, joins))
+    }
+
+    /// Parse optional table alias
+    fn parse_optional_alias(&mut self) -> Result<Option<String>, ParseError> {
+        // Check for AS keyword
+        if self.check(&TokenKind::As) {
+            self.advance();
+            let alias = self.parse_identifier()?;
+            return Ok(Some(alias));
+        }
+
+        // Check for implicit alias (identifier that's not a keyword)
+        if let TokenKind::Ident(name) = &self.current().kind.clone() {
+            // Make sure it's not a SQL keyword that could follow FROM
+            let lower = name.to_lowercase();
+            if !self.is_clause_keyword(&lower) {
+                let alias = name.clone();
+                self.advance();
+                return Ok(Some(alias));
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// Check if an identifier is a SQL clause keyword
+    fn is_clause_keyword(&self, name: &str) -> bool {
+        matches!(
+            name,
+            "where" | "group" | "having" | "order" | "limit" | "join" | "inner"
+            | "left" | "right" | "full" | "cross" | "natural" | "on" | "using"
+            | "union" | "intersect" | "except"
+        )
+    }
+
+    /// Parse zero or more JOIN clauses
+    fn parse_joins(&mut self) -> Result<Vec<JoinClause>, ParseError> {
+        let mut joins = Vec::new();
+
+        while self.is_join_keyword() {
+            let join = self.parse_join_clause()?;
+            joins.push(join);
+        }
+
+        Ok(joins)
+    }
+
+    /// Check if current token starts a JOIN clause
+    fn is_join_keyword(&self) -> bool {
+        self.check(&TokenKind::Join)
+            || self.check(&TokenKind::Inner)
+            || self.check(&TokenKind::Left)
+            || self.check(&TokenKind::Right)
+            || self.check(&TokenKind::Full)
+            || self.check(&TokenKind::Cross)
+            || self.check(&TokenKind::Natural)
+    }
+
+    /// Parse a single JOIN clause
+    fn parse_join_clause(&mut self) -> Result<JoinClause, ParseError> {
+        let start = self.current_span();
+
+        // Parse join type
+        let (join_type, is_natural) = self.parse_join_type()?;
+
+        // Expect JOIN keyword if not already consumed
+        if !self.check(&TokenKind::Join) {
+            // For CROSS JOIN, the keyword might have been consumed as part of type parsing
+            if join_type != JoinType::Cross || !self.previous_is_join() {
+                self.expect(&TokenKind::Join)?;
+            }
+        } else {
+            self.advance();
+        }
+
+        // Parse the right-side table
+        let right_source = self.parse_source()?;
+        let right_alias = self.parse_optional_alias()?;
+
+        // Create TableRef for right side
+        let right_span = right_source.span;
+        let mut right = TableRef::simple(right_source, right_span);
+        if let Some(alias) = right_alias {
+            right = right.with_alias(alias);
+        }
+
+        // Parse join condition (unless CROSS JOIN or NATURAL)
+        let condition = if join_type == JoinType::Cross {
+            None
+        } else if is_natural {
+            Some(JoinCondition::Natural)
+        } else {
+            Some(self.parse_join_condition()?)
+        };
+
+        let end = self.previous_span();
+        Ok(JoinClause::new(join_type, right, condition, Span::merge(start, end)))
+    }
+
+    /// Parse the join type (INNER, LEFT, RIGHT, FULL, CROSS)
+    /// Returns (JoinType, is_natural)
+    fn parse_join_type(&mut self) -> Result<(JoinType, bool), ParseError> {
+        let mut is_natural = false;
+
+        // Check for NATURAL
+        if self.check(&TokenKind::Natural) {
+            self.advance();
+            is_natural = true;
+        }
+
+        // Parse the join type
+        let join_type = if self.check(&TokenKind::Inner) {
+            self.advance();
+            JoinType::Inner
+        } else if self.check(&TokenKind::Left) {
+            self.advance();
+            // Optional OUTER
+            if self.check(&TokenKind::Outer) {
+                self.advance();
+            }
+            JoinType::LeftOuter
+        } else if self.check(&TokenKind::Right) {
+            self.advance();
+            // Optional OUTER
+            if self.check(&TokenKind::Outer) {
+                self.advance();
+            }
+            JoinType::RightOuter
+        } else if self.check(&TokenKind::Full) {
+            self.advance();
+            // Optional OUTER
+            if self.check(&TokenKind::Outer) {
+                self.advance();
+            }
+            JoinType::FullOuter
+        } else if self.check(&TokenKind::Cross) {
+            self.advance();
+            JoinType::Cross
+        } else if self.check(&TokenKind::Join) {
+            // Plain JOIN is INNER JOIN
+            JoinType::Inner
+        } else {
+            return Err(self.error("expected JOIN type".to_string()));
+        };
+
+        Ok((join_type, is_natural))
+    }
+
+    /// Check if the previous token was JOIN
+    fn previous_is_join(&self) -> bool {
+        if self.pos > 0 {
+            matches!(self.tokens[self.pos - 1].kind, TokenKind::Join)
+        } else {
+            false
+        }
+    }
+
+    /// Parse JOIN condition (ON or USING)
+    fn parse_join_condition(&mut self) -> Result<JoinCondition, ParseError> {
+        if self.check(&TokenKind::On) {
+            self.advance();
+            let expr = self.parse_expression()?;
+            Ok(JoinCondition::On(expr))
+        } else if self.check(&TokenKind::Using) {
+            self.advance();
+            self.expect(&TokenKind::LParen)?;
+            let columns = self.parse_identifier_list()?;
+            self.expect(&TokenKind::RParen)?;
+            Ok(JoinCondition::Using(columns))
+        } else {
+            Err(self.error("expected ON or USING after JOIN".to_string()))
+        }
+    }
+
+    /// Parse comma-separated list of identifiers
+    fn parse_identifier_list(&mut self) -> Result<Vec<String>, ParseError> {
+        let mut names = Vec::new();
+
+        loop {
+            let name = self.parse_identifier()?;
+            names.push(name);
+
+            if self.check(&TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+
+        Ok(names)
     }
 
     /// Parse GROUP BY list
@@ -496,6 +929,7 @@ impl SqlParser {
         let left = self.parse_additive()?;
 
         if self.current().kind.is_comparison() {
+            let start = left.span();
             let op = match &self.current().kind {
                 TokenKind::Eq => BinaryOp::Eq,
                 TokenKind::Neq => BinaryOp::Neq,
@@ -506,6 +940,44 @@ impl SqlParser {
                 _ => unreachable!(),
             };
             self.advance();
+
+            // Check for ANY/ALL quantified comparison
+            if self.check(&TokenKind::Any) || self.check(&TokenKind::Some) {
+                self.advance();
+                self.expect(&TokenKind::LParen)?;
+                let subquery = self.parse_query_inner()?;
+                self.expect(&TokenKind::RParen)?;
+                let span = Span::merge(start, self.previous_span());
+                let query_json = serde_json::to_value(&subquery)
+                    .map_err(|e| self.error(format!("failed to serialize subquery: {}", e)))?;
+                return Ok(Expr::QuantifiedComparison(Box::new(
+                    crate::ast::QuantifiedComparisonExpr::new(
+                        left,
+                        op,
+                        crate::ast::Quantifier::Any,
+                        query_json,
+                        span,
+                    ),
+                )));
+            } else if self.check(&TokenKind::All) {
+                self.advance();
+                self.expect(&TokenKind::LParen)?;
+                let subquery = self.parse_query_inner()?;
+                self.expect(&TokenKind::RParen)?;
+                let span = Span::merge(start, self.previous_span());
+                let query_json = serde_json::to_value(&subquery)
+                    .map_err(|e| self.error(format!("failed to serialize subquery: {}", e)))?;
+                return Ok(Expr::QuantifiedComparison(Box::new(
+                    crate::ast::QuantifiedComparisonExpr::new(
+                        left,
+                        op,
+                        crate::ast::Quantifier::All,
+                        query_json,
+                        span,
+                    ),
+                )));
+            }
+
             let right = self.parse_additive()?;
             let span = Span::merge(left.span(), right.span());
             Ok(Expr::Binary(Box::new(crate::ast::BinaryExpr {
@@ -518,23 +990,31 @@ impl SqlParser {
             let start = left.span();
             self.advance();
             self.expect(&TokenKind::LParen)?;
-            let mut values = Vec::new();
-            loop {
-                values.push(self.parse_expression()?);
-                if self.check(&TokenKind::Comma) {
-                    self.advance();
-                } else {
-                    break;
+            // Check for IN subquery: x IN (SELECT ...)
+            if self.check(&TokenKind::Select) {
+                let subquery = self.parse_query_inner()?;
+                self.expect(&TokenKind::RParen)?;
+                let span = Span::merge(start, self.previous_span());
+                let query_json = serde_json::to_value(&subquery)
+                    .map_err(|e| self.error(format!("failed to serialize subquery: {}", e)))?;
+                Ok(Expr::InSubquery(Box::new(InSubqueryExpr::new(
+                    left, query_json, false, span,
+                ))))
+            } else {
+                // Regular IN (value list)
+                let mut values = Vec::new();
+                loop {
+                    values.push(self.parse_expression()?);
+                    if self.check(&TokenKind::Comma) {
+                        self.advance();
+                    } else {
+                        break;
+                    }
                 }
+                self.expect(&TokenKind::RParen)?;
+                let span = Span::merge(start, self.previous_span());
+                Ok(Expr::In(Box::new(InExpr::new(left, values, false, span))))
             }
-            self.expect(&TokenKind::RParen)?;
-            let span = Span::merge(start, self.previous_span());
-            Ok(Expr::In(Box::new(InExpr::new(
-                left,
-                values,
-                false,
-                span,
-            ))))
         } else if self.check(&TokenKind::Is) {
             let start = left.span();
             self.advance();
@@ -670,13 +1150,88 @@ impl SqlParser {
                 }))
             }
             TokenKind::LParen => {
+                let start = token.span;
                 self.advance();
-                let expr = self.parse_expression()?;
-                self.expect(&TokenKind::RParen)?;
-                Ok(expr)
+                // Check for scalar subquery: (SELECT ...)
+                if self.check(&TokenKind::Select) {
+                    let subquery = self.parse_query_inner()?;
+                    self.expect(&TokenKind::RParen)?;
+                    let span = Span::merge(start, self.previous_span());
+                    let query_json = serde_json::to_value(&subquery)
+                        .map_err(|e| self.error(format!("failed to serialize subquery: {}", e)))?;
+                    Ok(Expr::ScalarSubquery(Box::new(ScalarSubqueryExpr::new(
+                        query_json, span,
+                    ))))
+                } else {
+                    let expr = self.parse_expression()?;
+                    self.expect(&TokenKind::RParen)?;
+                    Ok(expr)
+                }
             }
-            TokenKind::Ident(_) => self.parse_ident_or_call(),
+            TokenKind::Exists => {
+                // EXISTS (SELECT ...)
+                let start = token.span;
+                self.advance();
+                self.expect(&TokenKind::LParen)?;
+                let subquery = self.parse_query_inner()?;
+                self.expect(&TokenKind::RParen)?;
+                let span = Span::merge(start, self.previous_span());
+                let query_json = serde_json::to_value(&subquery)
+                    .map_err(|e| self.error(format!("failed to serialize subquery: {}", e)))?;
+                Ok(Expr::ExistsSubquery(Box::new(ExistsSubqueryExpr::new(
+                    query_json, false, span,
+                ))))
+            }
+            TokenKind::Ident(_)
+            | TokenKind::Spans
+            | TokenKind::Traces
+            // Window function keywords
+            | TokenKind::RowNumber
+            | TokenKind::Rank
+            | TokenKind::DenseRank
+            | TokenKind::Ntile
+            | TokenKind::Lead
+            | TokenKind::Lag
+            | TokenKind::FirstValue
+            | TokenKind::LastValue
+            | TokenKind::NthValue
+            // Aggregate keywords
+            | TokenKind::Count
+            | TokenKind::Sum
+            | TokenKind::Avg
+            | TokenKind::Min
+            | TokenKind::Max => {
+                self.parse_ident_or_call()
+            }
             _ => Err(self.error(format!("unexpected token: {}", token.kind))),
+        }
+    }
+
+    /// Try to extract an identifier string from the current token.
+    /// This handles both regular identifiers and keywords that can be used as table/column names.
+    fn try_extract_ident(&self) -> Option<String> {
+        match &self.current().kind {
+            TokenKind::Ident(name) => Some(name.clone()),
+            // Keywords that can also be used as table/column names
+            TokenKind::Spans => Some("spans".to_string()),
+            TokenKind::Traces => Some("traces".to_string()),
+            // Window function keywords
+            TokenKind::RowNumber => Some("row_number".to_string()),
+            TokenKind::Rank => Some("rank".to_string()),
+            TokenKind::DenseRank => Some("dense_rank".to_string()),
+            TokenKind::Ntile => Some("ntile".to_string()),
+            TokenKind::Lead => Some("lead".to_string()),
+            TokenKind::Lag => Some("lag".to_string()),
+            TokenKind::FirstValue => Some("first_value".to_string()),
+            TokenKind::LastValue => Some("last_value".to_string()),
+            TokenKind::NthValue => Some("nth_value".to_string()),
+            // Aggregate keywords that can be function names
+            TokenKind::Count => Some("count".to_string()),
+            TokenKind::Sum => Some("sum".to_string()),
+            TokenKind::Avg => Some("avg".to_string()),
+            TokenKind::Min => Some("min".to_string()),
+            TokenKind::Max => Some("max".to_string()),
+            _ => None,
         }
     }
 
@@ -684,9 +1239,9 @@ impl SqlParser {
         let start = self.current_span();
         let mut parts = Vec::new();
 
-        // First identifier
-        if let TokenKind::Ident(name) = &self.current().kind.clone() {
-            parts.push(name.clone());
+        // First identifier (can be a keyword used as table/column name)
+        if let Some(name) = self.try_extract_ident() {
+            parts.push(name);
             self.advance();
         } else {
             return Err(self.error("expected identifier".to_string()));
@@ -700,8 +1255,8 @@ impl SqlParser {
         // Parse dotted path
         while self.check(&TokenKind::Dot) {
             self.advance();
-            if let TokenKind::Ident(name) = &self.current().kind.clone() {
-                parts.push(name.clone());
+            if let Some(name) = self.try_extract_ident() {
+                parts.push(name);
                 self.advance();
             } else {
                 return Err(self.error("expected identifier after '.'".to_string()));
@@ -728,6 +1283,12 @@ impl SqlParser {
         }
 
         self.expect(&TokenKind::RParen)?;
+
+        // Check for OVER clause (window function)
+        if self.check(&TokenKind::Over) {
+            return self.parse_window_function(name, args, start);
+        }
+
         let end = self.previous_span();
 
         Ok(Expr::Call(crate::ast::CallExpr::new(
@@ -735,6 +1296,202 @@ impl SqlParser {
             args,
             Span::merge(start, end),
         )))
+    }
+
+    /// Parse a window function after OVER keyword
+    fn parse_window_function(
+        &mut self,
+        name: String,
+        args: Vec<Expr>,
+        start: Span,
+    ) -> Result<Expr, ParseError> {
+        // Consume OVER
+        self.expect(&TokenKind::Over)?;
+        self.expect(&TokenKind::LParen)?;
+
+        // Parse PARTITION BY (optional)
+        let mut partition_by = Vec::new();
+        if self.check(&TokenKind::Partition) {
+            self.advance();
+            self.expect(&TokenKind::By)?;
+            loop {
+                partition_by.push(self.parse_expression()?);
+                if self.check(&TokenKind::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+
+        // Parse ORDER BY (optional)
+        let mut order_by = Vec::new();
+        if self.check(&TokenKind::Order) {
+            self.advance();
+            self.expect(&TokenKind::By)?;
+            loop {
+                let expr = self.parse_expression()?;
+                let order = if self.check(&TokenKind::Desc) {
+                    self.advance();
+                    SortOrder::Descending
+                } else if self.check(&TokenKind::Asc) {
+                    self.advance();
+                    SortOrder::Ascending
+                } else {
+                    SortOrder::Ascending
+                };
+                order_by.push(SortKey { expr, order });
+                if self.check(&TokenKind::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+
+        // Parse frame specification (optional)
+        let frame = self.parse_window_frame()?;
+
+        self.expect(&TokenKind::RParen)?;
+        let end = self.previous_span();
+
+        // Convert function name to WindowFunctionKind
+        let function = self.parse_window_function_kind(&name, &args)?;
+
+        let order_by_json = serde_json::to_value(&order_by).unwrap_or(serde_json::Value::Null);
+
+        Ok(Expr::WindowFunction(Box::new(WindowFunctionExpr::new(
+            function,
+            args,
+            partition_by,
+            order_by_json,
+            frame,
+            Span::merge(start, end),
+        ))))
+    }
+
+    /// Parse window frame specification (ROWS/RANGE/GROUPS BETWEEN ... AND ...)
+    fn parse_window_frame(&mut self) -> Result<Option<WindowFrame>, ParseError> {
+        // Check for frame mode (ROWS, RANGE, or GROUPS)
+        let mode = if self.check(&TokenKind::Rows) {
+            self.advance();
+            FrameMode::Rows
+        } else if self.check(&TokenKind::Range) {
+            self.advance();
+            FrameMode::Range
+        } else if self.check(&TokenKind::Groups) {
+            self.advance();
+            FrameMode::Groups
+        } else {
+            return Ok(None);
+        };
+
+        // Check for BETWEEN or single bound
+        if self.check(&TokenKind::Between) {
+            self.advance();
+            let frame_start = self.parse_frame_bound()?;
+            self.expect(&TokenKind::And)?;
+            let frame_end = self.parse_frame_bound()?;
+            Ok(Some(WindowFrame::new(mode, frame_start, Some(frame_end))))
+        } else {
+            // Single bound (just start)
+            let frame_start = self.parse_frame_bound()?;
+            Ok(Some(WindowFrame::new(mode, frame_start, None)))
+        }
+    }
+
+    /// Parse a frame bound (UNBOUNDED PRECEDING, n PRECEDING, CURRENT ROW, n FOLLOWING, UNBOUNDED FOLLOWING)
+    fn parse_frame_bound(&mut self) -> Result<FrameBound, ParseError> {
+        if self.check(&TokenKind::Unbounded) {
+            self.advance();
+            if self.check(&TokenKind::Preceding) {
+                self.advance();
+                Ok(FrameBound::UnboundedPreceding)
+            } else if self.check(&TokenKind::Following) {
+                self.advance();
+                Ok(FrameBound::UnboundedFollowing)
+            } else {
+                Err(self.error("expected PRECEDING or FOLLOWING after UNBOUNDED".to_string()))
+            }
+        } else if self.check(&TokenKind::Current) {
+            self.advance();
+            // Expect ROW (we use Rows token for this)
+            if let TokenKind::Ident(s) = &self.current().kind {
+                if s.to_lowercase() == "row" {
+                    self.advance();
+                    return Ok(FrameBound::CurrentRow);
+                }
+            }
+            // Also accept ROWS token
+            if self.check(&TokenKind::Rows) {
+                self.advance();
+                return Ok(FrameBound::CurrentRow);
+            }
+            Err(self.error("expected ROW after CURRENT".to_string()))
+        } else if let TokenKind::Int(n) = self.current().kind {
+            let offset = n as u64;
+            self.advance();
+            if self.check(&TokenKind::Preceding) {
+                self.advance();
+                Ok(FrameBound::Preceding(offset))
+            } else if self.check(&TokenKind::Following) {
+                self.advance();
+                Ok(FrameBound::Following(offset))
+            } else {
+                Err(self.error("expected PRECEDING or FOLLOWING after number".to_string()))
+            }
+        } else {
+            Err(self.error("expected frame bound".to_string()))
+        }
+    }
+
+    /// Parse window function kind from name
+    fn parse_window_function_kind(
+        &self,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<WindowFunctionKind, ParseError> {
+        match name.to_lowercase().as_str() {
+            "row_number" => Ok(WindowFunctionKind::RowNumber),
+            "rank" => Ok(WindowFunctionKind::Rank),
+            "dense_rank" => Ok(WindowFunctionKind::DenseRank),
+            "ntile" => {
+                if let Some(Expr::Literal(Literal {
+                    kind: crate::ast::LiteralKind::Int(n),
+                    ..
+                })) = args.first()
+                {
+                    Ok(WindowFunctionKind::Ntile(*n as u64))
+                } else {
+                    Err(self.error("NTILE requires an integer argument".to_string()))
+                }
+            }
+            "lead" => Ok(WindowFunctionKind::Lead),
+            "lag" => Ok(WindowFunctionKind::Lag),
+            "first_value" => Ok(WindowFunctionKind::FirstValue),
+            "last_value" => Ok(WindowFunctionKind::LastValue),
+            "nth_value" => {
+                if args.len() >= 2 {
+                    if let Expr::Literal(Literal {
+                        kind: crate::ast::LiteralKind::Int(n),
+                        ..
+                    }) = &args[1]
+                    {
+                        return Ok(WindowFunctionKind::NthValue(*n as u64));
+                    }
+                }
+                Err(self.error("NTH_VALUE requires expression and integer argument".to_string()))
+            }
+            // Aggregate functions used as window functions
+            "count" | "sum" | "avg" | "min" | "max" | "p50" | "p90" | "p95" | "p99" => {
+                if let Some(kind) = AggregateKind::from_name(name) {
+                    Ok(WindowFunctionKind::Aggregate(kind))
+                } else {
+                    Err(self.error(format!("unknown aggregate function: {}", name)))
+                }
+            }
+            _ => Err(self.error(format!("unknown window function: {}", name))),
+        }
     }
 
     // ==================== Helper Methods ====================
@@ -935,5 +1692,538 @@ mod tests {
     fn test_parse_traces_source() {
         let query = SqlParser::parse("SELECT * FROM traces").unwrap();
         assert!(matches!(query.source.kind, SourceKind::Traces));
+    }
+
+    #[test]
+    fn test_parse_csv_source() {
+        let query = SqlParser::parse("SELECT * FROM csv('users.csv')").unwrap();
+        match &query.source.kind {
+            SourceKind::CsvFile { path } => assert_eq!(path, "users.csv"),
+            _ => panic!("expected CsvFile source"),
+        }
+    }
+
+    #[test]
+    fn test_parse_parquet_source() {
+        let query = SqlParser::parse("SELECT * FROM parquet('data.parquet')").unwrap();
+        match &query.source.kind {
+            SourceKind::ParquetFile { path } => assert_eq!(path, "data.parquet"),
+            _ => panic!("expected ParquetFile source"),
+        }
+    }
+
+    #[test]
+    fn test_parse_named_table_source() {
+        let query = SqlParser::parse("SELECT * FROM users").unwrap();
+        match &query.source.kind {
+            SourceKind::Table { name } => assert_eq!(name, "users"),
+            _ => panic!("expected Table source"),
+        }
+    }
+
+    #[test]
+    fn test_parse_csv_with_where() {
+        let query = SqlParser::parse(
+            "SELECT id, name FROM csv('/data/users.csv') WHERE active = true"
+        ).unwrap();
+        match &query.source.kind {
+            SourceKind::CsvFile { path } => assert_eq!(path, "/data/users.csv"),
+            _ => panic!("expected CsvFile source"),
+        }
+        assert!(query.stages.iter().any(|s| matches!(s, Stage::Where(_))));
+    }
+
+    // ==================== JOIN Tests ====================
+
+    #[test]
+    fn test_parse_inner_join() {
+        let query = SqlParser::parse(
+            "SELECT s.name, u.username FROM spans s INNER JOIN csv('users.csv') u ON s.user_id = u.id"
+        ).unwrap();
+        assert_eq!(query.joins.len(), 1);
+        assert_eq!(query.joins[0].join_type, JoinType::Inner);
+        assert!(matches!(&query.joins[0].condition, Some(JoinCondition::On(_))));
+    }
+
+    #[test]
+    fn test_parse_left_join() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans LEFT JOIN csv('metadata.csv') ON spans.id = metadata.span_id"
+        ).unwrap();
+        assert_eq!(query.joins.len(), 1);
+        assert_eq!(query.joins[0].join_type, JoinType::LeftOuter);
+    }
+
+    #[test]
+    fn test_parse_right_outer_join() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans RIGHT OUTER JOIN users ON spans.user_id = users.id"
+        ).unwrap();
+        assert_eq!(query.joins.len(), 1);
+        assert_eq!(query.joins[0].join_type, JoinType::RightOuter);
+    }
+
+    #[test]
+    fn test_parse_full_join() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans FULL JOIN traces ON spans.trace_id = traces.id"
+        ).unwrap();
+        assert_eq!(query.joins.len(), 1);
+        assert_eq!(query.joins[0].join_type, JoinType::FullOuter);
+    }
+
+    #[test]
+    fn test_parse_cross_join() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans CROSS JOIN csv('tags.csv')"
+        ).unwrap();
+        assert_eq!(query.joins.len(), 1);
+        assert_eq!(query.joins[0].join_type, JoinType::Cross);
+        assert!(query.joins[0].condition.is_none());
+    }
+
+    #[test]
+    fn test_parse_join_using() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans JOIN users USING (user_id)"
+        ).unwrap();
+        assert_eq!(query.joins.len(), 1);
+        if let Some(JoinCondition::Using(cols)) = &query.joins[0].condition {
+            assert_eq!(cols.len(), 1);
+            assert_eq!(cols[0], "user_id");
+        } else {
+            panic!("expected USING condition");
+        }
+    }
+
+    #[test]
+    fn test_parse_join_using_multiple_columns() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans JOIN users USING (user_id, project_id)"
+        ).unwrap();
+        if let Some(JoinCondition::Using(cols)) = &query.joins[0].condition {
+            assert_eq!(cols.len(), 2);
+            assert_eq!(cols[0], "user_id");
+            assert_eq!(cols[1], "project_id");
+        } else {
+            panic!("expected USING condition");
+        }
+    }
+
+    #[test]
+    fn test_parse_multiple_joins() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans s \
+             JOIN csv('users.csv') u ON s.user_id = u.id \
+             LEFT JOIN csv('projects.csv') p ON s.project_id = p.id"
+        ).unwrap();
+        assert_eq!(query.joins.len(), 2);
+        assert_eq!(query.joins[0].join_type, JoinType::Inner);
+        assert_eq!(query.joins[1].join_type, JoinType::LeftOuter);
+    }
+
+    #[test]
+    fn test_parse_join_with_alias() {
+        let query = SqlParser::parse(
+            "SELECT s.name FROM spans s JOIN csv('users.csv') u ON s.user_id = u.id"
+        ).unwrap();
+        assert_eq!(query.source_alias, Some("s".to_string()));
+        assert_eq!(query.joins[0].right.alias, Some("u".to_string()));
+    }
+
+    #[test]
+    fn test_parse_join_with_where() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans s \
+             JOIN csv('users.csv') u ON s.user_id = u.id \
+             WHERE s.status = 'error'"
+        ).unwrap();
+        assert_eq!(query.joins.len(), 1);
+        assert!(query.stages.iter().any(|s| matches!(s, Stage::Where(_))));
+    }
+
+    // ==========================================================================
+    // Subquery parsing tests
+    // ==========================================================================
+
+    #[test]
+    fn test_parse_in_subquery() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans \
+             WHERE trace_id IN (SELECT trace_id FROM spans WHERE status = 'error')"
+        ).unwrap();
+        // Should parse successfully and have a WHERE stage
+        assert!(query.stages.iter().any(|s| matches!(s, Stage::Where(_))));
+        // Extract the WHERE stage and check it contains an InSubquery
+        if let Some(Stage::Where(WhereStage { predicate, .. })) = query.stages.first() {
+            assert!(matches!(predicate, Expr::InSubquery(_)));
+        } else {
+            panic!("expected WHERE stage with InSubquery");
+        }
+    }
+
+    #[test]
+    fn test_parse_exists_subquery() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans \
+             WHERE EXISTS (SELECT 1 FROM spans WHERE status = 'error')"
+        ).unwrap();
+        // Should parse successfully and have a WHERE stage with ExistsSubquery
+        if let Some(Stage::Where(WhereStage { predicate, .. })) = query.stages.first() {
+            assert!(matches!(predicate, Expr::ExistsSubquery(_)));
+        } else {
+            panic!("expected WHERE stage with ExistsSubquery");
+        }
+    }
+
+    #[test]
+    fn test_parse_scalar_subquery() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans \
+             WHERE duration_ms > (SELECT AVG(duration_ms) FROM spans)"
+        ).unwrap();
+        // Should parse successfully and have a WHERE stage
+        if let Some(Stage::Where(WhereStage { predicate, .. })) = query.stages.first() {
+            // The right side of the comparison should be a scalar subquery
+            if let Expr::Binary(bin) = predicate {
+                assert!(matches!(bin.right, Expr::ScalarSubquery(_)));
+            } else {
+                panic!("expected Binary expression");
+            }
+        } else {
+            panic!("expected WHERE stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_nested_subquery() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans \
+             WHERE trace_id IN (SELECT trace_id FROM spans WHERE duration_ms > \
+                 (SELECT AVG(duration_ms) FROM spans))"
+        ).unwrap();
+        // Should parse the nested subquery structure
+        assert!(query.stages.iter().any(|s| matches!(s, Stage::Where(_))));
+    }
+
+    #[test]
+    fn test_parse_subquery_with_limit() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans \
+             WHERE trace_id IN (SELECT trace_id FROM spans LIMIT 10)"
+        ).unwrap();
+        assert!(query.stages.iter().any(|s| matches!(s, Stage::Where(_))));
+    }
+
+    // ==========================================================================
+    // CTE (WITH clause) parsing tests
+    // ==========================================================================
+
+    #[test]
+    fn test_parse_simple_cte() {
+        let query = SqlParser::parse(
+            "WITH error_traces AS (SELECT trace_id FROM spans WHERE status = 'error') \
+             SELECT * FROM spans WHERE trace_id IN (SELECT trace_id FROM error_traces)"
+        ).unwrap();
+        // Should have one CTE
+        assert_eq!(query.ctes.len(), 1);
+        assert_eq!(query.ctes[0].name, "error_traces");
+        assert!(!query.ctes[0].recursive);
+        assert!(query.ctes[0].columns.is_none());
+    }
+
+    #[test]
+    fn test_parse_cte_with_columns() {
+        let query = SqlParser::parse(
+            "WITH slow_spans (id, duration) AS (SELECT trace_id, duration_ms FROM spans WHERE duration_ms > 1000) \
+             SELECT * FROM slow_spans"
+        ).unwrap();
+        assert_eq!(query.ctes.len(), 1);
+        assert_eq!(query.ctes[0].name, "slow_spans");
+        assert_eq!(query.ctes[0].columns, Some(vec!["id".to_string(), "duration".to_string()]));
+    }
+
+    #[test]
+    fn test_parse_multiple_ctes() {
+        let query = SqlParser::parse(
+            "WITH \
+               error_spans AS (SELECT * FROM spans WHERE status = 'error'), \
+               slow_spans AS (SELECT * FROM spans WHERE duration_ms > 1000) \
+             SELECT * FROM spans WHERE trace_id IN (SELECT trace_id FROM error_spans)"
+        ).unwrap();
+        assert_eq!(query.ctes.len(), 2);
+        assert_eq!(query.ctes[0].name, "error_spans");
+        assert_eq!(query.ctes[1].name, "slow_spans");
+    }
+
+    #[test]
+    fn test_parse_recursive_cte() {
+        let query = SqlParser::parse(
+            "WITH RECURSIVE nested AS (SELECT * FROM spans WHERE parent_id IS NULL) \
+             SELECT * FROM nested"
+        ).unwrap();
+        assert_eq!(query.ctes.len(), 1);
+        assert_eq!(query.ctes[0].name, "nested");
+        assert!(query.ctes[0].recursive);
+    }
+
+    #[test]
+    fn test_parse_cte_used_in_join() {
+        let query = SqlParser::parse(
+            "WITH user_spans AS (SELECT * FROM spans WHERE user_id IS NOT NULL) \
+             SELECT s.name, u.name FROM spans s \
+             JOIN csv('users.csv') u ON s.user_id = u.id \
+             WHERE s.trace_id IN (SELECT trace_id FROM user_spans)"
+        ).unwrap();
+        assert_eq!(query.ctes.len(), 1);
+        assert_eq!(query.joins.len(), 1);
+    }
+
+    // ==========================================================================
+    // Set Operations (UNION, INTERSECT, EXCEPT) parsing tests
+    // ==========================================================================
+
+    #[test]
+    fn test_parse_union() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans WHERE status = 'error' \
+             UNION \
+             SELECT * FROM spans WHERE duration_ms > 1000"
+        ).unwrap();
+        assert!(query.set_operation.is_some());
+        let set_op = query.set_operation.as_ref().unwrap();
+        assert_eq!(set_op.op_type, crate::ast::SetOperationType::Union);
+        assert!(!set_op.all);
+    }
+
+    #[test]
+    fn test_parse_union_all() {
+        let query = SqlParser::parse(
+            "SELECT trace_id FROM spans WHERE status = 'error' \
+             UNION ALL \
+             SELECT trace_id FROM spans WHERE duration_ms > 1000"
+        ).unwrap();
+        assert!(query.set_operation.is_some());
+        let set_op = query.set_operation.as_ref().unwrap();
+        assert_eq!(set_op.op_type, crate::ast::SetOperationType::Union);
+        assert!(set_op.all);
+    }
+
+    #[test]
+    fn test_parse_intersect() {
+        let query = SqlParser::parse(
+            "SELECT trace_id FROM spans WHERE status = 'error' \
+             INTERSECT \
+             SELECT trace_id FROM spans WHERE duration_ms > 1000"
+        ).unwrap();
+        assert!(query.set_operation.is_some());
+        let set_op = query.set_operation.as_ref().unwrap();
+        assert_eq!(set_op.op_type, crate::ast::SetOperationType::Intersect);
+    }
+
+    #[test]
+    fn test_parse_except() {
+        let query = SqlParser::parse(
+            "SELECT trace_id FROM spans WHERE status = 'error' \
+             EXCEPT \
+             SELECT trace_id FROM spans WHERE duration_ms > 1000"
+        ).unwrap();
+        assert!(query.set_operation.is_some());
+        let set_op = query.set_operation.as_ref().unwrap();
+        assert_eq!(set_op.op_type, crate::ast::SetOperationType::Except);
+    }
+
+    #[test]
+    fn test_parse_union_with_order_by() {
+        let query = SqlParser::parse(
+            "SELECT name, duration_ms FROM spans WHERE status = 'error' \
+             UNION \
+             SELECT name, duration_ms FROM spans WHERE duration_ms > 1000 \
+             ORDER BY duration_ms DESC"
+        ).unwrap();
+        // The outer query should have the set operation
+        assert!(query.set_operation.is_some());
+        // The right query (in set_operation) should have the ORDER BY
+        // Note: In standard SQL, ORDER BY applies to the combined result
+    }
+
+    #[test]
+    fn test_parse_chained_unions() {
+        let query = SqlParser::parse(
+            "SELECT * FROM spans WHERE status = 'error' \
+             UNION \
+             SELECT * FROM spans WHERE status = 'warning' \
+             UNION \
+             SELECT * FROM spans WHERE duration_ms > 1000"
+        ).unwrap();
+        // First UNION
+        assert!(query.set_operation.is_some());
+        // The right side should also have a UNION (chained)
+        // This tests that set operations can be chained
+    }
+
+    #[test]
+    fn test_parse_union_with_cte() {
+        let query = SqlParser::parse(
+            "WITH errors AS (SELECT * FROM spans WHERE status = 'error') \
+             SELECT * FROM errors \
+             UNION \
+             SELECT * FROM spans WHERE duration_ms > 1000"
+        ).unwrap();
+        assert_eq!(query.ctes.len(), 1);
+        assert!(query.set_operation.is_some());
+    }
+
+    // ==================== Window Function Tests ====================
+
+    #[test]
+    fn test_parse_row_number_window_function() {
+        let query = SqlParser::parse(
+            "SELECT name, ROW_NUMBER() OVER (PARTITION BY service ORDER BY duration_ms DESC) as rn FROM spans"
+        ).unwrap();
+        // Check that we have a select stage with window function
+        if let Stage::Select(select) = &query.stages[0] {
+            // Find the window function in projections
+            let has_window_fn = select.projections.iter().any(|p| {
+                matches!(p.expr, Expr::WindowFunction(_))
+            });
+            assert!(has_window_fn, "Expected window function in projections");
+        } else {
+            panic!("expected select stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_rank_window_function() {
+        let query = SqlParser::parse(
+            "SELECT name, RANK() OVER (ORDER BY duration_ms DESC) as rnk FROM spans"
+        ).unwrap();
+        if let Stage::Select(select) = &query.stages[0] {
+            let has_window_fn = select.projections.iter().any(|p| {
+                matches!(p.expr, Expr::WindowFunction(_))
+            });
+            assert!(has_window_fn, "Expected window function in projections");
+        } else {
+            panic!("expected select stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_dense_rank_window_function() {
+        let query = SqlParser::parse(
+            "SELECT name, DENSE_RANK() OVER (PARTITION BY service ORDER BY duration_ms) as dr FROM spans"
+        ).unwrap();
+        if let Stage::Select(select) = &query.stages[0] {
+            let has_window_fn = select.projections.iter().any(|p| {
+                if let Expr::WindowFunction(wf) = &p.expr {
+                    matches!(wf.function, crate::ast::WindowFunctionKind::DenseRank)
+                } else {
+                    false
+                }
+            });
+            assert!(has_window_fn, "Expected DENSE_RANK window function");
+        } else {
+            panic!("expected select stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_aggregate_as_window_function() {
+        let query = SqlParser::parse(
+            "SELECT name, SUM(duration_ms) OVER (PARTITION BY service) as total FROM spans"
+        ).unwrap();
+        if let Stage::Select(select) = &query.stages[0] {
+            let has_window_fn = select.projections.iter().any(|p| {
+                if let Expr::WindowFunction(wf) = &p.expr {
+                    matches!(wf.function, crate::ast::WindowFunctionKind::Aggregate(_))
+                } else {
+                    false
+                }
+            });
+            assert!(has_window_fn, "Expected aggregate window function");
+        } else {
+            panic!("expected select stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_window_function_with_frame() {
+        let query = SqlParser::parse(
+            "SELECT name, AVG(duration_ms) OVER (ORDER BY ts ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) as avg_window FROM spans"
+        ).unwrap();
+        if let Stage::Select(select) = &query.stages[0] {
+            let has_window_with_frame = select.projections.iter().any(|p| {
+                if let Expr::WindowFunction(wf) = &p.expr {
+                    wf.frame.is_some()
+                } else {
+                    false
+                }
+            });
+            assert!(has_window_with_frame, "Expected window function with frame");
+        } else {
+            panic!("expected select stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_lag_window_function() {
+        let query = SqlParser::parse(
+            "SELECT name, LAG(duration_ms) OVER (PARTITION BY service ORDER BY ts) as prev_duration FROM spans"
+        ).unwrap();
+        if let Stage::Select(select) = &query.stages[0] {
+            let has_lag = select.projections.iter().any(|p| {
+                if let Expr::WindowFunction(wf) = &p.expr {
+                    matches!(wf.function, crate::ast::WindowFunctionKind::Lag)
+                } else {
+                    false
+                }
+            });
+            assert!(has_lag, "Expected LAG window function");
+        } else {
+            panic!("expected select stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_lead_window_function() {
+        let query = SqlParser::parse(
+            "SELECT name, LEAD(duration_ms) OVER (ORDER BY ts) as next_duration FROM spans"
+        ).unwrap();
+        if let Stage::Select(select) = &query.stages[0] {
+            let has_lead = select.projections.iter().any(|p| {
+                if let Expr::WindowFunction(wf) = &p.expr {
+                    matches!(wf.function, crate::ast::WindowFunctionKind::Lead)
+                } else {
+                    false
+                }
+            });
+            assert!(has_lead, "Expected LEAD window function");
+        } else {
+            panic!("expected select stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_window_function_unbounded_frame() {
+        let query = SqlParser::parse(
+            "SELECT name, SUM(duration_ms) OVER (PARTITION BY service ORDER BY ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) as running_total FROM spans"
+        ).unwrap();
+        if let Stage::Select(select) = &query.stages[0] {
+            let has_unbounded_frame = select.projections.iter().any(|p| {
+                if let Expr::WindowFunction(wf) = &p.expr {
+                    if let Some(frame) = &wf.frame {
+                        matches!(frame.start, crate::ast::FrameBound::UnboundedPreceding)
+                            && matches!(frame.end, Some(crate::ast::FrameBound::CurrentRow))
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            });
+            assert!(has_unbounded_frame, "Expected window with UNBOUNDED PRECEDING frame");
+        } else {
+            panic!("expected select stage");
+        }
     }
 }

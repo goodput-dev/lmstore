@@ -81,6 +81,8 @@ impl SegmentMerger {
                 span_name_counts: std::collections::HashMap::new(),
                 service_names: std::collections::HashSet::new(),
                 error_count: 0,
+                duration_min_ns: None,
+                duration_max_ns: None,
             };
         }
 
@@ -98,6 +100,8 @@ impl SegmentMerger {
         let mut span_name_counts = std::collections::HashMap::new();
         let mut service_names = std::collections::HashSet::new();
         let mut error_count = 0;
+        let mut duration_min_ns: Option<i64> = None;
+        let mut duration_max_ns: Option<i64> = None;
 
         for stats in stats_list {
             for (name, count) in &stats.span_name_counts {
@@ -105,6 +109,14 @@ impl SegmentMerger {
             }
             service_names.extend(stats.service_names.iter().cloned());
             error_count += stats.error_count;
+
+            // Merge duration stats
+            if let Some(min) = stats.duration_min_ns {
+                duration_min_ns = Some(duration_min_ns.map_or(min, |cur| cur.min(min)));
+            }
+            if let Some(max) = stats.duration_max_ns {
+                duration_max_ns = Some(duration_max_ns.map_or(max, |cur| cur.max(max)));
+            }
         }
 
         ColumnStats {
@@ -113,6 +125,8 @@ impl SegmentMerger {
             span_name_counts,
             service_names,
             error_count,
+            duration_min_ns,
+            duration_max_ns,
         }
     }
 }
@@ -185,6 +199,8 @@ mod tests {
             span_name_counts: [("op1".to_string(), 5)].into_iter().collect(),
             service_names: ["svc1".to_string()].into_iter().collect(),
             error_count: 2,
+            duration_min_ns: Some(100_000),
+            duration_max_ns: Some(500_000),
         };
 
         let stats2 = ColumnStats {
@@ -195,6 +211,8 @@ mod tests {
                 .collect(),
             service_names: ["svc2".to_string()].into_iter().collect(),
             error_count: 1,
+            duration_min_ns: Some(50_000),
+            duration_max_ns: Some(800_000),
         };
 
         let merged = SegmentMerger::merge_stats(&[stats1, stats2]);
@@ -203,5 +221,7 @@ mod tests {
         assert_eq!(merged.span_name_counts.get("op2"), Some(&4));
         assert_eq!(merged.service_names.len(), 2);
         assert_eq!(merged.error_count, 3);
+        assert_eq!(merged.duration_min_ns, Some(50_000));
+        assert_eq!(merged.duration_max_ns, Some(800_000));
     }
 }

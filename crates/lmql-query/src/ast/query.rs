@@ -55,14 +55,22 @@ pub enum LetBindingValue {
 /// A complete LMQL query
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Query {
+    /// Common Table Expressions (WITH clause)
+    pub ctes: Vec<Cte>,
     /// Let bindings declared before the query
     pub let_bindings: Vec<LetBinding>,
     /// Optional query mode (batch or streaming)
     pub mode: Option<QueryMode>,
     /// The data source
     pub source: Source,
+    /// Optional alias for the source table
+    pub source_alias: Option<String>,
+    /// JOIN clauses (for SQL-style queries)
+    pub joins: Vec<JoinClause>,
     /// Pipeline stages
     pub stages: Vec<Stage>,
+    /// Optional set operation (UNION, INTERSECT, EXCEPT) with another query
+    pub set_operation: Option<Box<SetOperation>>,
     /// Source span
     pub span: Span,
 }
@@ -70,10 +78,14 @@ pub struct Query {
 impl Query {
     pub fn new(source: Source, stages: Vec<Stage>, span: Span) -> Self {
         Self {
+            ctes: Vec::new(),
             let_bindings: Vec::new(),
             mode: None,
             source,
+            source_alias: None,
+            joins: Vec::new(),
             stages,
+            set_operation: None,
             span,
         }
     }
@@ -87,6 +99,41 @@ impl Query {
         self.let_bindings = let_bindings;
         self
     }
+
+    pub fn with_source_alias(mut self, alias: impl Into<String>) -> Self {
+        self.source_alias = Some(alias.into());
+        self
+    }
+
+    pub fn with_joins(mut self, joins: Vec<JoinClause>) -> Self {
+        self.joins = joins;
+        self
+    }
+
+    pub fn with_ctes(mut self, ctes: Vec<Cte>) -> Self {
+        self.ctes = ctes;
+        self
+    }
+
+    /// Check if this query has any JOINs
+    pub fn has_joins(&self) -> bool {
+        !self.joins.is_empty()
+    }
+
+    /// Check if this query has any CTEs
+    pub fn has_ctes(&self) -> bool {
+        !self.ctes.is_empty()
+    }
+
+    pub fn with_set_operation(mut self, set_op: SetOperation) -> Self {
+        self.set_operation = Some(Box::new(set_op));
+        self
+    }
+
+    /// Check if this query has a set operation
+    pub fn has_set_operation(&self) -> bool {
+        self.set_operation.is_some()
+    }
 }
 
 /// Query execution mode
@@ -96,6 +143,143 @@ pub enum QueryMode {
     Batch,
     /// Streaming mode - continuous processing
     Streaming,
+}
+
+/// A diff query that compares two sub-queries
+///
+/// Syntax:
+/// ```text
+/// diff (
+///   from spans() | where span.ts between ago(2h) and ago(1h) | summarize ... by ...
+/// ) vs (
+///   from spans() | where span.ts >= ago(1h) | summarize ... by ...
+/// )
+/// | where delta_pct > 50
+/// ```
+///
+/// The diff query:
+/// 1. Executes both sub-queries
+/// 2. Joins results on matching group-by keys
+/// 3. Computes delta columns (delta, delta_pct) for each metric
+/// 4. Applies post-diff pipeline stages
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DiffQuery {
+    /// The baseline (left) query
+    pub baseline: Box<Query>,
+    /// The comparison (right) query
+    pub comparison: Box<Query>,
+    /// Post-diff pipeline stages (e.g., where delta_pct > 50)
+    pub stages: Vec<Stage>,
+    /// Source span
+    pub span: Span,
+}
+
+impl DiffQuery {
+    pub fn new(baseline: Query, comparison: Query, stages: Vec<Stage>, span: Span) -> Self {
+        Self {
+            baseline: Box::new(baseline),
+            comparison: Box::new(comparison),
+            stages,
+            span,
+        }
+    }
+}
+
+/// A Common Table Expression (CTE)
+///
+/// CTEs allow naming subqueries for reuse within a query:
+/// ```sql
+/// WITH error_traces AS (
+///     SELECT trace_id FROM spans WHERE status = 'error'
+/// )
+/// SELECT * FROM spans WHERE trace_id IN (SELECT trace_id FROM error_traces)
+/// ```
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cte {
+    /// The CTE name
+    pub name: String,
+    /// Optional column names (for column aliasing)
+    pub columns: Option<Vec<String>>,
+    /// The CTE query (stored as JSON for serialization)
+    pub query_json: serde_json::Value,
+    /// Whether this is a recursive CTE
+    pub recursive: bool,
+    /// Source span
+    pub span: Span,
+}
+
+impl Cte {
+    pub fn new(
+        name: impl Into<String>,
+        columns: Option<Vec<String>>,
+        query_json: serde_json::Value,
+        recursive: bool,
+        span: Span,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            columns,
+            query_json,
+            recursive,
+            span,
+        }
+    }
+}
+
+/// Set operation type
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SetOperationType {
+    /// UNION - combines results from two queries, removing duplicates (unless ALL)
+    Union,
+    /// INTERSECT - returns only rows that appear in both queries
+    Intersect,
+    /// EXCEPT - returns rows from the first query that don't appear in the second
+    Except,
+}
+
+impl std::fmt::Display for SetOperationType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SetOperationType::Union => write!(f, "UNION"),
+            SetOperationType::Intersect => write!(f, "INTERSECT"),
+            SetOperationType::Except => write!(f, "EXCEPT"),
+        }
+    }
+}
+
+/// A set operation combining two queries
+///
+/// ```sql
+/// SELECT * FROM spans WHERE status = 'error'
+/// UNION ALL
+/// SELECT * FROM spans WHERE duration_ms > 1000
+/// ```
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetOperation {
+    /// The type of set operation
+    pub op_type: SetOperationType,
+    /// Whether to keep duplicates (ALL) or remove them (default)
+    pub all: bool,
+    /// The right-hand query (stored as JSON for serialization)
+    pub right_query_json: serde_json::Value,
+    /// Source span
+    pub span: Span,
+}
+
+impl SetOperation {
+    pub fn new(
+        op_type: SetOperationType,
+        all: bool,
+        right_query_json: serde_json::Value,
+        span: Span,
+    ) -> Self {
+        Self {
+            op_type,
+            all,
+            right_query_json,
+            span,
+        }
+    }
 }
 
 /// Data source for a query
@@ -130,6 +314,36 @@ impl Source {
         }
     }
 
+    /// Create a CSV file source
+    pub fn csv(path: impl Into<String>, span: Span) -> Self {
+        Self {
+            kind: SourceKind::CsvFile { path: path.into() },
+            project: None,
+            time_range: None,
+            span,
+        }
+    }
+
+    /// Create a Parquet file source
+    pub fn parquet(path: impl Into<String>, span: Span) -> Self {
+        Self {
+            kind: SourceKind::ParquetFile { path: path.into() },
+            project: None,
+            time_range: None,
+            span,
+        }
+    }
+
+    /// Create a named table source
+    pub fn table(name: impl Into<String>, span: Span) -> Self {
+        Self {
+            kind: SourceKind::Table { name: name.into() },
+            project: None,
+            time_range: None,
+            span,
+        }
+    }
+
     pub fn with_project(mut self, project: impl Into<String>) -> Self {
         self.project = Some(project.into());
         self
@@ -142,12 +356,198 @@ impl Source {
 }
 
 /// Kind of data source
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SourceKind {
     /// Span stream
     Spans,
     /// Trace stream (grouped spans)
     Traces,
+    /// CSV file source: csv('path/to/file.csv')
+    CsvFile { path: String },
+    /// Parquet file source: parquet('path/to/file.parquet')
+    ParquetFile { path: String },
+    /// Named table from the registry
+    Table { name: String },
+}
+
+impl SourceKind {
+    /// Create a CSV file source
+    pub fn csv(path: impl Into<String>) -> Self {
+        SourceKind::CsvFile { path: path.into() }
+    }
+
+    /// Create a Parquet file source
+    pub fn parquet(path: impl Into<String>) -> Self {
+        SourceKind::ParquetFile { path: path.into() }
+    }
+
+    /// Create a table reference
+    pub fn table(name: impl Into<String>) -> Self {
+        SourceKind::Table { name: name.into() }
+    }
+
+    /// Check if this is a built-in source (spans or traces)
+    pub fn is_builtin(&self) -> bool {
+        matches!(self, SourceKind::Spans | SourceKind::Traces)
+    }
+
+    /// Check if this is a file-based source
+    pub fn is_file(&self) -> bool {
+        matches!(self, SourceKind::CsvFile { .. } | SourceKind::ParquetFile { .. })
+    }
+
+    /// Get the file path for file-based sources
+    pub fn file_path(&self) -> Option<&str> {
+        match self {
+            SourceKind::CsvFile { path } => Some(path),
+            SourceKind::ParquetFile { path } => Some(path),
+            _ => None,
+        }
+    }
+}
+
+// ==================== JOIN Types ====================
+
+/// Type of JOIN operation
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JoinType {
+    /// INNER JOIN - only matching rows from both sides
+    Inner,
+    /// LEFT [OUTER] JOIN - all rows from left, matching from right
+    LeftOuter,
+    /// RIGHT [OUTER] JOIN - all rows from right, matching from left
+    RightOuter,
+    /// FULL [OUTER] JOIN - all rows from both sides
+    FullOuter,
+    /// CROSS JOIN - cartesian product
+    Cross,
+    /// SEMI JOIN - returns left rows that have at least one match in right
+    /// (used for decorrelating EXISTS subqueries)
+    Semi,
+    /// ANTI JOIN - returns left rows that have NO match in right
+    /// (used for decorrelating NOT EXISTS subqueries)
+    Anti,
+}
+
+impl std::fmt::Display for JoinType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            JoinType::Inner => write!(f, "INNER JOIN"),
+            JoinType::LeftOuter => write!(f, "LEFT OUTER JOIN"),
+            JoinType::RightOuter => write!(f, "RIGHT OUTER JOIN"),
+            JoinType::FullOuter => write!(f, "FULL OUTER JOIN"),
+            JoinType::Cross => write!(f, "CROSS JOIN"),
+            JoinType::Semi => write!(f, "SEMI JOIN"),
+            JoinType::Anti => write!(f, "ANTI JOIN"),
+        }
+    }
+}
+
+/// JOIN condition
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum JoinCondition {
+    /// ON clause: JOIN ... ON left.id = right.id
+    On(Expr),
+    /// USING clause: JOIN ... USING (id, name)
+    Using(Vec<String>),
+    /// NATURAL JOIN: automatically join on columns with same name
+    Natural,
+}
+
+/// A table reference in a FROM clause (can be a simple source or include JOINs)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TableRef {
+    /// The base source
+    pub source: Source,
+    /// Optional alias for the table
+    pub alias: Option<String>,
+    /// JOIN clauses (if any)
+    pub joins: Vec<JoinClause>,
+    /// Source span
+    pub span: Span,
+}
+
+impl TableRef {
+    /// Create a simple table reference without alias or joins
+    pub fn simple(source: Source, span: Span) -> Self {
+        Self {
+            source,
+            alias: None,
+            joins: Vec::new(),
+            span,
+        }
+    }
+
+    /// Add an alias to this table reference
+    pub fn with_alias(mut self, alias: impl Into<String>) -> Self {
+        self.alias = Some(alias.into());
+        self
+    }
+
+    /// Add a join to this table reference
+    pub fn with_join(mut self, join: JoinClause) -> Self {
+        self.joins.push(join);
+        self
+    }
+
+    /// Check if this table reference has any joins
+    pub fn has_joins(&self) -> bool {
+        !self.joins.is_empty()
+    }
+}
+
+/// A single JOIN clause
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JoinClause {
+    /// Type of join (INNER, LEFT, RIGHT, FULL, CROSS)
+    pub join_type: JoinType,
+    /// The right side table reference
+    pub right: Box<TableRef>,
+    /// JOIN condition (None for CROSS JOIN)
+    pub condition: Option<JoinCondition>,
+    /// Source span
+    pub span: Span,
+}
+
+impl JoinClause {
+    pub fn new(
+        join_type: JoinType,
+        right: TableRef,
+        condition: Option<JoinCondition>,
+        span: Span,
+    ) -> Self {
+        Self {
+            join_type,
+            right: Box::new(right),
+            condition,
+            span,
+        }
+    }
+
+    /// Create an INNER JOIN
+    pub fn inner(right: TableRef, condition: JoinCondition, span: Span) -> Self {
+        Self::new(JoinType::Inner, right, Some(condition), span)
+    }
+
+    /// Create a LEFT OUTER JOIN
+    pub fn left(right: TableRef, condition: JoinCondition, span: Span) -> Self {
+        Self::new(JoinType::LeftOuter, right, Some(condition), span)
+    }
+
+    /// Create a RIGHT OUTER JOIN
+    pub fn right_join(right: TableRef, condition: JoinCondition, span: Span) -> Self {
+        Self::new(JoinType::RightOuter, right, Some(condition), span)
+    }
+
+    /// Create a FULL OUTER JOIN
+    pub fn full(right: TableRef, condition: JoinCondition, span: Span) -> Self {
+        Self::new(JoinType::FullOuter, right, Some(condition), span)
+    }
+
+    /// Create a CROSS JOIN
+    pub fn cross(right: TableRef, span: Span) -> Self {
+        Self::new(JoinType::Cross, right, None, span)
+    }
 }
 
 /// Time range for queries
@@ -180,6 +580,8 @@ pub enum Stage {
     Match(MatchStage),
     /// Window stage: | window tumble(1m) on field (windowed aggregation for streaming)
     Window(WindowStage),
+    /// Anomaly detection stage: | anomaly <field> [threshold <n>]
+    Anomaly(AnomalyStage),
 }
 
 impl Stage {
@@ -195,6 +597,7 @@ impl Stage {
             Stage::Having(_) => "having",
             Stage::Match(_) => "match",
             Stage::Window(_) => "window",
+            Stage::Anomaly(_) => "anomaly",
         }
     }
 
@@ -210,6 +613,7 @@ impl Stage {
             Stage::Having(s) => s.span,
             Stage::Match(s) => s.span,
             Stage::Window(s) => s.span,
+            Stage::Anomaly(s) => s.span,
         }
     }
 }
@@ -504,5 +908,43 @@ impl WindowStage {
             time_field,
             span,
         }
+    }
+}
+
+/// Anomaly detection stage
+///
+/// Computes z-scores for numeric fields and flags outliers.
+///
+/// Syntax:
+/// ```text
+/// | anomaly span.duration_ms threshold 3
+/// | anomaly span.duration_ms  -- defaults to threshold 2
+/// ```
+///
+/// Adds columns:
+/// - `_anomaly_score`: z-score of the field value
+/// - `_is_anomaly`: true if |z-score| > threshold
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnomalyStage {
+    /// The field to analyze for anomalies
+    pub field: Expr,
+    /// Z-score threshold for flagging anomalies (default: 2.0)
+    pub threshold: f64,
+    /// Source span
+    pub span: Span,
+}
+
+impl AnomalyStage {
+    pub fn new(field: Expr, threshold: f64, span: Span) -> Self {
+        Self {
+            field,
+            threshold,
+            span,
+        }
+    }
+
+    /// Create with default threshold (2.0 standard deviations)
+    pub fn with_default_threshold(field: Expr, span: Span) -> Self {
+        Self::new(field, 2.0, span)
     }
 }

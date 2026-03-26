@@ -1,19 +1,23 @@
 //! Query execution engine
 
 pub mod context;
+pub mod diff;
 pub mod eval;
 pub mod operators;
 pub mod regex_cache;
+pub mod subquery;
 
 pub use context::ExecutionContext;
+pub use diff::DiffExecutor;
 pub use eval::{reset_eval_cache, Evaluator};
-pub use operators::{DistinctOperator, FilterOperator, HashAggregateOperator, HavingFilterOperator, LimitOperator, Operator, PatternMatchOperator, ProjectOperator, SpanScanOperator, ToTracesOperator, TraceScanOperator, WindowOperator};
+pub use operators::{compare_values, CTEContext, CTEScanOperator, CsvScanOperator, DistinctOperator, FilterOperator, HashAggregateOperator, HashJoinOperator, HavingFilterOperator, HotScanOperator, LimitOperator, NestedLoopJoinOperator, Operator, OperatorStats, ParquetScanOperator, PatternMatchOperator, ProjectOperator, SpanScanOperator, TableScanOperator, ToTracesOperator, TraceScanOperator, UnifiedScanOperator, WindowOperator};
 
 use lmql_core::{Result, Span, SpanStatus, TraceId};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
-use crate::parser::Parser;
+use tokio::sync::RwLock;
+use crate::parser::{Parser, QueryOrDiff};
 use crate::plan::{LogicalPlan, PlanNode, Planner};
 use crate::types::TypeChecker;
 
@@ -256,6 +260,19 @@ impl Value {
             _ => None,
         }
     }
+
+    /// Convert an AST literal to a Value
+    pub fn from_literal(lit: &crate::ast::Literal) -> Value {
+        use crate::ast::LiteralKind;
+        match &lit.kind {
+            LiteralKind::Int(n) => Value::Int(*n),
+            LiteralKind::Float(f) => Value::Float(*f),
+            LiteralKind::String(s) => Value::String(s.clone()),
+            LiteralKind::Bool(b) => Value::Bool(*b),
+            LiteralKind::Null => Value::Null,
+            LiteralKind::Duration(ns) => Value::Duration(*ns),
+        }
+    }
 }
 
 impl std::fmt::Display for Value {
@@ -322,12 +339,17 @@ pub struct OperatorProfile {
 /// Query executor
 pub struct QueryExecutor {
     ctx: Arc<ExecutionContext>,
+    /// CTE context for storing materialized CTE results
+    cte_context: Arc<RwLock<CTEContext>>,
 }
 
 impl QueryExecutor {
     /// Create a new query executor
     pub fn new(ctx: Arc<ExecutionContext>) -> Self {
-        Self { ctx }
+        Self {
+            ctx,
+            cte_context: Arc::new(RwLock::new(CTEContext::new())),
+        }
     }
 
     /// Execute a query string
@@ -340,6 +362,426 @@ impl QueryExecutor {
         self.execute_inner(query_str, true).await
     }
 
+    /// Execute a Query AST directly
+    pub async fn execute_query(&self, query: &crate::ast::Query) -> Result<QueryResult> {
+        // Reset expression cache for consistent now() values within this query
+        reset_eval_cache();
+
+        // Reset subquery cache
+        subquery::reset_subquery_cache();
+
+        let start = std::time::Instant::now();
+
+        // Type check
+        TypeChecker::check(query).map_err(|e| lmql_core::Error::Query {
+            reason: e.to_string(),
+        })?;
+
+        // Plan the query (this determines which CTEs can be inlined)
+        let plan = Planner::plan(query);
+
+        // Materialize CTEs before execution (skip inlined ones)
+        self.materialize_ctes(&query.ctes, &plan.inlined_ctes).await?;
+
+        // Pre-execute subqueries and cache results
+        self.execute_subqueries(query).await?;
+
+        // Execute the plan
+        let result = self.execute_plan(&plan).await?;
+
+        let elapsed = start.elapsed();
+        let mut stats = result.stats;
+        stats.execution_time_ms = elapsed.as_millis() as u64;
+
+        Ok(QueryResult {
+            rows: result.rows,
+            stats,
+        })
+    }
+
+    /// Materialize CTEs by executing each CTE query and storing results
+    /// CTEs that were inlined into the plan are skipped.
+    async fn materialize_ctes(
+        &self,
+        ctes: &[crate::ast::Cte],
+        inlined_ctes: &std::collections::HashSet<String>,
+    ) -> Result<()> {
+        // Clear any previous CTE results
+        {
+            let mut ctx = self.cte_context.write().await;
+            *ctx = CTEContext::new();
+        }
+
+        for cte in ctes {
+            // Skip CTEs that were inlined into the plan
+            if inlined_ctes.contains(&cte.name) {
+                tracing::debug!("Skipping materialization of inlined CTE '{}'", cte.name);
+                continue;
+            }
+
+            // Parse the CTE query from JSON
+            let cte_query: crate::ast::Query = serde_json::from_value(cte.query_json.clone())
+                .map_err(|e| lmql_core::Error::Query {
+                    reason: format!("failed to parse CTE query: {}", e),
+                })?;
+
+            if cte.recursive {
+                // Handle recursive CTE
+                self.materialize_recursive_cte(&cte.name, &cte_query).await?;
+            } else {
+                // Non-recursive CTE: execute once and store
+                let plan = Planner::plan(&cte_query);
+                let mut operator = self.build_operator(&plan.root)?;
+
+                let mut all_rows = Vec::new();
+                while let Some(batch) = operator.next_batch().await? {
+                    all_rows.extend(batch);
+                }
+
+                let mut ctx = self.cte_context.write().await;
+                ctx.store(cte.name.clone(), all_rows);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Execute a recursive CTE using iterative fixpoint computation
+    ///
+    /// Algorithm:
+    /// 1. Execute anchor term -> working_table, result_table
+    /// 2. Loop until working_table empty or max_iterations:
+    ///    a. Store working_table in CTE context (so recursive term can read it)
+    ///    b. Execute recursive term -> new_rows
+    ///    c. working_table = new_rows, result_table += new_rows
+    /// 3. Store final result_table in CTE context
+    async fn materialize_recursive_cte(
+        &self,
+        name: &str,
+        query: &crate::ast::Query,
+    ) -> Result<()> {
+        const MAX_ITERATIONS: usize = 1000;
+
+        // A recursive CTE should have a UNION ALL set operation
+        let set_op = query.set_operation.as_ref().ok_or_else(|| {
+            lmql_core::Error::Query {
+                reason: format!(
+                    "Recursive CTE '{}' must have UNION ALL between anchor and recursive terms",
+                    name
+                ),
+            }
+        })?;
+
+        // Currently only support UNION ALL for recursive CTEs
+        if !set_op.all || !matches!(set_op.op_type, crate::ast::SetOperationType::Union) {
+            return Err(lmql_core::Error::Query {
+                reason: format!(
+                    "Recursive CTE '{}' requires UNION ALL (not {}{})",
+                    name,
+                    set_op.op_type,
+                    if set_op.all { " ALL" } else { "" }
+                ),
+            });
+        }
+
+        // Step 1: Execute the anchor term (the main query part, without set operation)
+        let mut anchor_query = query.clone();
+        anchor_query.set_operation = None;
+
+        let anchor_plan = Planner::plan(&anchor_query);
+        let mut anchor_op = self.build_operator(&anchor_plan.root)?;
+
+        let mut result_table = Vec::new();
+        while let Some(batch) = anchor_op.next_batch().await? {
+            result_table.extend(batch);
+        }
+
+        // If anchor returned no rows, we're done
+        if result_table.is_empty() {
+            let mut ctx = self.cte_context.write().await;
+            ctx.store(name.to_string(), Vec::new());
+            return Ok(());
+        }
+
+        // Initialize working table with anchor results
+        let mut working_table = result_table.clone();
+
+        // Parse the recursive term query
+        let recursive_query: crate::ast::Query =
+            serde_json::from_value(set_op.right_query_json.clone()).map_err(|e| {
+                lmql_core::Error::Query {
+                    reason: format!("failed to parse recursive term: {}", e),
+                }
+            })?;
+
+        // Step 2: Iterate until fixpoint or max iterations
+        for iteration in 0..MAX_ITERATIONS {
+            // Store current working table in CTE context so recursive term can read it
+            {
+                let mut ctx = self.cte_context.write().await;
+                ctx.store(name.to_string(), working_table.clone());
+            }
+
+            // Execute recursive term
+            let recursive_plan = Planner::plan(&recursive_query);
+            let mut recursive_op = self.build_operator(&recursive_plan.root)?;
+
+            let mut new_rows = Vec::new();
+            while let Some(batch) = recursive_op.next_batch().await? {
+                new_rows.extend(batch);
+            }
+
+            // If no new rows, we've reached fixpoint
+            if new_rows.is_empty() {
+                tracing::debug!(
+                    "Recursive CTE '{}' reached fixpoint after {} iterations",
+                    name,
+                    iteration + 1
+                );
+                break;
+            }
+
+            // Add new rows to result table
+            result_table.extend(new_rows.clone());
+
+            // Update working table for next iteration
+            working_table = new_rows;
+
+            if iteration == MAX_ITERATIONS - 1 {
+                tracing::warn!(
+                    "Recursive CTE '{}' reached max iterations ({}), results may be incomplete",
+                    name,
+                    MAX_ITERATIONS
+                );
+            }
+        }
+
+        // Step 3: Store final result table
+        {
+            let mut ctx = self.cte_context.write().await;
+            ctx.store(name.to_string(), result_table);
+        }
+
+        Ok(())
+    }
+
+    /// Pre-execute subqueries and cache results for later evaluation
+    async fn execute_subqueries(&self, query: &crate::ast::Query) -> Result<()> {
+        use subquery::{SubqueryCollector, cache_scalar_result, cache_exists_result, cache_in_result, value_to_in_key};
+
+        // Collect all subqueries from the query
+        let mut collector = SubqueryCollector::new();
+        collector.collect_from_query(query);
+
+        // Execute scalar subqueries
+        for query_json in &collector.scalar_subqueries {
+            let subquery: crate::ast::Query = serde_json::from_value(query_json.clone())
+                .map_err(|e| lmql_core::Error::Query {
+                    reason: format!("failed to parse scalar subquery: {}", e),
+                })?;
+
+            let plan = Planner::plan(&subquery);
+            let mut operator = self.build_operator(&plan.root)?;
+
+            // Get first value from first row of first column
+            let value = if let Some(batch) = operator.next_batch().await? {
+                if let Some(row) = batch.first() {
+                    row.values().next().cloned().unwrap_or(Value::Null)
+                } else {
+                    Value::Null
+                }
+            } else {
+                Value::Null
+            };
+
+            cache_scalar_result(&query_json.to_string(), value);
+        }
+
+        // Execute EXISTS subqueries
+        for (query_json, _negated) in &collector.exists_subqueries {
+            let subquery: crate::ast::Query = serde_json::from_value(query_json.clone())
+                .map_err(|e| lmql_core::Error::Query {
+                    reason: format!("failed to parse EXISTS subquery: {}", e),
+                })?;
+
+            let plan = Planner::plan(&subquery);
+            let mut operator = self.build_operator(&plan.root)?;
+
+            // Check if any rows exist
+            let exists = operator.next_batch().await?
+                .map(|batch| !batch.is_empty())
+                .unwrap_or(false);
+
+            cache_exists_result(&query_json.to_string(), exists);
+        }
+
+        // Execute IN subqueries
+        for (query_json, _negated) in &collector.in_subqueries {
+            let subquery: crate::ast::Query = serde_json::from_value(query_json.clone())
+                .map_err(|e| lmql_core::Error::Query {
+                    reason: format!("failed to parse IN subquery: {}", e),
+                })?;
+
+            let plan = Planner::plan(&subquery);
+            let mut operator = self.build_operator(&plan.root)?;
+
+            // Collect all values from first column into a set
+            let mut value_set = std::collections::HashSet::new();
+            while let Some(batch) = operator.next_batch().await? {
+                for row in batch {
+                    if let Some(val) = row.values().next() {
+                        value_set.insert(value_to_in_key(val));
+                    }
+                }
+            }
+
+            cache_in_result(&query_json.to_string(), value_set);
+        }
+
+        // Execute quantified subqueries (ANY/ALL) - reuse IN cache
+        for query_json in &collector.quantified_subqueries {
+            // Skip if already cached from IN subqueries
+            if subquery::get_cached_in(&query_json.to_string()).is_some() {
+                continue;
+            }
+
+            let subquery: crate::ast::Query = serde_json::from_value(query_json.clone())
+                .map_err(|e| lmql_core::Error::Query {
+                    reason: format!("failed to parse quantified subquery: {}", e),
+                })?;
+
+            let plan = Planner::plan(&subquery);
+            let mut operator = self.build_operator(&plan.root)?;
+
+            // Collect all values from first column into a set
+            let mut value_set = std::collections::HashSet::new();
+            while let Some(batch) = operator.next_batch().await? {
+                for row in batch {
+                    if let Some(val) = row.values().next() {
+                        value_set.insert(value_to_in_key(val));
+                    }
+                }
+            }
+
+            cache_in_result(&query_json.to_string(), value_set);
+        }
+
+        Ok(())
+    }
+
+    /// Execute pipeline stages on existing rows
+    /// Used by DiffExecutor to apply post-diff stages
+    pub async fn execute_stages_on_rows(
+        &self,
+        rows: Vec<Row>,
+        stages: &[crate::ast::Stage],
+    ) -> Result<Vec<Row>> {
+        use crate::ast::Stage;
+
+        let mut current_rows = rows;
+
+        for stage in stages {
+            match stage {
+                Stage::Where(where_stage) => {
+                    current_rows = current_rows
+                        .into_iter()
+                        .filter(|row| {
+                            // Evaluate predicate against the row
+                            // For diff results, we need to check delta columns
+                            self.evaluate_row_predicate(row, &where_stage.predicate)
+                        })
+                        .collect();
+                }
+                Stage::Limit(limit_stage) => {
+                    current_rows.truncate(limit_stage.count as usize);
+                }
+                Stage::Sort(sort_stage) => {
+                    current_rows.sort_by(|a, b| {
+                        for key in &sort_stage.keys {
+                            let a_val = self.evaluate_row_expr(a, &key.expr);
+                            let b_val = self.evaluate_row_expr(b, &key.expr);
+                            let cmp = compare_values(&a_val, &b_val);
+                            if cmp != std::cmp::Ordering::Equal {
+                                return match key.order {
+                                    crate::ast::SortOrder::Ascending => cmp,
+                                    crate::ast::SortOrder::Descending => cmp.reverse(),
+                                };
+                            }
+                        }
+                        std::cmp::Ordering::Equal
+                    });
+                }
+                Stage::Select(select_stage) => {
+                    current_rows = current_rows
+                        .into_iter()
+                        .map(|row| {
+                            let mut new_row = Row::new();
+                            for proj in &select_stage.projections {
+                                let value = self.evaluate_row_expr(&row, &proj.expr);
+                                let name = proj.output_name();
+                                new_row.insert(Cow::Owned(name), value);
+                            }
+                            new_row
+                        })
+                        .collect();
+                }
+                _ => {
+                    // Other stages not supported for post-diff processing
+                    return Err(lmql_core::Error::Query {
+                        reason: format!("Stage '{}' not supported in diff post-processing", stage.name()),
+                    });
+                }
+            }
+        }
+
+        Ok(current_rows)
+    }
+
+    /// Evaluate a predicate expression against a row
+    fn evaluate_row_predicate(&self, row: &Row, expr: &crate::ast::Expr) -> bool {
+        match self.evaluate_row_expr(row, expr) {
+            Value::Bool(b) => b,
+            _ => false,
+        }
+    }
+
+    /// Evaluate an expression against a row (for diff results)
+    fn evaluate_row_expr(&self, row: &Row, expr: &crate::ast::Expr) -> Value {
+        use crate::ast::{BinaryOp, Expr};
+
+        match expr {
+            Expr::FieldRef(field_ref) => {
+                let name = field_ref.parts.join(".");
+                row.get(name.as_str()).cloned().unwrap_or(Value::Null)
+            }
+            Expr::Literal(lit) => Value::from_literal(lit),
+            Expr::Binary(bin) => {
+                let left = self.evaluate_row_expr(row, &bin.left);
+                let right = self.evaluate_row_expr(row, &bin.right);
+                match bin.op {
+                    BinaryOp::Gt => Value::Bool(compare_values(&left, &right) == std::cmp::Ordering::Greater),
+                    BinaryOp::Gte => Value::Bool(compare_values(&left, &right) != std::cmp::Ordering::Less),
+                    BinaryOp::Lt => Value::Bool(compare_values(&left, &right) == std::cmp::Ordering::Less),
+                    BinaryOp::Lte => Value::Bool(compare_values(&left, &right) != std::cmp::Ordering::Greater),
+                    BinaryOp::Eq => Value::Bool(left == right),
+                    BinaryOp::Neq => Value::Bool(left != right),
+                    BinaryOp::And => {
+                        let l = matches!(left, Value::Bool(true));
+                        let r = matches!(right, Value::Bool(true));
+                        Value::Bool(l && r)
+                    }
+                    BinaryOp::Or => {
+                        let l = matches!(left, Value::Bool(true));
+                        let r = matches!(right, Value::Bool(true));
+                        Value::Bool(l || r)
+                    }
+                    _ => Value::Null,
+                }
+            }
+            _ => Value::Null,
+        }
+    }
+
     /// Inner execute implementation
     async fn execute_inner(&self, query_str: &str, profile: bool) -> Result<QueryResult> {
         // Reset expression cache for consistent now() values within this query
@@ -347,24 +789,34 @@ impl QueryExecutor {
 
         let start = std::time::Instant::now();
 
-        // Parse the query
-        let query = Parser::parse(query_str).map_err(|e| lmql_core::Error::Query {
+        // Parse the query (could be regular query or diff query)
+        let parsed = Parser::parse_any(query_str).map_err(|e| lmql_core::Error::Query {
             reason: e.to_string(),
         })?;
 
-        // Type check
-        TypeChecker::check(&query).map_err(|e| lmql_core::Error::Query {
-            reason: e.to_string(),
-        })?;
+        let result = match parsed {
+            QueryOrDiff::Query(query) => {
+                // Type check
+                TypeChecker::check(&query).map_err(|e| lmql_core::Error::Query {
+                    reason: e.to_string(),
+                })?;
 
-        // Plan the query
-        let plan = Planner::plan(&query);
+                // Plan the query
+                let plan = Planner::plan(&query);
 
-        // Execute the plan (with or without profiling)
-        let result = if profile {
-            self.execute_plan_with_profile(&plan).await?
-        } else {
-            self.execute_plan(&plan).await?
+                // Execute the plan (with or without profiling)
+                if profile {
+                    self.execute_plan_with_profile(&plan).await?
+                } else {
+                    self.execute_plan(&plan).await?
+                }
+            }
+            QueryOrDiff::Diff(diff_query) => {
+                // Execute diff query using DiffExecutor
+                // Note: profiling for diff queries could be added later
+                let diff_executor = DiffExecutor::new(self.ctx.clone());
+                diff_executor.execute(&diff_query).await?
+            }
         };
 
         let elapsed = start.elapsed();
@@ -407,160 +859,57 @@ impl QueryExecutor {
         stats.segments_scanned = operator.segments_scanned();
         stats.segments_skipped = operator.segments_skipped();
 
-        // Collect profile stats if profiling is enabled
+        // Collect profile stats from actual operators if profiling is enabled
         if profile {
-            let profile_stats = self.collect_profile(&plan.root, stats.spans_processed, stats.rows_output);
+            let profile_stats = self.collect_operator_profile(operator.as_ref());
             stats.profile = Some(profile_stats);
         }
 
         Ok(QueryResult { rows, stats })
     }
 
-    /// Collect profile statistics from the plan
-    fn collect_profile(&self, node: &PlanNode, total_rows_in: usize, total_rows_out: usize) -> ProfileStats {
+    /// Collect profile statistics from the operator tree (actual execution stats)
+    fn collect_operator_profile(&self, root: &dyn Operator) -> ProfileStats {
         let mut operators = Vec::new();
-        self.collect_operator_profiles(node, &mut operators);
+        let mut total_rows_scanned = 0;
+
+        // Traverse the operator tree depth-first (children before parents)
+        self.collect_operator_stats_recursive(root, &mut operators, &mut total_rows_scanned);
 
         ProfileStats {
             operators,
-            total_rows_scanned: total_rows_in,
+            total_rows_scanned,
             index_hit_ratio: 0.0, // TODO: track actual index hit ratio
         }
     }
 
-    /// Recursively collect operator profiles from plan nodes
-    fn collect_operator_profiles(&self, node: &PlanNode, profiles: &mut Vec<OperatorProfile>) {
-        match node {
-            PlanNode::SpanScan { project, .. } => {
-                profiles.push(OperatorProfile {
-                    name: "SpanScan".to_string(),
-                    operator_type: "Scan".to_string(),
-                    rows_in: 0, // Scan has no input
-                    rows_out: 0, // Will be updated during execution
-                    time_ms: 0.0,
-                    details: project.clone(),
-                });
+    /// Recursively collect operator stats from the operator tree
+    fn collect_operator_stats_recursive(
+        &self,
+        op: &dyn Operator,
+        profiles: &mut Vec<OperatorProfile>,
+        total_rows_scanned: &mut usize,
+    ) {
+        // First collect from children (depth-first)
+        for child in op.children() {
+            self.collect_operator_stats_recursive(child, profiles, total_rows_scanned);
+        }
+
+        // Then add this operator's stats
+        if let Some(stats) = op.stats() {
+            // Track scan rows
+            if op.operator_type() == "Scan" {
+                *total_rows_scanned += stats.rows_out;
             }
-            PlanNode::TraceScan { project, .. } => {
-                profiles.push(OperatorProfile {
-                    name: "TraceScan".to_string(),
-                    operator_type: "Scan".to_string(),
-                    rows_in: 0,
-                    rows_out: 0,
-                    time_ms: 0.0,
-                    details: project.clone(),
-                });
-            }
-            PlanNode::Filter { input, predicate } => {
-                self.collect_operator_profiles(input, profiles);
-                profiles.push(OperatorProfile {
-                    name: "Filter".to_string(),
-                    operator_type: "Filter".to_string(),
-                    rows_in: 0,
-                    rows_out: 0,
-                    time_ms: 0.0,
-                    details: Some(format!("{:?}", predicate)),
-                });
-            }
-            PlanNode::Project { input, projections } => {
-                self.collect_operator_profiles(input, profiles);
-                profiles.push(OperatorProfile {
-                    name: "Project".to_string(),
-                    operator_type: "Project".to_string(),
-                    rows_in: 0,
-                    rows_out: 0,
-                    time_ms: 0.0,
-                    details: Some(format!("{} columns", projections.len())),
-                });
-            }
-            PlanNode::Limit { input, count } => {
-                self.collect_operator_profiles(input, profiles);
-                profiles.push(OperatorProfile {
-                    name: "Limit".to_string(),
-                    operator_type: "Limit".to_string(),
-                    rows_in: 0,
-                    rows_out: 0,
-                    time_ms: 0.0,
-                    details: Some(format!("limit {}", count)),
-                });
-            }
-            PlanNode::Sort { input, keys } => {
-                self.collect_operator_profiles(input, profiles);
-                profiles.push(OperatorProfile {
-                    name: "Sort".to_string(),
-                    operator_type: "Sort".to_string(),
-                    rows_in: 0,
-                    rows_out: 0,
-                    time_ms: 0.0,
-                    details: Some(format!("{} keys", keys.len())),
-                });
-            }
-            PlanNode::Aggregate { input, group_by, aggregates } => {
-                self.collect_operator_profiles(input, profiles);
-                profiles.push(OperatorProfile {
-                    name: "Aggregate".to_string(),
-                    operator_type: "Aggregate".to_string(),
-                    rows_in: 0,
-                    rows_out: 0,
-                    time_ms: 0.0,
-                    details: Some(format!("{} groups, {} aggregates", group_by.len(), aggregates.len())),
-                });
-            }
-            PlanNode::ToTraces { input } => {
-                self.collect_operator_profiles(input, profiles);
-                profiles.push(OperatorProfile {
-                    name: "ToTraces".to_string(),
-                    operator_type: "Transform".to_string(),
-                    rows_in: 0,
-                    rows_out: 0,
-                    time_ms: 0.0,
-                    details: None,
-                });
-            }
-            PlanNode::Distinct { input } => {
-                self.collect_operator_profiles(input, profiles);
-                profiles.push(OperatorProfile {
-                    name: "Distinct".to_string(),
-                    operator_type: "Filter".to_string(),
-                    rows_in: 0,
-                    rows_out: 0,
-                    time_ms: 0.0,
-                    details: None,
-                });
-            }
-            PlanNode::HavingFilter { input, predicate } => {
-                self.collect_operator_profiles(input, profiles);
-                profiles.push(OperatorProfile {
-                    name: "HavingFilter".to_string(),
-                    operator_type: "Filter".to_string(),
-                    rows_in: 0,
-                    rows_out: 0,
-                    time_ms: 0.0,
-                    details: Some(format!("{:?}", predicate)),
-                });
-            }
-            PlanNode::PatternMatch { input, pattern } => {
-                self.collect_operator_profiles(input, profiles);
-                profiles.push(OperatorProfile {
-                    name: "PatternMatch".to_string(),
-                    operator_type: "Match".to_string(),
-                    rows_in: 0,
-                    rows_out: 0,
-                    time_ms: 0.0,
-                    details: Some(format!("{:?}", pattern)),
-                });
-            }
-            PlanNode::Window { input, window_type, duration, .. } => {
-                self.collect_operator_profiles(input, profiles);
-                profiles.push(OperatorProfile {
-                    name: "Window".to_string(),
-                    operator_type: "Window".to_string(),
-                    rows_in: 0,
-                    rows_out: 0,
-                    time_ms: 0.0,
-                    details: Some(format!("{:?} {}ns", window_type, duration)),
-                });
-            }
+
+            profiles.push(OperatorProfile {
+                name: op.operator_name().to_string(),
+                operator_type: op.operator_type().to_string(),
+                rows_in: stats.rows_in,
+                rows_out: stats.rows_out,
+                time_ms: stats.time_ms(),
+                details: stats.details,
+            });
         }
     }
 
@@ -568,11 +917,27 @@ impl QueryExecutor {
     fn build_operator(&self, node: &PlanNode) -> Result<Box<dyn Operator>> {
         match node {
             PlanNode::SpanScan { project, time_range } => {
-                Ok(Box::new(SpanScanOperator::new(
-                    self.ctx.clone(),
-                    project.clone(),
-                    time_range.clone(),
-                )))
+                // If hot WAL is configured, use unified scan (hot + cold)
+                if let Some(ref hot_wal) = self.ctx.hot_wal {
+                    let hot_scan = HotScanOperator::new(
+                        hot_wal.clone(),
+                        project.clone(),
+                        time_range.clone(),
+                    );
+                    let cold_scan = Box::new(SpanScanOperator::new(
+                        self.ctx.clone(),
+                        project.clone(),
+                        time_range.clone(),
+                    ));
+                    Ok(Box::new(UnifiedScanOperator::new(Some(hot_scan), cold_scan)))
+                } else {
+                    // Cold-only fallback (no hot WAL)
+                    Ok(Box::new(SpanScanOperator::new(
+                        self.ctx.clone(),
+                        project.clone(),
+                        time_range.clone(),
+                    )))
+                }
             }
             PlanNode::TraceScan { project, time_range } => {
                 Ok(Box::new(TraceScanOperator::new(
@@ -580,6 +945,64 @@ impl QueryExecutor {
                     project.clone(),
                     time_range.clone(),
                 )))
+            }
+            PlanNode::CsvScan { path } => {
+                Ok(Box::new(CsvScanOperator::new(path.clone())))
+            }
+            PlanNode::ParquetScan { path } => {
+                Ok(Box::new(ParquetScanOperator::new(path.clone())))
+            }
+            PlanNode::TableScan { name } => {
+                // TableScan requires the table registry
+                Ok(Box::new(TableScanOperator::new(
+                    name.clone(),
+                    self.ctx.table_registry.clone(),
+                )))
+            }
+            PlanNode::Join {
+                left,
+                right,
+                join_type,
+                condition,
+            } => {
+                let left_op = self.build_operator(left)?;
+                let right_op = self.build_operator(right)?;
+
+                // Select join algorithm based on condition type
+                // Use NestedLoopJoin for:
+                // - CROSS JOIN (no condition)
+                // - Theta joins (non-equi conditions like t1.x > t2.y)
+                // Use HashJoin for:
+                // - Equi-joins (t1.x = t2.y)
+                // - NATURAL joins
+                // - USING joins
+                let use_nested_loop = match condition {
+                    None => true, // CROSS JOIN
+                    Some(crate::ast::JoinCondition::On(expr)) => !Self::is_equi_join_condition(expr),
+                    Some(crate::ast::JoinCondition::Using(_)) => false,
+                    Some(crate::ast::JoinCondition::Natural) => false,
+                };
+
+                if use_nested_loop {
+                    // Extract the ON expression for NestedLoopJoin
+                    let on_expr = match condition {
+                        Some(crate::ast::JoinCondition::On(expr)) => Some(expr.clone()),
+                        _ => None,
+                    };
+                    Ok(Box::new(NestedLoopJoinOperator::new(
+                        left_op,
+                        right_op,
+                        *join_type,
+                        on_expr,
+                    )))
+                } else {
+                    Ok(Box::new(HashJoinOperator::new(
+                        left_op,
+                        right_op,
+                        *join_type,
+                        condition.clone(),
+                    )))
+                }
             }
             PlanNode::Filter { input, predicate } => {
                 let input_op = self.build_operator(input)?;
@@ -642,6 +1065,81 @@ impl QueryExecutor {
                     time_field.clone(),
                 )))
             }
+            PlanNode::Anomaly {
+                input,
+                field,
+                threshold,
+            } => {
+                let input_op = self.build_operator(input)?;
+                Ok(Box::new(operators::AnomalyOperator::new(
+                    input_op,
+                    field.clone(),
+                    *threshold,
+                )))
+            }
+            PlanNode::Union { left, right, all } => {
+                let left_op = self.build_operator(left)?;
+                let right_op = self.build_operator(right)?;
+                Ok(Box::new(operators::UnionOperator::new(left_op, right_op, *all)))
+            }
+            PlanNode::Intersect { left, right, all } => {
+                let left_op = self.build_operator(left)?;
+                let right_op = self.build_operator(right)?;
+                Ok(Box::new(operators::IntersectOperator::new(left_op, right_op, *all)))
+            }
+            PlanNode::Except { left, right, all } => {
+                let left_op = self.build_operator(left)?;
+                let right_op = self.build_operator(right)?;
+                Ok(Box::new(operators::ExceptOperator::new(left_op, right_op, *all)))
+            }
+            PlanNode::CTEScan { name } => {
+                Ok(Box::new(CTEScanOperator::new(
+                    name.clone(),
+                    self.cte_context.clone(),
+                )))
+            }
+            PlanNode::WindowFunction { input, projections } => {
+                let input_op = self.build_operator(input)?;
+                Ok(Box::new(operators::WindowFunctionOperator::new(
+                    input_op,
+                    projections.clone(),
+                )))
+            }
+        }
+    }
+
+    /// Check if an expression is an equi-join condition (suitable for hash join)
+    ///
+    /// Returns true for:
+    /// - Simple equality: t1.x = t2.y
+    /// - Conjunctions of equalities: t1.x = t2.y AND t1.a = t2.b
+    ///
+    /// Returns false for:
+    /// - Theta conditions: t1.x > t2.y
+    /// - OR conditions with equalities: t1.x = t2.y OR t1.a = t2.b
+    /// - Complex expressions: t1.x + 1 = t2.y
+    fn is_equi_join_condition(expr: &crate::ast::Expr) -> bool {
+        use crate::ast::{BinaryOp, Expr};
+
+        match expr {
+            Expr::Binary(bin) => {
+                match bin.op {
+                    // Simple equality with field refs on both sides
+                    BinaryOp::Eq => {
+                        matches!((&bin.left, &bin.right),
+                            (Expr::FieldRef(_), Expr::FieldRef(_)))
+                    }
+                    // AND of conditions - all must be equi-join
+                    BinaryOp::And => {
+                        Self::is_equi_join_condition(&bin.left)
+                            && Self::is_equi_join_condition(&bin.right)
+                    }
+                    // All other operators (>, <, OR, etc.) are not equi-join
+                    _ => false,
+                }
+            }
+            // Non-binary expressions are not equi-join conditions
+            _ => false,
         }
     }
 }

@@ -25,10 +25,24 @@ async fn test_state() -> (Arc<RwLock<ServerState>>, TempDir) {
 
 /// Ingest test spans into the server
 async fn ingest_test_spans(state: &Arc<RwLock<ServerState>>, spans: Vec<Span>) {
+    use lmql_server::state::PipelineMode;
+
     let state = state.read().await;
-    let mut pipeline = state.pipeline.write().await;
-    pipeline.ingest(spans).await.unwrap();
-    pipeline.flush().await.unwrap();
+    match &state.pipeline {
+        PipelineMode::Local(pipeline) => {
+            let mut pipeline = pipeline.write().await;
+            pipeline.ingest(spans).await.unwrap();
+            pipeline.flush().await.unwrap();
+        }
+        PipelineMode::Distributed(pipeline) => {
+            let mut pipeline = pipeline.write().await;
+            pipeline.ingest(spans).await.unwrap();
+            pipeline.flush().await.unwrap();
+        }
+        PipelineMode::ReadOnly(_) | PipelineMode::None => {
+            panic!("Cannot ingest spans in query-only mode");
+        }
+    }
 }
 
 #[tokio::test]

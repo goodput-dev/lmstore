@@ -28,7 +28,8 @@ impl HavingFilterOperator {
     }
 
     /// Evaluate an expression against row values
-    fn eval_expr(expr: &Expr, row: &Row) -> Value {
+    /// Public so it can be reused by other operators (e.g., NestedLoopJoin)
+    pub fn eval_expr(expr: &Expr, row: &Row) -> Value {
         match expr {
             Expr::Literal(lit) => Self::eval_literal(&lit.kind),
             Expr::FieldRef(field) => Self::eval_field_ref(field, row),
@@ -41,6 +42,14 @@ impl HavingFilterOperator {
             Expr::Case(case) => Self::eval_case(&case.branches, &case.else_branch, row),
             // Exists not supported in HAVING context
             Expr::Exists(_) => Value::Bool(false),
+            // Subqueries not supported in HAVING context
+            Expr::ScalarSubquery(_) => Value::Null,
+            Expr::ExistsSubquery(_) => Value::Bool(false),
+            Expr::InSubquery(_) => Value::Bool(false),
+            // Quantified comparisons not supported in HAVING context
+            Expr::QuantifiedComparison(_) => Value::Bool(false),
+            // Window functions not supported in HAVING context
+            Expr::WindowFunction(_) => Value::Null,
         }
     }
 
@@ -81,6 +90,7 @@ impl HavingFilterOperator {
             BinaryOp::Div => Self::arithmetic_div(&left_val, &right_val),
             BinaryOp::Mod => Self::arithmetic_mod(&left_val, &right_val),
             BinaryOp::Matches => Value::Null, // Regex not supported in HAVING
+            BinaryOp::Match => Value::Null,   // Full-text search not supported in HAVING
         }
     }
 
@@ -288,5 +298,9 @@ impl Operator for HavingFilterOperator {
 
     fn segments_scanned(&self) -> usize {
         self.input.segments_scanned()
+    }
+
+    fn children(&self) -> Vec<&dyn Operator> {
+        vec![self.input.as_ref()]
     }
 }

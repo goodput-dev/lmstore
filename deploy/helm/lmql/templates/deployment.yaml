@@ -1,0 +1,179 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "lmql.fullname" . }}
+  labels:
+    {{- include "lmql.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "lmql.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "lmql.selectorLabels" . | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "lmql.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ .Chart.Name }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: {{ include "lmql.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.server.httpPort }}
+              protocol: TCP
+            - name: otlp
+              containerPort: {{ .Values.server.otlpPort }}
+              protocol: TCP
+            - name: metrics
+              containerPort: {{ .Values.server.metricsPort }}
+              protocol: TCP
+          env:
+            - name: LMQL_SERVER_HTTP_ADDRESS
+              value: "0.0.0.0:{{ .Values.server.httpPort }}"
+            - name: LMQL_SERVER_OTLP_ADDRESS
+              value: "0.0.0.0:{{ .Values.server.otlpPort }}"
+            - name: LMQL_SERVER_METRICS_ADDRESS
+              value: "0.0.0.0:{{ .Values.server.metricsPort }}"
+            - name: LMQL_STORAGE_DATA_DIR
+              value: "/var/lib/lmql/data"
+            - name: RUST_LOG
+              value: {{ .Values.logging.rustLog | quote }}
+            # TLS Configuration
+            - name: LMQL_TLS_ENABLED
+              value: {{ .Values.tls.enabled | quote }}
+            {{- if .Values.tls.enabled }}
+            - name: LMQL_TLS_CERT_PATH
+              value: "/etc/lmql/certs/tls.crt"
+            - name: LMQL_TLS_KEY_PATH
+              value: "/etc/lmql/certs/tls.key"
+            {{- end }}
+            # Auth Configuration
+            - name: LMQL_AUTH_ENABLED
+              value: {{ .Values.auth.enabled | quote }}
+            {{- if and .Values.auth.enabled .Values.auth.existingSecret }}
+            - name: LMQL_AUTH_API_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.existingSecret }}
+                  key: api-keys
+            {{- end }}
+            # Distributed Mode
+            {{- if .Values.distributed.enabled }}
+            - name: LMQL_DISTRIBUTED_ENABLED
+              value: "true"
+            - name: LMQL_DISTRIBUTED_NODE_MODE
+              value: {{ .Values.distributed.nodeMode | quote }}
+            - name: LMQL_DISTRIBUTED_REDIS_URL
+              {{- if .Values.distributed.redis.url }}
+              value: {{ .Values.distributed.redis.url | quote }}
+              {{- else }}
+              value: "redis://{{ include "lmql.fullname" . }}-redis:6379"
+              {{- end }}
+            {{- end }}
+            # S3 Configuration
+            {{- if eq .Values.storage.backend "s3" }}
+            - name: LMQL_STORAGE_BACKEND
+              value: "S3"
+            - name: LMQL_STORAGE_S3_BUCKET
+              value: {{ .Values.storage.s3.bucket | quote }}
+            - name: LMQL_STORAGE_S3_REGION
+              value: {{ .Values.storage.s3.region | quote }}
+            {{- if .Values.storage.s3.endpoint }}
+            - name: LMQL_STORAGE_S3_ENDPOINT
+              value: {{ .Values.storage.s3.endpoint | quote }}
+            {{- end }}
+            {{- if .Values.storage.s3.existingSecret }}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.storage.s3.existingSecret }}
+                  key: access-key-id
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.storage.s3.existingSecret }}
+                  key: secret-access-key
+            {{- end }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+              {{- if .Values.tls.enabled }}
+              scheme: HTTPS
+              {{- end }}
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+              {{- if .Values.tls.enabled }}
+              scheme: HTTPS
+              {{- end }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/lmql/data
+            {{- if .Values.tls.enabled }}
+            - name: tls
+              mountPath: /etc/lmql/certs
+              readOnly: true
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: data
+          {{- if .Values.storage.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "lmql.fullname" . }}-data
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- if .Values.tls.enabled }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.tls.existingSecret | default (printf "%s-tls" (include "lmql.fullname" .)) }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

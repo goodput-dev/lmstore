@@ -1,0 +1,179 @@
+# LMQL Server Configuration
+# ==========================
+# This is an example configuration file for LMQL server.
+# Copy this file and modify as needed for your deployment.
+#
+# Environment variables can override any setting using the format:
+#   LMQL_<SECTION>_<KEY>=value
+# For example:
+#   LMQL_SERVER_HTTP_ADDRESS=0.0.0.0:8080
+#   LMQL_STORAGE_DATA_DIR=/var/lib/lmql/data
+
+# =============================================================================
+# Server Configuration
+# =============================================================================
+[server]
+# HTTP API address for queries, health checks, and admin operations
+http_address = "0.0.0.0:8080"
+
+# gRPC address for OTLP trace ingestion
+otlp_address = "0.0.0.0:4317"
+
+# Prometheus metrics endpoint
+metrics_address = "0.0.0.0:9090"
+
+# =============================================================================
+# Storage Configuration
+# =============================================================================
+[storage]
+# Local data directory for WAL, indexes, and cache
+data_dir = "/var/lib/lmql/data"
+
+# Segment flush interval (how often to write WAL to segments)
+segment_flush_interval = "10s"
+
+# Maximum segment size before rotation (64MB default)
+max_segment_size_bytes = 67108864
+
+# Hot tier retention - data kept in memory/SSD for fast access
+hot_retention = "12h"
+
+# Warm tier retention - data kept locally before moving to cold storage
+warm_retention = "7d"
+
+# Storage backend configuration
+# Options: LocalFs, S3, Memory (testing only)
+[storage.backend]
+type = "LocalFs"
+path = "/var/lib/lmql/data/segments"
+
+# For S3 storage (uncomment and configure):
+# [storage.backend]
+# type = "S3"
+# bucket = "lmql-data"
+# region = "us-east-1"
+# endpoint = "http://minio:9000"  # For MinIO or custom S3-compatible storage
+# access_key_id = "your-access-key"  # Or use AWS_ACCESS_KEY_ID env var
+# secret_access_key = "your-secret-key"  # Or use AWS_SECRET_ACCESS_KEY env var
+
+# =============================================================================
+# Ingest Configuration
+# =============================================================================
+[ingest]
+# Maximum spans per OTLP batch
+max_batch_size = 10000
+
+# Internal channel buffer size for span processing
+channel_buffer_size = 100000
+
+# WAL sync mode: Always, Periodic, or Never
+# - Always: Safest, syncs every write (slowest)
+# - Periodic: Good balance of safety and performance (default)
+# - Never: Fastest, relies on OS buffering (risk of data loss on crash)
+wal_sync_mode = "Periodic"
+
+# Maximum WAL size before forcing segment flush (256MB default)
+max_wal_size_bytes = 268435456
+
+# =============================================================================
+# Index Configuration
+# =============================================================================
+[index]
+# Time bucket granularity for partitioning (6 hours default)
+time_bucket_granularity = "6h"
+
+# Maximum memory for hot indexes (4GB default)
+max_index_memory_bytes = 4294967296
+
+# Enable bf-tree for trace_id lookups (experimental)
+use_bftree = false
+
+# =============================================================================
+# Compaction Configuration
+# =============================================================================
+[compaction]
+# Enable background compaction
+enabled = true
+
+# Trigger compaction when segment count exceeds this
+max_segments = 100
+
+# Trigger compaction when total segment size exceeds this (1GB default)
+max_total_size_bytes = 1073741824
+
+# Compact segments older than this threshold
+age_threshold = "1h"
+
+# Minimum segments to merge in one compaction
+min_segments_to_merge = 4
+
+# Target size for merged segments (128MB default)
+target_segment_size_bytes = 134217728
+
+# How often to check for compaction needs
+check_interval = "60s"
+
+# =============================================================================
+# Distributed Mode Configuration
+# =============================================================================
+# Enable for multi-node deployments with sub-second visibility
+[distributed]
+# Enable distributed mode (requires Redis and S3)
+enabled = false
+
+# Redis URL for coordination
+redis_url = "redis://127.0.0.1:6379"
+
+# Node ID (auto-generated if not specified)
+# node_id = "node-1"
+
+# WAL flush interval (how often to write buffer to S3)
+wal_flush_interval = "100ms"
+
+# Hot window duration (how long WAL files are queryable)
+hot_window = "30s"
+
+# S3 prefix for WAL files
+wal_prefix = "hot-wal"
+
+# Enable compaction (moves hot WAL to cold segments)
+compaction_enabled = true
+
+# Compaction interval
+compaction_interval = "10s"
+
+# Node operational mode:
+# - full: Both ingest and query (default)
+# - ingest_only: OTLP receiver only, no HTTP API
+# - query_only: HTTP API only, no OTLP
+node_mode = "full"
+
+# =============================================================================
+# Deployment Examples
+# =============================================================================
+#
+# SINGLE-NODE (Stage 0):
+# Use defaults above with local filesystem storage.
+#
+# SINGLE-NODE WITH S3 (Stage 1):
+# Change storage.backend to S3 configuration.
+#
+# MULTI-NODE (Stage 2):
+# Enable distributed mode with Redis coordination:
+#
+#   [distributed]
+#   enabled = true
+#   redis_url = "redis://redis:6379"
+#   node_mode = "full"  # or "ingest_only" / "query_only"
+#
+# INGEST WORKER:
+#   [distributed]
+#   enabled = true
+#   redis_url = "redis://redis:6379"
+#   node_mode = "ingest_only"
+#
+# QUERY WORKER:
+#   [distributed]
+#   enabled = true
+#   redis_url = "redis://redis:6379"
+#   node_mode = "query_only"

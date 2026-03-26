@@ -1,6 +1,6 @@
-# Storage Architecture
+# LMStore Storage Architecture
 
-LMQL uses a tiered storage architecture with object storage as the source of truth.
+LMStore uses a tiered storage architecture with object storage as the source of truth. This document describes how LMStore stores and retrieves trace data for LMQL queries.
 
 ## Storage Model
 

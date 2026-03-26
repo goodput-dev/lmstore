@@ -1,16 +1,16 @@
 # Quickstart
 
-Get LMQL running and execute your first query in 5 minutes.
+Get LMQL + LMStore running and execute your first query in 5 minutes.
 
-## 1. Start the Server
+## 1. Start LMStore
 
-Start the LMQL server with default settings:
+Start the LMStore server with default settings:
 
 ```bash
 lmql server
 ```
 
-The server starts with:
+LMStore starts with:
 
 - **HTTP API** on port 8080
 - **OTLP gRPC** on port 4317
@@ -18,7 +18,7 @@ The server starts with:
 
 ## 2. Ingest Traces
 
-Send traces using any OpenTelemetry-compatible collector or SDK. Configure your collector to export to LMQL:
+Send traces using any OpenTelemetry-compatible collector or SDK. Configure your collector to export to LMStore:
 
 ```yaml
 # otel-collector-config.yaml

@@ -6,7 +6,8 @@ use lmql_core::Span;
 use lmql_core::AttributeValue;
 use std::cell::RefCell;
 
-use crate::ast::{BinaryOp, Expr, FieldRef, LiteralKind, UnaryOp};
+use crate::ast::{BinaryOp, Expr, FieldRef, LiteralKind, Quantifier, UnaryOp};
+use crate::exec::subquery::{get_cached_scalar, get_cached_exists, get_cached_in, value_to_in_key};
 use crate::exec::{Row, Trace, Value};
 
 /// Thread-local cache for constant expressions within a query execution.
@@ -65,6 +66,32 @@ impl Evaluator {
             Expr::Case(case) => Self::eval_case(&case.branches, &case.else_branch, span),
             // Exists should be expanded during planning; if we see it here, return false
             Expr::Exists(_) => Value::Bool(false),
+            // Subqueries - look up pre-computed results from cache
+            Expr::ScalarSubquery(sq) => {
+                let query_key = sq.query_json.to_string();
+                get_cached_scalar(&query_key).unwrap_or(Value::Null)
+            }
+            Expr::ExistsSubquery(eq) => {
+                let query_key = eq.query_json.to_string();
+                let exists = get_cached_exists(&query_key).unwrap_or(false);
+                Value::Bool(if eq.negated { !exists } else { exists })
+            }
+            Expr::InSubquery(iq) => {
+                let query_key = iq.query_json.to_string();
+                let value = Self::evaluate(&iq.expr, span);
+                let value_key = value_to_in_key(&value);
+                let found = get_cached_in(&query_key)
+                    .map(|set| set.contains(&value_key))
+                    .unwrap_or(false);
+                Value::Bool(if iq.negated { !found } else { found })
+            }
+            Expr::QuantifiedComparison(qc) => {
+                let query_key = qc.query_json.to_string();
+                let left_value = Self::evaluate(&qc.expr, span);
+                Self::eval_quantified_comparison(&left_value, qc.op, qc.quantifier, &query_key)
+            }
+            // Window functions require special handling in the window operator
+            Expr::WindowFunction(_) => Value::Null,
         }
     }
 
@@ -91,6 +118,32 @@ impl Evaluator {
             Expr::Case(case) => Self::eval_trace_case(&case.branches, &case.else_branch, trace),
             // Exists should be expanded during planning; if we see it here, return false
             Expr::Exists(_) => Value::Bool(false),
+            // Subqueries - look up pre-computed results from cache
+            Expr::ScalarSubquery(sq) => {
+                let query_key = sq.query_json.to_string();
+                get_cached_scalar(&query_key).unwrap_or(Value::Null)
+            }
+            Expr::ExistsSubquery(eq) => {
+                let query_key = eq.query_json.to_string();
+                let exists = get_cached_exists(&query_key).unwrap_or(false);
+                Value::Bool(if eq.negated { !exists } else { exists })
+            }
+            Expr::InSubquery(iq) => {
+                let query_key = iq.query_json.to_string();
+                let value = Self::evaluate_trace(&iq.expr, trace);
+                let value_key = value_to_in_key(&value);
+                let found = get_cached_in(&query_key)
+                    .map(|set| set.contains(&value_key))
+                    .unwrap_or(false);
+                Value::Bool(if iq.negated { !found } else { found })
+            }
+            Expr::QuantifiedComparison(qc) => {
+                let query_key = qc.query_json.to_string();
+                let left_value = Self::evaluate_trace(&qc.expr, trace);
+                Self::eval_quantified_comparison(&left_value, qc.op, qc.quantifier, &query_key)
+            }
+            // Window functions require special handling in the window operator
+            Expr::WindowFunction(_) => Value::Null,
         }
     }
 
@@ -158,6 +211,32 @@ impl Evaluator {
             }
             // Exists should be expanded during planning; if we see it here, return false
             Expr::Exists(_) => Value::Bool(false),
+            // Subqueries - look up pre-computed results from cache
+            Expr::ScalarSubquery(sq) => {
+                let query_key = sq.query_json.to_string();
+                get_cached_scalar(&query_key).unwrap_or(Value::Null)
+            }
+            Expr::ExistsSubquery(eq) => {
+                let query_key = eq.query_json.to_string();
+                let exists = get_cached_exists(&query_key).unwrap_or(false);
+                Value::Bool(if eq.negated { !exists } else { exists })
+            }
+            Expr::InSubquery(iq) => {
+                let query_key = iq.query_json.to_string();
+                let value = Self::evaluate_with_bindings(&iq.expr, trace, row);
+                let value_key = value_to_in_key(&value);
+                let found = get_cached_in(&query_key)
+                    .map(|set| set.contains(&value_key))
+                    .unwrap_or(false);
+                Value::Bool(if iq.negated { !found } else { found })
+            }
+            Expr::QuantifiedComparison(qc) => {
+                let query_key = qc.query_json.to_string();
+                let left_value = Self::evaluate_with_bindings(&qc.expr, trace, row);
+                Self::eval_quantified_comparison(&left_value, qc.op, qc.quantifier, &query_key)
+            }
+            // Window functions require special handling in the window operator
+            Expr::WindowFunction(_) => Value::Null,
         }
     }
 
@@ -244,6 +323,7 @@ impl Evaluator {
             BinaryOp::Gt => Self::compare_gt(&left_val, &right_val),
             BinaryOp::Gte => Self::compare_gte(&left_val, &right_val),
             BinaryOp::Matches => Self::compare_matches(&left_val, &right_val),
+            BinaryOp::Match => Self::compare_fulltext(&left_val, &right_val),
             BinaryOp::And => match (&left_val, &right_val) {
                 (Value::Bool(l), Value::Bool(r)) => Value::Bool(*l && *r),
                 _ => Value::Bool(false),
@@ -275,6 +355,7 @@ impl Evaluator {
             BinaryOp::Gt => Self::compare_gt(&left, &right),
             BinaryOp::Gte => Self::compare_gte(&left, &right),
             BinaryOp::Matches => Self::compare_matches(&left, &right),
+            BinaryOp::Match => Self::compare_fulltext(&left, &right),
             BinaryOp::And => match (&left, &right) {
                 (Value::Bool(l), Value::Bool(r)) => Value::Bool(*l && *r),
                 _ => Value::Bool(false),
@@ -310,6 +391,78 @@ impl Evaluator {
     fn eval_in_values(val: Value, values: &[Value], negated: bool) -> Value {
         let found = values.iter().any(|v| matches!(Self::compare_eq(&val, v), Value::Bool(true)));
         Value::Bool(if negated { !found } else { found })
+    }
+
+    /// Evaluate quantified comparison (ANY/ALL)
+    fn eval_quantified_comparison(
+        left: &Value,
+        op: BinaryOp,
+        quantifier: Quantifier,
+        query_key: &str,
+    ) -> Value {
+        // Get cached subquery values
+        let values = match get_cached_in(query_key) {
+            Some(set) => set,
+            None => return Value::Null,
+        };
+
+        // If no values, ANY returns false, ALL returns true
+        if values.is_empty() {
+            return Value::Bool(matches!(quantifier, Quantifier::All));
+        }
+
+        // Parse values and compare
+        let results: Vec<bool> = values
+            .iter()
+            .map(|v| {
+                // Parse the string value back to a comparable Value
+                let right = Self::parse_in_value(v);
+                Self::compare_with_op(left, op, &right)
+            })
+            .collect();
+
+        match quantifier {
+            Quantifier::Any => Value::Bool(results.iter().any(|&b| b)),
+            Quantifier::All => Value::Bool(results.iter().all(|&b| b)),
+        }
+    }
+
+    /// Parse a cached IN value string back to a Value
+    fn parse_in_value(s: &str) -> Value {
+        // Try to parse as int
+        if let Ok(i) = s.parse::<i64>() {
+            return Value::Int(i);
+        }
+        // Try to parse as float
+        if let Ok(f) = s.parse::<f64>() {
+            return Value::Float(f);
+        }
+        // Try to parse as bool
+        if s == "true" {
+            return Value::Bool(true);
+        }
+        if s == "false" {
+            return Value::Bool(false);
+        }
+        // NULL
+        if s == "NULL" {
+            return Value::Null;
+        }
+        // Default to string
+        Value::String(s.to_string())
+    }
+
+    /// Compare two values with a given operator
+    fn compare_with_op(left: &Value, op: BinaryOp, right: &Value) -> bool {
+        match op {
+            BinaryOp::Eq => matches!(Self::compare_eq(left, right), Value::Bool(true)),
+            BinaryOp::Neq => matches!(Self::compare_neq(left, right), Value::Bool(true)),
+            BinaryOp::Lt => matches!(Self::compare_lt(left, right), Value::Bool(true)),
+            BinaryOp::Lte => matches!(Self::compare_lte(left, right), Value::Bool(true)),
+            BinaryOp::Gt => matches!(Self::compare_gt(left, right), Value::Bool(true)),
+            BinaryOp::Gte => matches!(Self::compare_gte(left, right), Value::Bool(true)),
+            _ => false,
+        }
     }
 
     /// Evaluate BETWEEN expression on values
@@ -1160,6 +1313,7 @@ impl Evaluator {
             BinaryOp::Gt => Self::compare_gt(&left_val, &right_val),
             BinaryOp::Gte => Self::compare_gte(&left_val, &right_val),
             BinaryOp::Matches => Self::compare_matches(&left_val, &right_val),
+            BinaryOp::Match => Self::compare_fulltext(&left_val, &right_val),
 
             // Logical operators
             BinaryOp::And => {
@@ -1258,6 +1412,23 @@ impl Evaluator {
                     Ok(re) => Value::Bool(re.is_match(haystack)),
                     Err(_) => Value::Bool(false), // Invalid regex returns false
                 }
+            }
+            (Value::Null, _) | (_, Value::Null) => Value::Bool(false),
+            _ => Value::Bool(false),
+        }
+    }
+
+    /// Full-text search comparison (fallback when not using text index)
+    /// Performs a simple word-based match: all query words must appear in the text
+    fn compare_fulltext(left: &Value, right: &Value) -> Value {
+        match (left, right) {
+            (Value::String(haystack), Value::String(query)) => {
+                let haystack_lower = haystack.to_lowercase();
+                // Split query into words and check if all words are present
+                let all_words_match = query
+                    .split_whitespace()
+                    .all(|word| haystack_lower.contains(&word.to_lowercase()));
+                Value::Bool(all_words_match)
             }
             (Value::Null, _) | (_, Value::Null) => Value::Bool(false),
             _ => Value::Bool(false),

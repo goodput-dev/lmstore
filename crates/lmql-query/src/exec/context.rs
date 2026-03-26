@@ -1,8 +1,12 @@
 //! Execution context for query execution
 
-use lmql_index::{PartitionIndex, TraceIndex};
+use lmql_index::{NumericRangeIndex, PartitionIndex, TraceIndex};
+use lmql_ingest::DistributedHotWal;
 use lmql_storage::ObjectStorage;
+use std::collections::HashMap;
 use std::sync::Arc;
+
+use crate::catalog::TableRegistry;
 
 /// Execution context providing access to storage and indexes
 pub struct ExecutionContext {
@@ -12,6 +16,12 @@ pub struct ExecutionContext {
     pub trace_index: Option<Arc<TraceIndex>>,
     /// Partition index for time range queries
     pub partition_index: Option<Arc<PartitionIndex>>,
+    /// Distributed hot WAL for sub-second visibility (optional)
+    pub hot_wal: Option<Arc<DistributedHotWal>>,
+    /// Table registry for external tables
+    pub table_registry: Arc<TableRegistry>,
+    /// Numeric range indexes for latency/duration filtering
+    pub numeric_indexes: HashMap<String, Arc<NumericRangeIndex>>,
 }
 
 impl ExecutionContext {
@@ -21,6 +31,9 @@ impl ExecutionContext {
             storage,
             trace_index: None,
             partition_index: None,
+            hot_wal: None,
+            table_registry: Arc::new(TableRegistry::new()),
+            numeric_indexes: HashMap::new(),
         }
     }
 
@@ -34,5 +47,28 @@ impl ExecutionContext {
     pub fn with_partition_index(mut self, partition_index: Arc<PartitionIndex>) -> Self {
         self.partition_index = Some(partition_index);
         self
+    }
+
+    /// Add a distributed hot WAL for sub-second visibility
+    pub fn with_hot_wal(mut self, hot_wal: Arc<DistributedHotWal>) -> Self {
+        self.hot_wal = Some(hot_wal);
+        self
+    }
+
+    /// Add a table registry for external tables
+    pub fn with_table_registry(mut self, table_registry: Arc<TableRegistry>) -> Self {
+        self.table_registry = table_registry;
+        self
+    }
+
+    /// Add a numeric range index for a field
+    pub fn with_numeric_index(mut self, field_name: impl Into<String>, index: Arc<NumericRangeIndex>) -> Self {
+        self.numeric_indexes.insert(field_name.into(), index);
+        self
+    }
+
+    /// Get a numeric range index by field name
+    pub fn numeric_index(&self, field_name: &str) -> Option<&Arc<NumericRangeIndex>> {
+        self.numeric_indexes.get(field_name)
     }
 }

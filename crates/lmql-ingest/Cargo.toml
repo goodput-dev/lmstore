@@ -24,12 +24,18 @@ bytes = { workspace = true }
 
 # Storage (WAL)
 sled = { workspace = true }
+object_store = { workspace = true }
+
+# Distributed coordination
+redis = { workspace = true }
 
 # Error handling
 thiserror = { workspace = true }
 
 # Utilities
 chrono = { workspace = true }
+uuid = { workspace = true }
+hostname = { workspace = true }
 
 # Observability
 tracing = { workspace = true }

@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::exec::context::ExecutionContext;
-use crate::exec::operators::Operator;
+use crate::exec::operators::{Operator, OperatorStats, OperatorTimer};
 use crate::exec::{fields, Row, Value};
 use crate::plan::TimeRange;
 
@@ -36,6 +36,10 @@ pub struct SpanScanOperator {
     segments_skipped_count: usize,
     /// Whether this operator has been cancelled (e.g., by LIMIT)
     cancelled: bool,
+    /// Profiling: rows output
+    rows_out: usize,
+    /// Profiling: timer
+    timer: OperatorTimer,
 }
 
 impl SpanScanOperator {
@@ -57,6 +61,8 @@ impl SpanScanOperator {
             segments_scanned_count: 0,
             segments_skipped_count: 0,
             cancelled: false,
+            rows_out: 0,
+            timer: OperatorTimer::new(),
         }
     }
 
@@ -175,6 +181,8 @@ impl Operator for SpanScanOperator {
             return Ok(None);
         }
 
+        self.timer.start();
+
         // Load segment entries (metadata only) on first call
         if !self.started {
             self.load_segment_entries().await?;
@@ -216,6 +224,9 @@ impl Operator for SpanScanOperator {
             }
         }
 
+        self.rows_out += batch.len();
+        self.timer.stop();
+
         if batch.is_empty() {
             Ok(None)
         } else {
@@ -237,5 +248,26 @@ impl Operator for SpanScanOperator {
 
     fn cancel(&mut self) {
         self.cancelled = true;
+    }
+
+    fn stats(&self) -> Option<OperatorStats> {
+        Some(OperatorStats {
+            rows_in: 0, // Scan has no input
+            rows_out: self.rows_out,
+            elapsed: self.timer.elapsed(),
+            details: Some(format!(
+                "segments: {} scanned, {} skipped",
+                self.segments_scanned_count,
+                self.segments_skipped_count
+            )),
+        })
+    }
+
+    fn operator_name(&self) -> &'static str {
+        "SpanScan"
+    }
+
+    fn operator_type(&self) -> &'static str {
+        "Scan"
     }
 }

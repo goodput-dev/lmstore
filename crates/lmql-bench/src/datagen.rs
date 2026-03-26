@@ -295,6 +295,39 @@ impl SpanGenerator {
             ),
         );
 
+        // Add text content for full-text search benchmarks
+        let messages = [
+            "Request completed successfully",
+            "Processing user authentication request",
+            "Database query executed with timeout warning",
+            "Cache miss for session data",
+            "API rate limit exceeded for client",
+            "Connection timeout while fetching resource",
+            "Successfully validated user credentials",
+            "Error parsing JSON payload from request",
+            "Retrying failed database connection",
+            "Queue message processed successfully",
+        ];
+        attrs.insert(
+            "message".to_string(),
+            AttributeValue::String(messages[self.rng.gen_range(0..messages.len())].to_string()),
+        );
+
+        // Add error messages for some spans
+        if self.rng.gen_bool(0.1) {
+            let error_messages = [
+                "Connection refused by remote host",
+                "Timeout waiting for response",
+                "Invalid authentication token",
+                "Resource not found in database",
+                "Rate limit exceeded",
+            ];
+            attrs.insert(
+                "error_message".to_string(),
+                AttributeValue::String(error_messages[self.rng.gen_range(0..error_messages.len())].to_string()),
+            );
+        }
+
         attrs
     }
 

@@ -1,0 +1,198 @@
+# LMQL Helm Chart Values
+# ======================
+
+replicaCount: 2
+
+image:
+  repository: lmql/lmql-server
+  pullPolicy: IfNotPresent
+  tag: ""  # Defaults to Chart.appVersion
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+
+podSecurityContext:
+  fsGroup: 1000
+
+securityContext:
+  capabilities:
+    drop:
+      - ALL
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 1000
+
+# =============================================================================
+# Server Configuration
+# =============================================================================
+server:
+  httpPort: 8080
+  otlpPort: 4317
+  metricsPort: 9090
+
+# =============================================================================
+# TLS Configuration
+# =============================================================================
+tls:
+  enabled: false
+  # Use existing secret containing tls.crt and tls.key
+  existingSecret: ""
+  # Or specify certificate data directly (not recommended for production)
+  # certificate: ""
+  # privateKey: ""
+
+# =============================================================================
+# Authentication
+# =============================================================================
+auth:
+  enabled: true
+  # Use existing secret containing api-keys
+  existingSecret: ""
+  # Or specify API keys directly (not recommended for production)
+  # apiKeys: []
+
+# =============================================================================
+# Storage Configuration
+# =============================================================================
+storage:
+  # Storage backend: local, s3
+  backend: local
+
+  # Persistent volume for local storage
+  persistence:
+    enabled: true
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 50Gi
+    annotations: {}
+
+  # S3 configuration (when backend is s3)
+  s3:
+    bucket: ""
+    region: "us-east-1"
+    endpoint: ""
+    # Use existing secret containing access-key-id and secret-access-key
+    existingSecret: ""
+
+# =============================================================================
+# Distributed Mode
+# =============================================================================
+distributed:
+  enabled: false
+  nodeMode: full  # full, ingest_only, query_only
+
+  redis:
+    # Use external Redis
+    url: ""
+    # Or deploy Redis subchart
+    enabled: true
+    auth:
+      enabled: true
+      existingSecret: ""
+
+# =============================================================================
+# Resource Limits
+# =============================================================================
+resources:
+  limits:
+    cpu: 2
+    memory: 4Gi
+  requests:
+    cpu: 500m
+    memory: 1Gi
+
+# =============================================================================
+# Autoscaling
+# =============================================================================
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+
+# =============================================================================
+# Pod Disruption Budget
+# =============================================================================
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+  # maxUnavailable: 1
+
+# =============================================================================
+# Service
+# =============================================================================
+service:
+  type: ClusterIP
+  httpPort: 8080
+  otlpPort: 4317
+  metricsPort: 9090
+  annotations: {}
+
+# =============================================================================
+# Ingress
+# =============================================================================
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+    # kubernetes.io/ingress.class: nginx
+    # cert-manager.io/cluster-issuer: letsencrypt-prod
+  hosts:
+    - host: lmql.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+    # - secretName: lmql-tls
+    #   hosts:
+    #     - lmql.local
+
+# =============================================================================
+# ServiceMonitor (Prometheus Operator)
+# =============================================================================
+serviceMonitor:
+  enabled: true
+  interval: 15s
+  scrapeTimeout: 10s
+  labels: {}
+  honorLabels: false
+
+# =============================================================================
+# Node Selection
+# =============================================================================
+nodeSelector: {}
+
+tolerations: []
+
+affinity: {}
+
+# =============================================================================
+# Logging
+# =============================================================================
+logging:
+  level: info
+  # Full RUST_LOG value
+  rustLog: "info,lmql=debug"
+
+# =============================================================================
+# Extra Environment Variables
+# =============================================================================
+extraEnv: []
+  # - name: EXTRA_VAR
+  #   value: "value"
+
+# =============================================================================
+# Extra Volumes and Volume Mounts
+# =============================================================================
+extraVolumes: []
+extraVolumeMounts: []

@@ -5,6 +5,9 @@ use std::fmt;
 
 use crate::lexer::Span;
 
+// Forward declaration for Query (will be imported where needed)
+// Query is defined in query.rs but we need to reference it here for subqueries
+
 /// An expression in the AST
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Expr {
@@ -28,6 +31,16 @@ pub enum Expr {
     Case(Box<CaseExpr>),
     /// An EXISTS expression (exists binding_name)
     Exists(Box<ExistsExpr>),
+    /// A scalar subquery (SELECT ... returns single value)
+    ScalarSubquery(Box<ScalarSubqueryExpr>),
+    /// An EXISTS subquery (EXISTS (SELECT ...))
+    ExistsSubquery(Box<ExistsSubqueryExpr>),
+    /// An IN subquery (x IN (SELECT ...))
+    InSubquery(Box<InSubqueryExpr>),
+    /// A quantified comparison (x op ANY/ALL (SELECT ...))
+    QuantifiedComparison(Box<QuantifiedComparisonExpr>),
+    /// A window function expression
+    WindowFunction(Box<WindowFunctionExpr>),
 }
 
 impl Expr {
@@ -44,6 +57,11 @@ impl Expr {
             Expr::Between(between) => between.span,
             Expr::Case(case) => case.span,
             Expr::Exists(exists) => exists.span,
+            Expr::ScalarSubquery(sq) => sq.span,
+            Expr::ExistsSubquery(eq) => eq.span,
+            Expr::InSubquery(iq) => iq.span,
+            Expr::QuantifiedComparison(qc) => qc.span,
+            Expr::WindowFunction(wf) => wf.span,
         }
     }
 
@@ -259,7 +277,10 @@ pub enum BinaryOp {
     Lte,
     Gt,
     Gte,
+    /// Regex pattern matching (e.g., span.name matches "http\\..*")
     Matches,
+    /// Full-text search (e.g., span.message match "error timeout")
+    Match,
 
     // Logical
     And,
@@ -285,7 +306,8 @@ impl BinaryOp {
             | BinaryOp::Lte
             | BinaryOp::Gt
             | BinaryOp::Gte
-            | BinaryOp::Matches => 3,
+            | BinaryOp::Matches
+            | BinaryOp::Match => 3,
             BinaryOp::Add | BinaryOp::Sub => 4,
             BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => 5,
         }
@@ -302,12 +324,18 @@ impl BinaryOp {
                 | BinaryOp::Gt
                 | BinaryOp::Gte
                 | BinaryOp::Matches
+                | BinaryOp::Match
         )
     }
 
     /// Check if this is a logical operator
     pub fn is_logical(&self) -> bool {
         matches!(self, BinaryOp::And | BinaryOp::Or)
+    }
+
+    /// Check if this is a text search operator (uses text index)
+    pub fn is_text_search(&self) -> bool {
+        matches!(self, BinaryOp::Match)
     }
 }
 
@@ -321,6 +349,7 @@ impl fmt::Display for BinaryOp {
             BinaryOp::Gt => write!(f, ">"),
             BinaryOp::Gte => write!(f, ">="),
             BinaryOp::Matches => write!(f, "matches"),
+            BinaryOp::Match => write!(f, "match"),
             BinaryOp::And => write!(f, "and"),
             BinaryOp::Or => write!(f, "or"),
             BinaryOp::Add => write!(f, "+"),
@@ -655,5 +684,311 @@ impl fmt::Display for AggregateExpr {
             write!(f, "*")?;
         }
         write!(f, ")")
+    }
+}
+
+// =============================================================================
+// Subquery Expression Types
+// =============================================================================
+
+/// A scalar subquery expression
+///
+/// Returns a single value from a subquery. Used in SELECT or WHERE clauses:
+/// ```sql
+/// SELECT name, (SELECT COUNT(*) FROM orders WHERE orders.user_id = users.id) as order_count
+/// FROM users;
+///
+/// SELECT * FROM spans WHERE duration_ms > (SELECT AVG(duration_ms) FROM spans);
+/// ```
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScalarSubqueryExpr {
+    /// The subquery AST stored as JSON for serialization
+    /// At runtime, this is parsed back into a Query
+    pub query_json: serde_json::Value,
+    /// Source span
+    pub span: Span,
+}
+
+impl ScalarSubqueryExpr {
+    pub fn new(query_json: serde_json::Value, span: Span) -> Self {
+        Self { query_json, span }
+    }
+}
+
+/// An EXISTS subquery expression
+///
+/// Returns true if the subquery returns any rows:
+/// ```sql
+/// SELECT * FROM users
+/// WHERE EXISTS (SELECT 1 FROM orders WHERE orders.user_id = users.id);
+/// ```
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExistsSubqueryExpr {
+    /// The subquery AST stored as JSON for serialization
+    pub query_json: serde_json::Value,
+    /// Whether this is NOT EXISTS
+    pub negated: bool,
+    /// Source span
+    pub span: Span,
+}
+
+impl ExistsSubqueryExpr {
+    pub fn new(query_json: serde_json::Value, negated: bool, span: Span) -> Self {
+        Self {
+            query_json,
+            negated,
+            span,
+        }
+    }
+}
+
+/// An IN subquery expression
+///
+/// Checks if a value exists in the subquery results:
+/// ```sql
+/// SELECT * FROM spans
+/// WHERE trace_id IN (SELECT trace_id FROM spans WHERE status = 'error');
+/// ```
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InSubqueryExpr {
+    /// The expression to check
+    pub expr: Box<Expr>,
+    /// The subquery AST stored as JSON for serialization
+    pub query_json: serde_json::Value,
+    /// Whether this is NOT IN
+    pub negated: bool,
+    /// Source span
+    pub span: Span,
+}
+
+impl InSubqueryExpr {
+    pub fn new(expr: Expr, query_json: serde_json::Value, negated: bool, span: Span) -> Self {
+        Self {
+            expr: Box::new(expr),
+            query_json,
+            negated,
+            span,
+        }
+    }
+}
+
+// =============================================================================
+// Quantified Comparison Types (ANY/ALL)
+// =============================================================================
+
+/// Quantifier for comparison with subquery (ANY or ALL)
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Quantifier {
+    /// ANY/SOME - true if comparison is true for at least one value
+    Any,
+    /// ALL - true if comparison is true for all values
+    All,
+}
+
+impl std::fmt::Display for Quantifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Quantifier::Any => write!(f, "ANY"),
+            Quantifier::All => write!(f, "ALL"),
+        }
+    }
+}
+
+/// A quantified comparison expression (e.g., `x > ANY (SELECT ...)`)
+///
+/// Compares a value against all values from a subquery using a quantifier:
+/// - `x op ANY (subquery)`: true if comparison is true for at least one subquery value
+/// - `x op ALL (subquery)`: true if comparison is true for all subquery values
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QuantifiedComparisonExpr {
+    /// The left expression to compare
+    pub expr: Box<Expr>,
+    /// The comparison operator
+    pub op: BinaryOp,
+    /// The quantifier (ANY or ALL)
+    pub quantifier: Quantifier,
+    /// The subquery AST stored as JSON for serialization
+    pub query_json: serde_json::Value,
+    /// Source span
+    pub span: Span,
+}
+
+impl QuantifiedComparisonExpr {
+    pub fn new(
+        expr: Expr,
+        op: BinaryOp,
+        quantifier: Quantifier,
+        query_json: serde_json::Value,
+        span: Span,
+    ) -> Self {
+        Self {
+            expr: Box::new(expr),
+            op,
+            quantifier,
+            query_json,
+            span,
+        }
+    }
+}
+
+// =============================================================================
+// Window Function Types
+// =============================================================================
+
+/// Window function kinds
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum WindowFunctionKind {
+    /// ROW_NUMBER() - assigns sequential numbers to rows
+    RowNumber,
+    /// RANK() - assigns rank with gaps for ties
+    Rank,
+    /// DENSE_RANK() - assigns rank without gaps for ties
+    DenseRank,
+    /// NTILE(n) - divides rows into n buckets
+    Ntile(u64),
+    /// LEAD(expr, offset, default) - accesses next row value
+    Lead,
+    /// LAG(expr, offset, default) - accesses previous row value
+    Lag,
+    /// FIRST_VALUE(expr) - first value in window frame
+    FirstValue,
+    /// LAST_VALUE(expr) - last value in window frame
+    LastValue,
+    /// NTH_VALUE(expr, n) - nth value in window frame
+    NthValue(u64),
+    /// Aggregate function used as window function
+    Aggregate(AggregateKind),
+}
+
+impl std::fmt::Display for WindowFunctionKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WindowFunctionKind::RowNumber => write!(f, "ROW_NUMBER"),
+            WindowFunctionKind::Rank => write!(f, "RANK"),
+            WindowFunctionKind::DenseRank => write!(f, "DENSE_RANK"),
+            WindowFunctionKind::Ntile(n) => write!(f, "NTILE({})", n),
+            WindowFunctionKind::Lead => write!(f, "LEAD"),
+            WindowFunctionKind::Lag => write!(f, "LAG"),
+            WindowFunctionKind::FirstValue => write!(f, "FIRST_VALUE"),
+            WindowFunctionKind::LastValue => write!(f, "LAST_VALUE"),
+            WindowFunctionKind::NthValue(n) => write!(f, "NTH_VALUE({})", n),
+            WindowFunctionKind::Aggregate(agg) => write!(f, "{}", agg),
+        }
+    }
+}
+
+/// Frame mode for window functions
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FrameMode {
+    /// ROWS - physical rows
+    Rows,
+    /// RANGE - logical range based on ORDER BY values
+    Range,
+    /// GROUPS - groups of peer rows
+    Groups,
+}
+
+impl std::fmt::Display for FrameMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FrameMode::Rows => write!(f, "ROWS"),
+            FrameMode::Range => write!(f, "RANGE"),
+            FrameMode::Groups => write!(f, "GROUPS"),
+        }
+    }
+}
+
+/// Frame bound for window functions
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum FrameBound {
+    /// UNBOUNDED PRECEDING
+    UnboundedPreceding,
+    /// n PRECEDING
+    Preceding(u64),
+    /// CURRENT ROW
+    CurrentRow,
+    /// n FOLLOWING
+    Following(u64),
+    /// UNBOUNDED FOLLOWING
+    UnboundedFollowing,
+}
+
+impl std::fmt::Display for FrameBound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FrameBound::UnboundedPreceding => write!(f, "UNBOUNDED PRECEDING"),
+            FrameBound::Preceding(n) => write!(f, "{} PRECEDING", n),
+            FrameBound::CurrentRow => write!(f, "CURRENT ROW"),
+            FrameBound::Following(n) => write!(f, "{} FOLLOWING", n),
+            FrameBound::UnboundedFollowing => write!(f, "UNBOUNDED FOLLOWING"),
+        }
+    }
+}
+
+/// Window frame specification
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowFrame {
+    /// Frame mode (ROWS, RANGE, GROUPS)
+    pub mode: FrameMode,
+    /// Frame start bound
+    pub start: FrameBound,
+    /// Frame end bound (optional, defaults to CURRENT ROW)
+    pub end: Option<FrameBound>,
+}
+
+impl WindowFrame {
+    pub fn new(mode: FrameMode, start: FrameBound, end: Option<FrameBound>) -> Self {
+        Self { mode, start, end }
+    }
+
+    /// Default frame: RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+    pub fn default_range() -> Self {
+        Self {
+            mode: FrameMode::Range,
+            start: FrameBound::UnboundedPreceding,
+            end: Some(FrameBound::CurrentRow),
+        }
+    }
+}
+
+/// A window function expression
+///
+/// ```sql
+/// ROW_NUMBER() OVER (PARTITION BY name ORDER BY duration_ms DESC)
+/// SUM(duration_ms) OVER (PARTITION BY name ORDER BY ts ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+/// ```
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowFunctionExpr {
+    /// The window function kind
+    pub function: WindowFunctionKind,
+    /// Function arguments
+    pub args: Vec<Expr>,
+    /// PARTITION BY expressions
+    pub partition_by: Vec<Expr>,
+    /// ORDER BY expressions (stored as JSON for serialization)
+    pub order_by_json: serde_json::Value,
+    /// Window frame specification
+    pub frame: Option<WindowFrame>,
+    /// Source span
+    pub span: Span,
+}
+
+impl WindowFunctionExpr {
+    pub fn new(
+        function: WindowFunctionKind,
+        args: Vec<Expr>,
+        partition_by: Vec<Expr>,
+        order_by_json: serde_json::Value,
+        frame: Option<WindowFrame>,
+        span: Span,
+    ) -> Self {
+        Self {
+            function,
+            args,
+            partition_by,
+            order_by_json,
+            frame,
+            span,
+        }
     }
 }

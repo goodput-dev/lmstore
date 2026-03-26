@@ -4,7 +4,7 @@
 //! Uses rayon for parallel index preparation.
 
 use lmql_core::{Config, Result, Span};
-use lmql_index::{TimeBucket, TraceIndex, TraceLocation};
+use lmql_index::{NumericRangeIndex, TimeBucket, TraceIndex, TraceLocation};
 use lmql_storage::{ManifestManager, ObjectStorage};
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -65,6 +65,9 @@ pub struct IngestPipeline {
     /// Trace index for lookups
     trace_index: Arc<TraceIndex>,
 
+    /// Numeric range index for duration queries (optional)
+    duration_index: Option<Arc<NumericRangeIndex>>,
+
     /// Time bucket configuration
     time_bucket: TimeBucket,
 
@@ -93,6 +96,7 @@ impl IngestPipeline {
             builder,
             flusher,
             trace_index,
+            duration_index: None,
             time_bucket,
             stats: PipelineStats::default(),
         })
@@ -124,9 +128,21 @@ impl IngestPipeline {
             builder,
             flusher,
             trace_index,
+            duration_index: None,
             time_bucket,
             stats: PipelineStats::default(),
         })
+    }
+
+    /// Set the duration index for numeric range queries
+    pub fn with_duration_index(mut self, index: Arc<NumericRangeIndex>) -> Self {
+        self.duration_index = Some(index);
+        self
+    }
+
+    /// Get the duration index (if configured)
+    pub fn duration_index(&self) -> Option<&Arc<NumericRangeIndex>> {
+        self.duration_index.as_ref()
     }
 
     /// Ingest a batch of spans
@@ -216,6 +232,13 @@ impl IngestPipeline {
 
         // Batch insert all index entries at once
         self.trace_index.insert_many(index_entries)?;
+
+        // Update duration index if configured
+        if let Some(duration_index) = &self.duration_index {
+            if let (Some(min_ns), Some(max_ns)) = (segment.stats.duration_min_ns, segment.stats.duration_max_ns) {
+                duration_index.insert(&segment_id, min_ns, max_ns, segment.spans.len())?;
+            }
+        }
 
         // Flush to storage
         let flush_stats = self.flusher.flush(segment).await?;

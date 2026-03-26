@@ -139,6 +139,65 @@ pub enum TokenKind {
     On,
     Group,
     Order,
+    Diff,     // diff query operator
+    Vs,       // vs keyword for diff queries
+    Anomaly,  // anomaly detection stage
+
+    // External table functions
+    Csv,      // csv('file.csv') - read CSV file
+    Parquet,  // parquet('file.parquet') - read Parquet file
+
+    // JOIN keywords
+    Join,
+    Inner,
+    Left,
+    Right,
+    Full,
+    Outer,
+    Cross,
+    Natural,
+    Using,
+
+    // Set operations
+    Union,
+    Intersect,
+    Except,
+    All,
+
+    // Quantified comparisons
+    Any,
+    Some,  // Alias for ANY
+
+    // CTE keywords
+    With,
+    Recursive,
+
+    // Window function keywords
+    Over,
+    Partition,
+    Rows,
+    Range,
+    Groups,
+    Unbounded,
+    Preceding,
+    Following,
+    Current,
+    // Window functions
+    RowNumber,
+    Rank,
+    DenseRank,
+    Ntile,
+    Lead,
+    Lag,
+    FirstValue,
+    LastValue,
+    NthValue,
+
+    // Structural hierarchy operators
+    ParentOf,
+    ChildOf,
+    AncestorOf,
+    DescendantOf,
 
     // Operators
     Eq,       // =
@@ -234,6 +293,50 @@ impl TokenKind {
                 | TokenKind::On
                 | TokenKind::Group
                 | TokenKind::Order
+                | TokenKind::Diff
+                | TokenKind::Vs
+                | TokenKind::Anomaly
+                | TokenKind::Csv
+                | TokenKind::Parquet
+                | TokenKind::Join
+                | TokenKind::Inner
+                | TokenKind::Left
+                | TokenKind::Right
+                | TokenKind::Full
+                | TokenKind::Outer
+                | TokenKind::Cross
+                | TokenKind::Natural
+                | TokenKind::Using
+                | TokenKind::Union
+                | TokenKind::Intersect
+                | TokenKind::Except
+                | TokenKind::All
+                | TokenKind::Any
+                | TokenKind::Some
+                | TokenKind::With
+                | TokenKind::Recursive
+                | TokenKind::Over
+                | TokenKind::Partition
+                | TokenKind::Rows
+                | TokenKind::Range
+                | TokenKind::Groups
+                | TokenKind::Unbounded
+                | TokenKind::Preceding
+                | TokenKind::Following
+                | TokenKind::Current
+                | TokenKind::RowNumber
+                | TokenKind::Rank
+                | TokenKind::DenseRank
+                | TokenKind::Ntile
+                | TokenKind::Lead
+                | TokenKind::Lag
+                | TokenKind::FirstValue
+                | TokenKind::LastValue
+                | TokenKind::NthValue
+                | TokenKind::ParentOf
+                | TokenKind::ChildOf
+                | TokenKind::AncestorOf
+                | TokenKind::DescendantOf
         )
     }
 
@@ -306,6 +409,50 @@ impl fmt::Display for TokenKind {
             TokenKind::On => write!(f, "on"),
             TokenKind::Group => write!(f, "group"),
             TokenKind::Order => write!(f, "order"),
+            TokenKind::Diff => write!(f, "diff"),
+            TokenKind::Vs => write!(f, "vs"),
+            TokenKind::Anomaly => write!(f, "anomaly"),
+            TokenKind::Csv => write!(f, "csv"),
+            TokenKind::Parquet => write!(f, "parquet"),
+            TokenKind::Join => write!(f, "join"),
+            TokenKind::Inner => write!(f, "inner"),
+            TokenKind::Left => write!(f, "left"),
+            TokenKind::Right => write!(f, "right"),
+            TokenKind::Full => write!(f, "full"),
+            TokenKind::Outer => write!(f, "outer"),
+            TokenKind::Cross => write!(f, "cross"),
+            TokenKind::Natural => write!(f, "natural"),
+            TokenKind::Using => write!(f, "using"),
+            TokenKind::Union => write!(f, "union"),
+            TokenKind::Intersect => write!(f, "intersect"),
+            TokenKind::Except => write!(f, "except"),
+            TokenKind::All => write!(f, "all"),
+            TokenKind::Any => write!(f, "any"),
+            TokenKind::Some => write!(f, "some"),
+            TokenKind::With => write!(f, "with"),
+            TokenKind::Recursive => write!(f, "recursive"),
+            TokenKind::Over => write!(f, "over"),
+            TokenKind::Partition => write!(f, "partition"),
+            TokenKind::Rows => write!(f, "rows"),
+            TokenKind::Range => write!(f, "range"),
+            TokenKind::Groups => write!(f, "groups"),
+            TokenKind::Unbounded => write!(f, "unbounded"),
+            TokenKind::Preceding => write!(f, "preceding"),
+            TokenKind::Following => write!(f, "following"),
+            TokenKind::Current => write!(f, "current"),
+            TokenKind::RowNumber => write!(f, "row_number"),
+            TokenKind::Rank => write!(f, "rank"),
+            TokenKind::DenseRank => write!(f, "dense_rank"),
+            TokenKind::Ntile => write!(f, "ntile"),
+            TokenKind::Lead => write!(f, "lead"),
+            TokenKind::Lag => write!(f, "lag"),
+            TokenKind::FirstValue => write!(f, "first_value"),
+            TokenKind::LastValue => write!(f, "last_value"),
+            TokenKind::NthValue => write!(f, "nth_value"),
+            TokenKind::ParentOf => write!(f, "parent_of"),
+            TokenKind::ChildOf => write!(f, "child_of"),
+            TokenKind::AncestorOf => write!(f, "ancestor_of"),
+            TokenKind::DescendantOf => write!(f, "descendant_of"),
             TokenKind::Eq => write!(f, "="),
             TokenKind::Neq => write!(f, "!="),
             TokenKind::Lt => write!(f, "<"),
@@ -450,6 +597,50 @@ pub fn keyword_or_ident(s: &str) -> TokenKind {
         "on" => TokenKind::On,
         "group" => TokenKind::Group,
         "order" => TokenKind::Order,
+        "diff" => TokenKind::Diff,
+        "vs" => TokenKind::Vs,
+        "anomaly" => TokenKind::Anomaly,
+        "csv" => TokenKind::Csv,
+        "parquet" => TokenKind::Parquet,
+        "join" => TokenKind::Join,
+        "inner" => TokenKind::Inner,
+        "left" => TokenKind::Left,
+        "right" => TokenKind::Right,
+        "full" => TokenKind::Full,
+        "outer" => TokenKind::Outer,
+        "cross" => TokenKind::Cross,
+        "natural" => TokenKind::Natural,
+        "using" => TokenKind::Using,
+        "union" => TokenKind::Union,
+        "intersect" => TokenKind::Intersect,
+        "except" => TokenKind::Except,
+        "all" => TokenKind::All,
+        "any" => TokenKind::Any,
+        "some" => TokenKind::Some,
+        "with" => TokenKind::With,
+        "recursive" => TokenKind::Recursive,
+        "over" => TokenKind::Over,
+        "partition" => TokenKind::Partition,
+        "rows" => TokenKind::Rows,
+        "range" => TokenKind::Range,
+        "groups" => TokenKind::Groups,
+        "unbounded" => TokenKind::Unbounded,
+        "preceding" => TokenKind::Preceding,
+        "following" => TokenKind::Following,
+        "current" => TokenKind::Current,
+        "row_number" => TokenKind::RowNumber,
+        "rank" => TokenKind::Rank,
+        "dense_rank" => TokenKind::DenseRank,
+        "ntile" => TokenKind::Ntile,
+        "lead" => TokenKind::Lead,
+        "lag" => TokenKind::Lag,
+        "first_value" => TokenKind::FirstValue,
+        "last_value" => TokenKind::LastValue,
+        "nth_value" => TokenKind::NthValue,
+        "parent_of" => TokenKind::ParentOf,
+        "child_of" => TokenKind::ChildOf,
+        "ancestor_of" => TokenKind::AncestorOf,
+        "descendant_of" => TokenKind::DescendantOf,
         _ => TokenKind::Ident(s.to_string()),
     }
 }

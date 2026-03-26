@@ -1,0 +1,202 @@
+groups:
+  - name: lmql-server
+    rules:
+      # Server availability
+      - alert: LMQLServerDown
+        expr: up{job="lmql"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "LMQL server is down"
+          description: "LMQL server {{ $labels.instance }} has been down for more than 1 minute."
+
+      - alert: LMQLServerHighRestartRate
+        expr: changes(process_start_time_seconds{job="lmql"}[15m]) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "LMQL server restarting frequently"
+          description: "LMQL server {{ $labels.instance }} has restarted {{ $value }} times in the last 15 minutes."
+
+  - name: lmql-query
+    rules:
+      # Query latency
+      - alert: LMQLHighQueryLatency
+        expr: histogram_quantile(0.99, sum(rate(lmql_query_duration_seconds_bucket[5m])) by (le)) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High query latency detected"
+          description: "LMQL P99 query latency is {{ $value | humanizeDuration }}, exceeding 5s threshold."
+
+      - alert: LMQLQueryLatencyCritical
+        expr: histogram_quantile(0.99, sum(rate(lmql_query_duration_seconds_bucket[5m])) by (le)) > 30
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Critical query latency"
+          description: "LMQL P99 query latency is {{ $value | humanizeDuration }}, exceeding 30s threshold."
+
+      # Query errors
+      - alert: LMQLHighQueryErrorRate
+        expr: |
+          sum(rate(lmql_query_total{status="error"}[5m]))
+          / sum(rate(lmql_query_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High query error rate"
+          description: "LMQL query error rate is {{ $value | humanizePercentage }}, exceeding 5% threshold."
+
+  - name: lmql-ingest
+    rules:
+      # Ingest throughput
+      - alert: LMQLIngestThroughputLow
+        expr: sum(rate(lmql_ingest_spans_total[5m])) < 10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low ingest throughput"
+          description: "LMQL is ingesting only {{ $value | humanize }} spans/sec, which may indicate issues."
+
+      # Ingest rejections
+      - alert: LMQLHighIngestRejectionRate
+        expr: |
+          sum(rate(lmql_ingest_spans_rejected_total[5m]))
+          / sum(rate(lmql_ingest_spans_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High span rejection rate"
+          description: "LMQL is rejecting {{ $value | humanizePercentage }} of incoming spans."
+
+      # Ingest backpressure
+      - alert: LMQLIngestBackpressure
+        expr: lmql_ingest_channel_usage > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ingest channel near capacity"
+          description: "LMQL ingest channel is {{ $value | humanizePercentage }} full, indicating backpressure."
+
+  - name: lmql-storage
+    rules:
+      # WAL size
+      - alert: LMQLWALSizeHigh
+        expr: lmql_wal_size_bytes > 200000000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "WAL size is high"
+          description: "LMQL WAL size is {{ $value | humanize1024 }}B, approaching limits."
+
+      - alert: LMQLWALSizeCritical
+        expr: lmql_wal_size_bytes > 250000000
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "WAL size critical"
+          description: "LMQL WAL size is {{ $value | humanize1024 }}B, immediate flush required."
+
+      # Segment count
+      - alert: LMQLHighSegmentCount
+        expr: lmql_segments_total > 80
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High segment count"
+          description: "LMQL has {{ $value }} segments, compaction may be falling behind."
+
+      # Storage errors
+      - alert: LMQLStorageErrors
+        expr: rate(lmql_storage_errors_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Storage errors detected"
+          description: "LMQL is experiencing {{ $value | humanize }} storage errors/sec."
+
+  - name: lmql-resources
+    rules:
+      # Memory usage
+      - alert: LMQLHighMemoryUsage
+        expr: process_resident_memory_bytes{job="lmql"} / 1024 / 1024 / 1024 > 3.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage"
+          description: "LMQL is using {{ $value | humanize }}GB of memory."
+
+      - alert: LMQLMemoryCritical
+        expr: process_resident_memory_bytes{job="lmql"} / 1024 / 1024 / 1024 > 3.8
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Critical memory usage"
+          description: "LMQL memory usage is {{ $value | humanize }}GB, approaching OOM conditions."
+
+      # CPU usage
+      - alert: LMQLHighCPUUsage
+        expr: rate(process_cpu_seconds_total{job="lmql"}[5m]) > 1.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU usage"
+          description: "LMQL is using {{ $value | humanize }} CPU cores."
+
+      # File descriptors
+      - alert: LMQLHighFDUsage
+        expr: process_open_fds{job="lmql"} / process_max_fds{job="lmql"} > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High file descriptor usage"
+          description: "LMQL is using {{ $value | humanizePercentage }} of available file descriptors."
+
+  - name: lmql-distributed
+    rules:
+      # Redis connectivity (for distributed mode)
+      - alert: LMQLRedisConnectionLost
+        expr: lmql_redis_connected == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis connection lost"
+          description: "LMQL has lost connection to Redis coordination server."
+
+      # Hot WAL sync lag
+      - alert: LMQLHotWALSyncLag
+        expr: lmql_hot_wal_sync_lag_seconds > 5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Hot WAL sync lag detected"
+          description: "LMQL hot WAL sync is {{ $value | humanizeDuration }} behind."
+
+      # Node health
+      - alert: LMQLClusterNodeUnhealthy
+        expr: lmql_cluster_node_healthy == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cluster node unhealthy"
+          description: "LMQL cluster node {{ $labels.node_id }} is reporting unhealthy status."

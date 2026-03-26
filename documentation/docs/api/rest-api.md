@@ -1,6 +1,6 @@
-# REST API
+# LMStore REST API
 
-LMQL provides a REST API for executing queries and managing the server.
+LMStore provides a REST API for executing LMQL queries and managing the server.
 
 ## Base URL
 
@@ -63,9 +63,66 @@ Health check endpoint.
 
 ```json
 {
-  "status": "healthy",
-  "version": "0.1.0"
+  "status": "ok"
 }
+```
+
+### GET /status
+
+Server status and statistics.
+
+**Response**
+
+```json
+{
+  "status": "running",
+  "version": "0.1.0",
+  "node_mode": "full",
+  "uptime_secs": 3600,
+  "stats": {
+    "segment_count": 42,
+    "spans_received": 1250000,
+    "spans_valid": 1249850,
+    "spans_rejected": 150,
+    "segments_created": 42,
+    "bytes_written": 536870912
+  }
+}
+```
+
+**Fields**
+
+| Field | Description |
+|-------|-------------|
+| `status` | Server status: `running` |
+| `version` | LMQL version |
+| `node_mode` | Node mode: `full`, `ingest_only`, or `query_only` |
+| `uptime_secs` | Server uptime in seconds |
+| `stats.segment_count` | Total number of segments |
+| `stats.spans_received` | Total spans received |
+| `stats.spans_valid` | Total valid spans processed |
+| `stats.spans_rejected` | Total spans rejected (validation errors) |
+
+**Note**: In `query_only` mode, ingest statistics (`spans_received`, `spans_valid`, etc.) will be zero since query nodes do not receive OTLP data.
+
+### GET /metrics
+
+Prometheus-formatted metrics endpoint.
+
+**Response**
+
+```
+# HELP lmql_server_uptime_seconds Server uptime in seconds
+# TYPE lmql_server_uptime_seconds gauge
+lmql_server_uptime_seconds 3600
+
+# HELP lmql_spans_received_total Total spans received
+# TYPE lmql_spans_received_total counter
+lmql_spans_received_total 1250000
+
+# HELP lmql_segments_total Total number of segments
+# TYPE lmql_segments_total gauge
+lmql_segments_total 42
 ```
 
 ## Query Parameters

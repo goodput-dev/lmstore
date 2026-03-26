@@ -5,15 +5,20 @@
 //! - Error types
 //! - Configuration
 //! - Metrics (Prometheus)
+//! - Circuit breaker for resilience
 
+pub mod circuit_breaker;
 pub mod config;
 pub mod error;
 pub mod metrics;
+pub mod retry;
 pub mod rkyv_wrappers;
 pub mod span;
 
-pub use config::{CompactionConfig, Config};
+pub use circuit_breaker::{CircuitBreaker, CircuitBreakerConfig, CircuitBreakerError, CircuitBreakerMetrics, CircuitState};
+pub use config::{AuthConfig, CompactionConfig, Config, DistributedConfig, NodeMode, StorageBackend, TlsConfig};
 pub use error::{Error, Result};
+pub use retry::{with_retry, with_retry_all, with_retry_transient, IsTransient, RetryPolicy, RetryResult};
 pub use span::{
     AttributeValue, Resource, Span, SpanContext, SpanEvent, SpanId, SpanKind, SpanLink, SpanStatus,
     TraceId,

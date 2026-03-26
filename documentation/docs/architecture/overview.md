@@ -1,6 +1,15 @@
-# Architecture Overview
+# LMStore Architecture
 
-LMQL is designed as a scalable, distributed trace analytics system that can grow from a single machine to a fully sharded cluster.
+LMStore is the storage and server engine that executes LMQL queries. It is designed as a scalable, distributed trace analytics system that can grow from a single machine to a fully sharded cluster.
+
+## LMQL vs LMStore
+
+| Component | Purpose |
+|-----------|---------|
+| **LMQL** | Query language: syntax, operators, type system, semantics |
+| **LMStore** | Storage engine: ingestion, storage, query execution, distribution |
+
+LMStore implements the LMQL query engine and provides all the infrastructure for storing and retrieving trace data.
 
 ## System Topology
 
@@ -92,9 +101,9 @@ Source of truth for persisted telemetry:
 - Manifest snapshots for consistent reads
 - Supports S3, GCS, MinIO, and local filesystem
 
-### 6. Query Execution Tier
+### 6. LMQL Query Execution Tier
 
-Pipeline for query processing:
+LMStore executes LMQL queries through this pipeline:
 
 1. **Parse**: Tokenize and build AST
 2. **Bind & Type-check**: Resolve names, validate types
@@ -131,7 +140,7 @@ Pipeline for query processing:
 
 ## Storage Tiers
 
-LMQL uses a tiered storage model for optimal performance and cost:
+LMStore uses a tiered storage model for optimal performance and cost:
 
 | Tier | Time Range | Storage | Index | Target Latency |
 |------|------------|---------|-------|----------------|
@@ -164,7 +173,7 @@ Every operation executes in an authenticated tenant context:
 
 ## Scalability
 
-LMQL supports progressive scale-out without architectural changes:
+LMStore supports progressive scale-out without architectural changes:
 
 | Stage | Configuration | Trigger |
 |-------|---------------|---------|
@@ -172,5 +181,125 @@ LMQL supports progressive scale-out without architectural changes:
 | 1 | + Ingest workers | Ingest queue depth |
 | 2 | + Query workers | Query latency SLO |
 | 3 | Sharded index nodes | Memory pressure |
+
+## Distributed Architecture
+
+For high-throughput production deployments, LMStore supports a fully distributed architecture with independent scaling of ingest and query capacity.
+
+### Distributed Topology
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                     Load Balancer (OTLP)                        │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │
+         ┌─────────────────┼─────────────────┐
+         │                 │                 │
+         ▼                 ▼                 ▼
+   ┌───────────┐     ┌───────────┐     ┌───────────┐
+   │  Ingest   │     │  Ingest   │     │  Ingest   │
+   │  Node 1   │     │  Node 2   │     │  Node N   │  ← ingest_only mode
+   └─────┬─────┘     └─────┬─────┘     └─────┬─────┘
+         │                 │                 │
+         └─────────────────┼─────────────────┘
+                           │
+              ┌────────────┴────────────┐
+              │                         │
+       ┌──────▼──────┐          ┌───────▼───────┐
+       │    Redis    │          │      S3       │
+       │ (metadata)  │          │  (WAL+Segs)   │
+       └──────┬──────┘          └───────┬───────┘
+              │                         │
+              └────────────┬────────────┘
+                           │
+         ┌─────────────────┼─────────────────┐
+         │                 │                 │
+         ▼                 ▼                 ▼
+   ┌───────────┐     ┌───────────┐     ┌───────────┐
+   │  Query    │     │  Query    │     │  Query    │  ← query_only mode
+   │  Node 1   │     │  Node 2   │     │  Node M   │
+   └───────────┘     └───────────┘     └───────────┘
+         ▲                 ▲                 ▲
+         │                 │                 │
+         └─────────────────┴─────────────────┘
+                     Load Balancer (HTTP)
+```
+
+### Node Modes
+
+LMStore supports three node modes for flexible deployment:
+
+| Mode | OTLP Receiver | HTTP API | Use Case |
+|------|---------------|----------|----------|
+| `full` | Yes | Yes | Single-node or small deployments |
+| `ingest_only` | Yes | No | Dedicated ingest nodes for write scaling |
+| `query_only` | No | Yes | Dedicated query nodes for read scaling |
+
+### Hot WAL Architecture
+
+The distributed architecture uses a Hot Write-Ahead Log (WAL) stored in S3 for sub-second query visibility:
+
+```
+┌─────────────────┐     ┌─────────────────┐
+│  Ingest Node    │     │  Ingest Node    │
+│  (Buffer)       │     │  (Buffer)       │
+└────────┬────────┘     └────────┬────────┘
+         │                       │
+         │ flush (100ms)         │ flush (100ms)
+         ▼                       ▼
+    ┌─────────────────────────────────┐
+    │            S3 Bucket            │
+    │  hot-wal/                       │
+    │    node-1/                      │
+    │      1679000100000.wal          │
+    │      1679000200000.wal          │
+    │    node-2/                      │
+    │      1679000150000.wal          │
+    │  segments/                      │
+    │    segment_00001.seg            │
+    └─────────────────────────────────┘
+         │
+         │ Redis: WAL file registry
+         ▼
+    ┌─────────────────┐
+    │  Query Node     │
+    │  (scatter-      │
+    │   gather read)  │
+    └─────────────────┘
+```
+
+**Key characteristics:**
+
+- **Sub-second visibility**: Spans are queryable within 100-200ms of ingestion
+- **Hot window**: WAL files are retained for 30 seconds (configurable) before compaction
+- **No coordination required**: Ingest nodes write independently; query nodes discover files via Redis
+
+### Scatter-Gather Query Model
+
+Query nodes use a scatter-gather pattern to query both hot WAL files and cold segments:
+
+1. **Discover**: Query node fetches active WAL file list from Redis
+2. **Scatter**: Parallel reads from all WAL files + relevant segments
+3. **Merge**: Results merged and sorted by timestamp
+4. **Gather**: Final result set streamed to client
+
+This architecture enables:
+
+- **Linear read scaling**: Add query nodes for more query throughput
+- **Linear write scaling**: Add ingest nodes for more ingest throughput
+- **Independent scaling**: Scale reads and writes independently
+- **No cross-node coordination**: Nodes operate independently using S3 as shared state
+
+### Compaction
+
+Background compaction converts hot WAL files into cold segments:
+
+1. WAL files older than `hot_window` are eligible
+2. Leader election via Redis ensures single compactor
+3. WAL files merged into columnar segments
+4. Segments written to S3, manifest updated
+5. Compacted WAL files deleted
+
+See [Distributed Deployment Guide](../guides/distributed-deployment.md) for deployment instructions.
 
 See [Storage](storage.md) and [Query Engine](query-engine.md) for detailed architecture.

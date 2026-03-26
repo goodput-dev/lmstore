@@ -10,13 +10,20 @@ pub use error::ParseError;
 pub use sql::SqlParser;
 
 use crate::ast::{
-    AggregateExpr, AggregateKind, AggregateProjection, BetweenExpr, BinaryOp, CaseExpr,
-    ExistsExpr, Expr, FieldRef, HavingStage, LetBinding, LetBindingValue, LimitStage, Literal,
-    MatchStage, Projection, Query, QueryMode, SelectStage, SequenceOp, SortKey, SortOrder,
-    SortStage, Source, SourceKind, SpanPattern, Stage, StructuralPattern, SummarizeStage,
-    ToTracesStage, UnaryOp, WhereStage, WindowStage, WindowType,
+    AggregateExpr, AggregateKind, AggregateProjection, AnomalyStage, BetweenExpr, BinaryOp,
+    CaseExpr, DiffQuery, ExistsExpr, Expr, FieldRef, HavingStage, LetBinding, LetBindingValue,
+    LimitStage, Literal, MatchStage, Projection, Query, QueryMode, SelectStage, SequenceOp,
+    SortKey, SortOrder, SortStage, Source, SourceKind, SpanPattern, Stage, StructuralPattern,
+    SummarizeStage, ToTracesStage, UnaryOp, WhereStage, WindowStage, WindowType,
 };
 use crate::lexer::{Lexer, Span, Token, TokenKind};
+
+/// Result of parsing - either a regular query or a diff query
+#[derive(Clone, Debug, PartialEq)]
+pub enum QueryOrDiff {
+    Query(Query),
+    Diff(DiffQuery),
+}
 
 /// LMQL Parser
 pub struct Parser {
@@ -45,11 +52,135 @@ impl Parser {
         parser.parse_query()
     }
 
+    /// Parse a diff query from a string
+    pub fn parse_diff(input: &str) -> Result<DiffQuery, ParseError> {
+        let tokens = Lexer::tokenize(input);
+        let mut parser = Parser::new(tokens);
+        parser.parse_diff_query()
+    }
+
+    /// Check if input looks like a diff query
+    pub fn looks_like_diff(input: &str) -> bool {
+        let trimmed = input.trim().to_lowercase();
+        trimmed.starts_with("diff")
+    }
+
+    /// Parse as either regular query or diff query based on content
+    pub fn parse_any(input: &str) -> Result<QueryOrDiff, ParseError> {
+        if Self::looks_like_diff(input) {
+            let diff = Self::parse_diff(input)?;
+            Ok(QueryOrDiff::Diff(diff))
+        } else {
+            let query = Self::parse(input)?;
+            Ok(QueryOrDiff::Query(query))
+        }
+    }
+
     /// Parse explicitly as LMQL (no SQL auto-detection)
     pub fn parse_lmql(input: &str) -> Result<Query, ParseError> {
         let tokens = Lexer::tokenize(input);
         let mut parser = Parser::new(tokens);
         parser.parse_query()
+    }
+
+    /// Parse a diff query
+    ///
+    /// Syntax:
+    /// ```text
+    /// diff (
+    ///   from spans() | summarize ... by ...
+    /// ) vs (
+    ///   from spans() | summarize ... by ...
+    /// )
+    /// | where delta_pct > 50
+    /// ```
+    pub fn parse_diff_query(&mut self) -> Result<DiffQuery, ParseError> {
+        let start_span = self.current_span();
+
+        // Expect 'diff'
+        self.expect(&TokenKind::Diff)?;
+
+        // Expect '(' for baseline query
+        self.expect(&TokenKind::LParen)?;
+
+        // Parse baseline query
+        let baseline = self.parse_query_inner()?;
+
+        // Expect ')'
+        self.expect(&TokenKind::RParen)?;
+
+        // Expect 'vs'
+        self.expect(&TokenKind::Vs)?;
+
+        // Expect '(' for comparison query
+        self.expect(&TokenKind::LParen)?;
+
+        // Parse comparison query
+        let comparison = self.parse_query_inner()?;
+
+        // Expect ')'
+        self.expect(&TokenKind::RParen)?;
+
+        // Parse optional post-diff pipeline stages
+        let mut stages = Vec::new();
+        while self.check(&TokenKind::Pipe) {
+            self.advance(); // consume '|'
+            let stage = self.parse_stage()?;
+            stages.push(stage);
+        }
+
+        // Expect EOF
+        if !self.is_at_end() {
+            return Err(self.error(format!(
+                "expected end of query, found {}",
+                self.current().kind
+            )));
+        }
+
+        let end_span = if self.pos > 0 {
+            self.tokens[self.pos - 1].span
+        } else {
+            start_span
+        };
+
+        Ok(DiffQuery::new(
+            baseline,
+            comparison,
+            stages,
+            Span::merge(start_span, end_span),
+        ))
+    }
+
+    /// Parse the inner part of a query (without checking for EOF)
+    fn parse_query_inner(&mut self) -> Result<Query, ParseError> {
+        let start_span = self.current_span();
+
+        // Parse let bindings (zero or more)
+        let let_bindings = self.parse_let_bindings()?;
+
+        // Parse optional mode
+        let mode = self.parse_mode()?;
+
+        // Parse source
+        let source = self.parse_source()?;
+
+        // Parse pipeline stages (stop at ')' for diff queries)
+        let mut stages = Vec::new();
+        while self.check(&TokenKind::Pipe) {
+            self.advance(); // consume '|'
+            let stage = self.parse_stage()?;
+            stages.push(stage);
+        }
+
+        let end_span = self.previous_span();
+
+        let mut query = Query::new(source, stages, Span::merge(start_span, end_span));
+        query = query.with_let_bindings(let_bindings);
+        if let Some(m) = mode {
+            query = query.with_mode(m);
+        }
+
+        Ok(query)
     }
 
     /// Parse a complete query
@@ -261,6 +392,9 @@ impl Parser {
         let mut source = match kind {
             SourceKind::Spans => Source::spans(Span::merge(start, end)),
             SourceKind::Traces => Source::traces(Span::merge(start, end)),
+            SourceKind::CsvFile { path } => Source::csv(path, Span::merge(start, end)),
+            SourceKind::ParquetFile { path } => Source::parquet(path, Span::merge(start, end)),
+            SourceKind::Table { name } => Source::table(name, Span::merge(start, end)),
         };
 
         if let Some(p) = project {
@@ -346,9 +480,13 @@ impl Parser {
             self.advance();
             let window_stage = self.parse_window_stage(start)?;
             Ok(Stage::Window(window_stage))
+        } else if self.check(&TokenKind::Anomaly) {
+            self.advance();
+            let anomaly_stage = self.parse_anomaly_stage(start)?;
+            Ok(Stage::Anomaly(anomaly_stage))
         } else {
             Err(self.error(format!(
-                "expected stage keyword (where, select, limit, sort, summarize, toTraces, having, match, window), found {}",
+                "expected stage keyword (where, select, limit, sort, summarize, toTraces, having, match, window, anomaly), found {}",
                 self.current().kind
             )))
         }
@@ -477,6 +615,53 @@ impl Parser {
             time_field,
             span: Span::merge(start, end),
         })
+    }
+
+    /// Parse an anomaly detection stage
+    ///
+    /// Syntax:
+    /// ```text
+    /// | anomaly <field> [threshold <n>]
+    /// ```
+    fn parse_anomaly_stage(&mut self, start: Span) -> Result<AnomalyStage, ParseError> {
+        // Parse the field to analyze
+        let field = self.parse_expression()?;
+
+        // Parse optional threshold
+        let threshold = if self.check_ident("threshold") {
+            self.advance();
+            match &self.current().kind {
+                TokenKind::Int(n) => {
+                    let val = *n as f64;
+                    self.advance();
+                    val
+                }
+                TokenKind::Float(f) => {
+                    let val = *f;
+                    self.advance();
+                    val
+                }
+                _ => {
+                    return Err(self.error(
+                        "expected numeric threshold value after 'threshold'".to_string(),
+                    ));
+                }
+            }
+        } else {
+            2.0 // Default threshold: 2 standard deviations
+        };
+
+        let end = self.previous_span();
+
+        Ok(AnomalyStage::new(field, threshold, Span::merge(start, end)))
+    }
+
+    /// Check if current token is a specific identifier
+    fn check_ident(&self, name: &str) -> bool {
+        match &self.current().kind {
+            TokenKind::Ident(s) => s.eq_ignore_ascii_case(name),
+            _ => false,
+        }
     }
 
     /// Parse a duration value and convert to nanoseconds
@@ -857,6 +1042,7 @@ impl Parser {
             TokenKind::Gt => Some(BinaryOp::Gt),
             TokenKind::Gte => Some(BinaryOp::Gte),
             TokenKind::Matches => Some(BinaryOp::Matches),
+            TokenKind::Match => Some(BinaryOp::Match), // Full-text search
             _ => None,
         }
     }
@@ -1143,6 +1329,19 @@ impl Parser {
     fn parse_structural_pattern(&mut self) -> Result<StructuralPattern, ParseError> {
         let start = self.current_span();
 
+        // Check for function-style hierarchy operators: parent_of(...), child_of(...), etc.
+        let hierarchy_op = match &self.current().kind {
+            TokenKind::ParentOf => Some(SequenceOp::ParentOf),
+            TokenKind::ChildOf => Some(SequenceOp::ChildOf),
+            TokenKind::AncestorOf => Some(SequenceOp::AncestorOf),
+            TokenKind::DescendantOf => Some(SequenceOp::DescendantOf),
+            _ => None,
+        };
+
+        if let Some(op) = hierarchy_op {
+            return self.parse_hierarchy_operator(op, start);
+        }
+
         // Check for NOT
         let negated = if self.check(&TokenKind::Not) {
             self.advance();
@@ -1204,6 +1403,41 @@ impl Parser {
         }
 
         Ok(pattern)
+    }
+
+    /// Parse a hierarchy operator: parent_of(span(...), span(...)), child_of(...), etc.
+    fn parse_hierarchy_operator(
+        &mut self,
+        op: SequenceOp,
+        start: Span,
+    ) -> Result<StructuralPattern, ParseError> {
+        // Consume the operator keyword (parent_of, child_of, etc.)
+        self.advance();
+
+        // Expect opening parenthesis
+        self.expect(&TokenKind::LParen)?;
+
+        // Parse the first span pattern
+        let left = self.parse_span_pattern()?;
+
+        // Expect comma
+        self.expect(&TokenKind::Comma)?;
+
+        // Parse the second span pattern
+        let right = self.parse_span_pattern()?;
+
+        // Expect closing parenthesis
+        self.expect(&TokenKind::RParen)?;
+
+        let end = self.previous_span();
+
+        Ok(StructuralPattern::Sequence {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+            within: None,
+            span: Span::merge(start, end),
+        })
     }
 
     /// Parse a single span pattern: span() or span(predicate) or a: span(predicate)
@@ -1720,6 +1954,76 @@ mod tests {
             }
         } else {
             panic!("expected where stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_match_fulltext_operator() {
+        let query = Parser::parse(r#"from spans() | where span.message match "error timeout""#).unwrap();
+        if let Stage::Where(where_stage) = &query.stages[0] {
+            if let Expr::Binary(bin) = &where_stage.predicate {
+                assert!(matches!(bin.op, BinaryOp::Match));
+            } else {
+                panic!("expected binary expression");
+            }
+        } else {
+            panic!("expected where stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_match_fulltext_with_field() {
+        let query = Parser::parse(
+            r#"from spans() | where span.attributes.error_message match "connection refused""#
+        ).unwrap();
+        if let Stage::Where(where_stage) = &query.stages[0] {
+            if let Expr::Binary(bin) = &where_stage.predicate {
+                assert!(matches!(bin.op, BinaryOp::Match));
+                // Verify the field reference
+                if let Expr::FieldRef(field) = &bin.left {
+                    assert_eq!(field.parts, vec!["span", "attributes", "error_message"]);
+                } else {
+                    panic!("expected field reference on left");
+                }
+            } else {
+                panic!("expected binary expression");
+            }
+        } else {
+            panic!("expected where stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_match_fulltext_combined() {
+        // Test that match (full-text) can be combined with other operators
+        let query = Parser::parse(
+            r#"from spans() | where span.message match "error" and span.status = "error""#
+        ).unwrap();
+        if let Stage::Where(where_stage) = &query.stages[0] {
+            // Should be an AND expression
+            if let Expr::Binary(bin) = &where_stage.predicate {
+                assert!(matches!(bin.op, BinaryOp::And));
+            } else {
+                panic!("expected binary expression");
+            }
+        } else {
+            panic!("expected where stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_match_stage_vs_operator() {
+        // Test that match stage and match operator don't interfere
+        // First: structural match stage
+        let query1 = Parser::parse("from traces() | match { span() }").unwrap();
+        assert!(matches!(query1.stages[0], Stage::Match(_)));
+
+        // Second: full-text match operator in where
+        let query2 = Parser::parse(r#"from spans() | where span.message match "test""#).unwrap();
+        if let Stage::Where(where_stage) = &query2.stages[0] {
+            if let Expr::Binary(bin) = &where_stage.predicate {
+                assert!(matches!(bin.op, BinaryOp::Match));
+            }
         }
     }
 
@@ -2388,5 +2692,188 @@ mod tests {
         assert!(has_where);
         assert!(has_sort);
         assert!(has_limit);
+    }
+
+    // ============ Diff Query Tests ============
+
+    #[test]
+    fn test_parse_diff_simple() {
+        let diff = Parser::parse_diff(
+            "diff (from spans() | summarize count() by span.name) vs (from spans() | summarize count() by span.name)"
+        ).unwrap();
+
+        // Check baseline query
+        assert!(matches!(diff.baseline.source.kind, SourceKind::Spans));
+        assert!(diff.baseline.stages.iter().any(|s| matches!(s, Stage::Summarize(_))));
+
+        // Check comparison query
+        assert!(matches!(diff.comparison.source.kind, SourceKind::Spans));
+        assert!(diff.comparison.stages.iter().any(|s| matches!(s, Stage::Summarize(_))));
+
+        // No post-diff stages
+        assert!(diff.stages.is_empty());
+    }
+
+    #[test]
+    fn test_parse_diff_with_post_stages() {
+        let diff = Parser::parse_diff(
+            "diff (from spans() | summarize cnt=count() by span.name) vs (from spans() | summarize cnt=count() by span.name) | where delta_pct > 50"
+        ).unwrap();
+
+        // Should have one post-diff stage
+        assert_eq!(diff.stages.len(), 1);
+        assert!(matches!(diff.stages[0], Stage::Where(_)));
+    }
+
+    #[test]
+    fn test_parse_diff_with_filter_and_sort() {
+        let diff = Parser::parse_diff(
+            "diff (from spans() | where span.status = \"error\" | summarize cnt=count() by span.name) \
+             vs (from spans() | where span.status = \"error\" | summarize cnt=count() by span.name) \
+             | where delta_pct > 20 | sort delta_pct desc | limit 10"
+        ).unwrap();
+
+        // Both sub-queries should have where and summarize
+        assert_eq!(diff.baseline.stages.len(), 2);
+        assert_eq!(diff.comparison.stages.len(), 2);
+
+        // Should have three post-diff stages
+        assert_eq!(diff.stages.len(), 3);
+        assert!(matches!(diff.stages[0], Stage::Where(_)));
+        assert!(matches!(diff.stages[1], Stage::Sort(_)));
+        assert!(matches!(diff.stages[2], Stage::Limit(_)));
+    }
+
+    #[test]
+    fn test_looks_like_diff() {
+        assert!(Parser::looks_like_diff("diff (from spans()) vs (from spans())"));
+        assert!(Parser::looks_like_diff("DIFF (from spans()) vs (from spans())"));
+        assert!(Parser::looks_like_diff("  diff (from spans()) vs (from spans())"));
+        assert!(!Parser::looks_like_diff("from spans()"));
+        assert!(!Parser::looks_like_diff("SELECT * FROM spans"));
+    }
+
+    #[test]
+    fn test_parse_any_query() {
+        let result = Parser::parse_any("from spans() | limit 10").unwrap();
+        assert!(matches!(result, QueryOrDiff::Query(_)));
+    }
+
+    #[test]
+    fn test_parse_any_diff() {
+        let result = Parser::parse_any(
+            "diff (from spans() | summarize count()) vs (from spans() | summarize count())"
+        ).unwrap();
+        assert!(matches!(result, QueryOrDiff::Diff(_)));
+    }
+
+    #[test]
+    fn test_parse_anomaly_simple() {
+        let query = Parser::parse("from spans() | anomaly span.duration_ms").unwrap();
+        assert_eq!(query.stages.len(), 1);
+        if let Stage::Anomaly(anomaly) = &query.stages[0] {
+            // Default threshold should be 2.0
+            assert!((anomaly.threshold - 2.0).abs() < f64::EPSILON);
+        } else {
+            panic!("expected anomaly stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_anomaly_with_threshold() {
+        let query = Parser::parse("from spans() | anomaly span.duration_ms threshold 3").unwrap();
+        if let Stage::Anomaly(anomaly) = &query.stages[0] {
+            assert!((anomaly.threshold - 3.0).abs() < f64::EPSILON);
+        } else {
+            panic!("expected anomaly stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_anomaly_with_float_threshold() {
+        let query = Parser::parse("from spans() | anomaly span.duration_ms threshold 2.5").unwrap();
+        if let Stage::Anomaly(anomaly) = &query.stages[0] {
+            assert!((anomaly.threshold - 2.5).abs() < f64::EPSILON);
+        } else {
+            panic!("expected anomaly stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_anomaly_with_filter() {
+        let query = Parser::parse(
+            "from spans() | where span.status = \"ok\" | anomaly span.duration_ms threshold 3"
+        ).unwrap();
+        assert_eq!(query.stages.len(), 2);
+        assert!(matches!(query.stages[0], Stage::Where(_)));
+        assert!(matches!(query.stages[1], Stage::Anomaly(_)));
+    }
+
+    #[test]
+    fn test_parse_parent_of_pattern() {
+        let query = Parser::parse(
+            "from spans() | toTraces | match { parent_of(span(), span()) }"
+        ).unwrap();
+        assert_eq!(query.stages.len(), 2);
+        if let Stage::Match(match_stage) = &query.stages[1] {
+            if let StructuralPattern::Sequence { op, .. } = &match_stage.pattern {
+                assert_eq!(*op, crate::ast::SequenceOp::ParentOf);
+            } else {
+                panic!("expected sequence pattern");
+            }
+        } else {
+            panic!("expected match stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_child_of_pattern() {
+        let query = Parser::parse(
+            "from spans() | toTraces | match { child_of(span(), span()) }"
+        ).unwrap();
+        if let Stage::Match(match_stage) = &query.stages[1] {
+            if let StructuralPattern::Sequence { op, .. } = &match_stage.pattern {
+                assert_eq!(*op, crate::ast::SequenceOp::ChildOf);
+            } else {
+                panic!("expected sequence pattern");
+            }
+        } else {
+            panic!("expected match stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_ancestor_of_pattern() {
+        let query = Parser::parse(
+            "from spans() | toTraces | match { ancestor_of(span(name = \"root\"), span(name = \"leaf\")) }"
+        ).unwrap();
+        if let Stage::Match(match_stage) = &query.stages[1] {
+            if let StructuralPattern::Sequence { op, left, right, .. } = &match_stage.pattern {
+                assert_eq!(*op, crate::ast::SequenceOp::AncestorOf);
+                // Verify left and right are single patterns with predicates
+                assert!(matches!(**left, StructuralPattern::Single(_)));
+                assert!(matches!(**right, StructuralPattern::Single(_)));
+            } else {
+                panic!("expected sequence pattern");
+            }
+        } else {
+            panic!("expected match stage");
+        }
+    }
+
+    #[test]
+    fn test_parse_descendant_of_pattern() {
+        let query = Parser::parse(
+            "from spans() | toTraces | match { descendant_of(span(), span()) }"
+        ).unwrap();
+        if let Stage::Match(match_stage) = &query.stages[1] {
+            if let StructuralPattern::Sequence { op, .. } = &match_stage.pattern {
+                assert_eq!(*op, crate::ast::SequenceOp::DescendantOf);
+            } else {
+                panic!("expected sequence pattern");
+            }
+        } else {
+            panic!("expected match stage");
+        }
     }
 }

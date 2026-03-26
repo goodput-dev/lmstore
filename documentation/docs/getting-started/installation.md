@@ -1,4 +1,4 @@
-# Installation
+# Installing LMQL + LMStore
 
 ## Requirements
 
@@ -17,7 +17,7 @@ cargo build --release
 
 The binaries will be available in `target/release/`:
 
-- `lmql` - CLI for running queries and managing the server
+- `lmql` - CLI for running LMQL queries and managing the LMStore server
 
 ## Verify Installation
 

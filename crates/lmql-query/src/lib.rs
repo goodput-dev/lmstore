@@ -10,6 +10,7 @@
 //! - **Exec**: Query execution engine
 
 pub mod ast;
+pub mod catalog;
 pub mod exec;
 pub mod lexer;
 pub mod parser;
@@ -17,9 +18,10 @@ pub mod plan;
 pub mod types;
 
 // Re-exports for convenience
-pub use ast::{Expr, Query, Source, Stage};
+pub use ast::{DiffQuery, Expr, Query, Source, Stage};
+pub use catalog::{TableRegistry, TableSchema, TableSource};
 pub use exec::QueryExecutor;
 pub use lexer::{Lexer, Token, TokenKind};
-pub use parser::Parser;
-pub use plan::{LogicalPlan, Planner};
+pub use parser::{Parser, QueryOrDiff};
+pub use plan::{LogicalPlan, PlanNode, Planner, TimeRange};
 pub use types::{StreamType, TypeChecker};

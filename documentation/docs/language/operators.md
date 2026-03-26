@@ -55,7 +55,66 @@ from spans()
 
 ## Text Operators
 
-### MATCHES
+### MATCH (Full-Text Search)
+
+Full-text search using Tantivy index. **This is a key differentiator** - LMQL can combine full-text search with sequence operators, which no other query language supports.
+
+```lmql
+from spans()
+| where span.message match "error timeout"
+
+from spans()
+| where span.attributes.error_message match "connection refused"
+```
+
+**Characteristics:**
+- **Indexed**: Uses Tantivy for < 500ms p95 search on terabytes of data
+- **Word-based**: All query words must appear in the field
+- **Case-insensitive**: "Error" matches "error"
+- **Default indexed fields**: `span.name`, `span.attributes.message`, `span.attributes.error_message`
+
+#### The Killer Combo: Full-Text + Sequence
+
+**This is unique to LMQL.** BTQL has full-text search. BTQL has trace filtering. But BTQL cannot combine them with ordering constraints:
+
+```lmql
+-- Find "rate limit" errors followed by model fallback
+from spans(project = "agent")
+| where span.attributes.error_message match "rate limit"   -- Full-text search
+| to traces
+| match {
+    rate_limited: span(status = "error")
+    -> fallback: span(attributes.is_fallback = true)
+    within 10s
+  }
+| summarize count() as rate_limit_fallbacks by rate_limited.resource.service_name
+```
+
+More examples:
+
+```lmql
+-- Find "timeout" errors that led to retries
+from spans()
+| where span.attributes.error_message match "timeout connection"
+| to traces
+| match {
+    timeout: span(status = "error")
+    -> retry: span(name = timeout.name and status = "ok")
+    within 60s
+  }
+
+-- Find "authentication" failures with cascading errors
+from spans()
+| where span.message match "authentication failed"
+| to traces
+| match {
+    auth_fail: span(status = "error")
+    -> downstream: span(status = "error" and name != auth_fail.name)
+    within 5s
+  }
+```
+
+### MATCHES (Regex)
 
 Regular expression matching:
 

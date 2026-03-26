@@ -11,6 +11,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::state::ServerState;
+use lmql_core::NodeMode;
 
 /// Health check response
 #[derive(Debug, Serialize)]
@@ -32,6 +33,8 @@ pub struct StatusResponse {
     pub status: String,
     /// Server version
     pub version: String,
+    /// Node mode (full, ingest_only, query_only)
+    pub node_mode: String,
     /// Uptime in seconds
     pub uptime_secs: u64,
     /// Statistics
@@ -59,9 +62,16 @@ pub async fn status_handler(
     let trace_index_entries = state.trace_index.len();
     let partition_buckets = state.partition_index.bucket_count();
 
+    let node_mode = match state.config.distributed.node_mode {
+        NodeMode::Full => "full",
+        NodeMode::IngestOnly => "ingest_only",
+        NodeMode::QueryOnly => "query_only",
+    };
+
     Json(StatusResponse {
         status: "running".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        node_mode: node_mode.to_string(),
         uptime_secs: state.uptime_secs(),
         stats: ServerStats {
             segment_count,
@@ -100,8 +110,7 @@ pub async fn metrics_handler(
     match lmql_core::metrics::encode_metrics() {
         Ok(encoded) => {
             // Also append some server-specific metrics that aren't in the core registry
-            let pipeline = state.pipeline.read().await;
-            let pipeline_stats = pipeline.stats();
+            let pipeline_stats = state.pipeline.stats().await;
             let partition_buckets = state.partition_index.bucket_count();
 
             let mut output = encoded;

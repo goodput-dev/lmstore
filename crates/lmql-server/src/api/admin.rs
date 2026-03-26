@@ -8,13 +8,21 @@
 
 use axum::{
     extract::State,
-    routing::get,
+    http::StatusCode,
+    response::IntoResponse,
+    routing::{get, post},
     Json, Router,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::RwLock;
 
+use crate::drain::DrainState;
+use crate::scaling::{
+    RecommendationEngine, ScaleRecommendation, ScaleStage, ScaleStatus, ScaleTriggerService,
+    SystemMetrics,
+};
 use crate::state::ServerState;
 
 /// Build the admin API router
@@ -24,6 +32,10 @@ pub fn admin_router() -> Router<Arc<RwLock<ServerState>>> {
         .route("/stats", get(stats_handler))
         .route("/workers", get(workers_handler))
         .route("/config", get(config_handler))
+        .route("/ready", get(ready_handler))
+        .route("/drain", post(drain_handler))
+        .route("/scale-status", get(scale_status_handler))
+        .route("/recommend", get(recommend_handler))
 }
 
 // ============================================================================
@@ -92,8 +104,7 @@ pub async fn status_handler(
     let trace_index_entries = state.trace_index.len();
 
     // Get pipeline stats for span count
-    let pipeline = state.pipeline.read().await;
-    let pipeline_stats = pipeline.stats();
+    let pipeline_stats = state.pipeline.stats().await;
 
     // Get hostname
     let hostname = hostname::get()
@@ -103,10 +114,17 @@ pub async fn status_handler(
     // Generate node ID from hostname and HTTP address
     let node_id = format!("{}@{}", hostname, state.config.server.http_address);
 
+    // Determine role based on pipeline mode
+    let role = if state.is_distributed() {
+        "distributed"
+    } else {
+        "standalone"
+    };
+
     Json(AdminStatusResponse {
         status: ServerStatus::Healthy,
         version: env!("CARGO_PKG_VERSION").to_string(),
-        role: "standalone".to_string(),
+        role: role.to_string(),
         uptime_seconds: state.uptime_secs(),
         node: NodeInfo {
             id: node_id,
@@ -201,8 +219,7 @@ pub async fn stats_handler(
     let state = state.read().await;
 
     // Get pipeline stats
-    let pipeline = state.pipeline.read().await;
-    let pipeline_stats = pipeline.stats();
+    let pipeline_stats = state.pipeline.stats().await;
 
     // Get index stats
     let trace_index_stats = state.trace_index.stats();
@@ -301,11 +318,19 @@ pub async fn workers_handler(
     // Generate node ID from hostname and HTTP address
     let node_id = format!("{}@{}", hostname, state.config.server.http_address);
 
+    // Get worker status from drain manager
+    let drain_state = state.drain_manager.state().await;
+    let worker_status = match drain_state {
+        DrainState::Active => WorkerStatus::Healthy,
+        DrainState::Draining { .. } => WorkerStatus::Draining,
+        DrainState::Drained => WorkerStatus::Unhealthy,
+    };
+
     // In standalone mode, we only have ourselves as a worker
     let workers = vec![WorkerInfo {
         id: node_id.clone(),
         role: "standalone".to_string(),
-        status: WorkerStatus::Healthy,
+        status: worker_status,
         address: node_id,
         uptime_seconds: state.uptime_secs(),
     }];
@@ -381,6 +406,360 @@ pub async fn config_handler(
     })
 }
 
+// ============================================================================
+// Ready Endpoint (Readiness Probe)
+// ============================================================================
+
+/// Readiness response
+#[derive(Debug, Serialize)]
+pub struct ReadyResponse {
+    /// Whether the server is ready to accept requests
+    pub ready: bool,
+    /// Current drain state
+    pub state: String,
+    /// Number of in-flight requests
+    pub in_flight: u64,
+}
+
+/// Check server readiness
+///
+/// Returns 200 OK if the server is ready to accept requests,
+/// or 503 Service Unavailable if draining or drained.
+/// Used by load balancers and Kubernetes readiness probes.
+pub async fn ready_handler(
+    State(state): State<Arc<RwLock<ServerState>>>,
+) -> impl IntoResponse {
+    let state = state.read().await;
+    let drain_manager = &state.drain_manager;
+
+    let is_ready = drain_manager.is_ready().await;
+    let drain_state = drain_manager.state().await;
+    let in_flight = drain_manager.in_flight_count();
+
+    let state_str = match drain_state {
+        DrainState::Active => "active",
+        DrainState::Draining { .. } => "draining",
+        DrainState::Drained => "drained",
+    };
+
+    let response = ReadyResponse {
+        ready: is_ready,
+        state: state_str.to_string(),
+        in_flight,
+    };
+
+    if is_ready {
+        (StatusCode::OK, Json(response))
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, Json(response))
+    }
+}
+
+// ============================================================================
+// Drain Endpoint
+// ============================================================================
+
+/// Drain request
+#[derive(Debug, Deserialize)]
+pub struct DrainRequest {
+    /// Timeout in seconds for draining (default: 60)
+    #[serde(default = "default_drain_timeout")]
+    pub timeout_secs: u64,
+    /// Whether to wait for drain to complete before returning
+    #[serde(default)]
+    pub wait: bool,
+}
+
+fn default_drain_timeout() -> u64 {
+    60
+}
+
+/// Drain response
+#[derive(Debug, Serialize)]
+pub struct DrainResponse {
+    /// Whether the drain was successfully initiated
+    pub success: bool,
+    /// Current drain state
+    pub state: String,
+    /// Message describing the result
+    pub message: String,
+    /// Number of in-flight requests when drain started
+    pub in_flight_at_start: u64,
+    /// Drain result (only if wait=true)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<DrainResultInfo>,
+}
+
+/// Drain result information
+#[derive(Debug, Serialize)]
+pub struct DrainResultInfo {
+    /// Requests that completed during drain
+    pub in_flight_completed: u64,
+    /// Requests that timed out
+    pub in_flight_timed_out: u64,
+    /// Total drain duration in milliseconds
+    pub drain_duration_ms: u64,
+}
+
+/// Initiate worker draining
+///
+/// Starts the draining process:
+/// 1. Server stops accepting new connections (readiness probe returns 503)
+/// 2. In-flight requests continue to completion or timeout
+/// 3. After drain completes, server is safe to shut down
+///
+/// If `wait=true`, blocks until drain completes and returns result.
+pub async fn drain_handler(
+    State(state): State<Arc<RwLock<ServerState>>>,
+    Json(request): Json<DrainRequest>,
+) -> impl IntoResponse {
+    let state = state.read().await;
+    let drain_manager = &state.drain_manager;
+
+    let timeout = Duration::from_secs(request.timeout_secs);
+    let in_flight_at_start = drain_manager.in_flight_count();
+
+    // Try to start draining
+    match drain_manager.start_drain(timeout).await {
+        Ok(()) => {
+            if request.wait {
+                // Wait for drain to complete
+                let result = drain_manager.wait_for_drain().await;
+                let drain_state = drain_manager.state().await;
+
+                let state_str = match drain_state {
+                    DrainState::Active => "active",
+                    DrainState::Draining { .. } => "draining",
+                    DrainState::Drained => "drained",
+                };
+
+                (
+                    StatusCode::OK,
+                    Json(DrainResponse {
+                        success: true,
+                        state: state_str.to_string(),
+                        message: "Drain completed".to_string(),
+                        in_flight_at_start,
+                        result: Some(DrainResultInfo {
+                            in_flight_completed: result.in_flight_completed,
+                            in_flight_timed_out: result.in_flight_timed_out,
+                            drain_duration_ms: result.drain_duration.as_millis() as u64,
+                        }),
+                    }),
+                )
+            } else {
+                (
+                    StatusCode::ACCEPTED,
+                    Json(DrainResponse {
+                        success: true,
+                        state: "draining".to_string(),
+                        message: format!(
+                            "Drain initiated with {}s timeout",
+                            request.timeout_secs
+                        ),
+                        in_flight_at_start,
+                        result: None,
+                    }),
+                )
+            }
+        }
+        Err(e) => {
+            let drain_state = drain_manager.state().await;
+            let state_str = match drain_state {
+                DrainState::Active => "active",
+                DrainState::Draining { .. } => "draining",
+                DrainState::Drained => "drained",
+            };
+
+            (
+                StatusCode::CONFLICT,
+                Json(DrainResponse {
+                    success: false,
+                    state: state_str.to_string(),
+                    message: format!("Failed to start drain: {}", e),
+                    in_flight_at_start,
+                    result: None,
+                }),
+            )
+        }
+    }
+}
+
+// ============================================================================
+// Scale Status Endpoint
+// ============================================================================
+
+/// Scale status response wrapper
+#[derive(Debug, Serialize)]
+pub struct ScaleStatusResponse {
+    /// Current scale status
+    #[serde(flatten)]
+    pub status: ScaleStatus,
+    /// Metrics used for evaluation
+    pub metrics: MetricsSnapshot,
+}
+
+/// Snapshot of current system metrics
+#[derive(Debug, Serialize)]
+pub struct MetricsSnapshot {
+    /// Memory usage (0.0-1.0)
+    pub memory_usage: f64,
+    /// Query latency P95 in milliseconds
+    pub query_latency_p95_ms: u64,
+    /// Ingest queue depth
+    pub ingest_queue_depth: u64,
+}
+
+/// Get current scale status and trigger evaluation
+///
+/// Evaluates system metrics against configured scale triggers
+/// and returns the current status with assessment.
+pub async fn scale_status_handler(
+    State(state): State<Arc<RwLock<ServerState>>>,
+) -> Json<ScaleStatusResponse> {
+    let state = state.read().await;
+
+    // Collect current metrics
+    let metrics = collect_system_metrics(&state).await;
+
+    // Create trigger service and evaluate
+    let mut trigger_service = ScaleTriggerService::new();
+
+    // Set stage based on distributed mode
+    let stage = if state.is_distributed() {
+        ScaleStage::Stage2
+    } else {
+        ScaleStage::Stage0
+    };
+    trigger_service.set_stage(stage);
+
+    let system_metrics = SystemMetrics {
+        memory_usage: metrics.memory_usage,
+        query_latency_p95_ms: metrics.query_latency_p95_ms,
+        ingest_queue_depth: metrics.ingest_queue_depth,
+    };
+
+    let status = trigger_service.evaluate(&system_metrics);
+
+    Json(ScaleStatusResponse { status, metrics })
+}
+
+/// Collect current system metrics for scale evaluation
+async fn collect_system_metrics(_state: &ServerState) -> MetricsSnapshot {
+    // Get memory usage from system info
+    let memory_usage = get_memory_usage();
+
+    // Get query latency P95 from metrics
+    // TODO: Implement actual P95 tracking
+    let query_latency_p95_ms = 0;
+
+    // Get ingest queue depth from pipeline
+    // TODO: Track actual queue depth
+    let ingest_queue_depth = 0;
+
+    MetricsSnapshot {
+        memory_usage,
+        query_latency_p95_ms,
+        ingest_queue_depth,
+    }
+}
+
+/// Get current process memory usage as a fraction (0.0-1.0)
+fn get_memory_usage() -> f64 {
+    // Simple estimation based on process RSS
+    // In production, use a proper metrics library
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+            let mut vm_rss = 0u64;
+            let mut vm_size = 0u64;
+            for line in status.lines() {
+                if line.starts_with("VmRSS:") {
+                    if let Some(kb) = line.split_whitespace().nth(1) {
+                        vm_rss = kb.parse().unwrap_or(0);
+                    }
+                }
+                if line.starts_with("VmSize:") {
+                    if let Some(kb) = line.split_whitespace().nth(1) {
+                        vm_size = kb.parse().unwrap_or(0);
+                    }
+                }
+            }
+            if vm_size > 0 {
+                return vm_rss as f64 / vm_size as f64;
+            }
+        }
+    }
+    0.5 // Default to 50% if we can't measure
+}
+
+// ============================================================================
+// Recommend Endpoint
+// ============================================================================
+
+/// Recommendations response
+#[derive(Debug, Serialize)]
+pub struct RecommendationsResponse {
+    /// List of recommendations
+    pub recommendations: Vec<ScaleRecommendation>,
+    /// Current scale assessment
+    pub assessment: String,
+    /// Number of recommendations
+    pub count: usize,
+}
+
+/// Get scaling recommendations based on current status
+///
+/// Analyzes current scale triggers and generates actionable
+/// recommendations for scaling operations.
+pub async fn recommend_handler(
+    State(state): State<Arc<RwLock<ServerState>>>,
+) -> Json<RecommendationsResponse> {
+    let state = state.read().await;
+
+    // Collect current metrics
+    let metrics = collect_system_metrics(&state).await;
+
+    // Create trigger service and evaluate
+    let mut trigger_service = ScaleTriggerService::new();
+
+    // Set stage based on distributed mode
+    let stage = if state.is_distributed() {
+        ScaleStage::Stage2
+    } else {
+        ScaleStage::Stage0
+    };
+    trigger_service.set_stage(stage);
+
+    let system_metrics = SystemMetrics {
+        memory_usage: metrics.memory_usage,
+        query_latency_p95_ms: metrics.query_latency_p95_ms,
+        ingest_queue_depth: metrics.ingest_queue_depth,
+    };
+
+    let status = trigger_service.evaluate(&system_metrics);
+
+    // Generate recommendations
+    let engine = RecommendationEngine::new()
+        .with_distributed(state.is_distributed());
+
+    let recommendations = engine.recommend(&status);
+    let count = recommendations.len();
+
+    let assessment = match status.assessment {
+        crate::scaling::ScaleAssessment::Stable => "stable",
+        crate::scaling::ScaleAssessment::ScaleUpRecommended => "scale_up_recommended",
+        crate::scaling::ScaleAssessment::ScaleUpUrgent => "scale_up_urgent",
+        crate::scaling::ScaleAssessment::ScaleDownPossible => "scale_down_possible",
+    };
+
+    Json(RecommendationsResponse {
+        recommendations,
+        assessment: assessment.to_string(),
+        count,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,5 +776,21 @@ mod tests {
         let status = WorkerStatus::Draining;
         let json = serde_json::to_string(&status).unwrap();
         assert_eq!(json, "\"draining\"");
+    }
+
+    #[test]
+    fn test_drain_request_defaults() {
+        let json = r#"{}"#;
+        let request: DrainRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(request.timeout_secs, 60);
+        assert!(!request.wait);
+    }
+
+    #[test]
+    fn test_drain_request_with_values() {
+        let json = r#"{"timeout_secs": 30, "wait": true}"#;
+        let request: DrainRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(request.timeout_secs, 30);
+        assert!(request.wait);
     }
 }

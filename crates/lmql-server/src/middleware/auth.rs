@@ -1,65 +1,74 @@
 //! Authentication middleware
 //!
-//! Provides API key-based authentication for LMQL server.
+//! Provides API key-based authentication for LMQL server with:
+//! - SHA-256 hashed API key storage for security
+//! - Support for pre-hashed keys (prefixed with "sha256:")
+//! - Audit logging for authentication events
+//! - Configurable public paths that bypass authentication
 
 use axum::{
     body::Body,
     http::{header, Request, Response, StatusCode},
     response::IntoResponse,
 };
-use serde::{Deserialize, Serialize};
+use lmql_core::AuthConfig;
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     sync::Arc,
     task::{Context, Poll},
 };
 use tower::{Layer, Service};
+use tracing::{info, warn};
 
-/// Authentication configuration
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct AuthConfig {
-    /// Whether authentication is enabled
-    pub enabled: bool,
-    /// Valid API keys
-    #[serde(default)]
-    pub api_keys: Vec<String>,
-    /// Paths that don't require authentication
-    #[serde(default = "default_public_paths")]
-    pub public_paths: Vec<String>,
+/// Hash an API key using SHA-256
+fn hash_api_key(key: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(key.as_bytes());
+    let result = hasher.finalize();
+    format!("sha256:{:x}", result)
 }
 
-fn default_public_paths() -> Vec<String> {
-    vec![
-        "/health".to_string(),
-        "/metrics".to_string(),
-    ]
-}
-
-impl Default for AuthConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            api_keys: Vec::new(),
-            public_paths: default_public_paths(),
-        }
-    }
+/// Check if a key is already hashed (prefixed with "sha256:")
+fn is_hashed(key: &str) -> bool {
+    key.starts_with("sha256:")
 }
 
 /// API key authentication state
 pub struct AuthState {
     config: AuthConfig,
-    valid_keys: HashSet<String>,
+    /// Stored as hashed keys (all keys are hashed internally)
+    valid_key_hashes: HashSet<String>,
     public_paths: HashSet<String>,
 }
 
 impl AuthState {
     pub fn new(config: AuthConfig) -> Self {
-        let valid_keys: HashSet<String> = config.api_keys.iter().cloned().collect();
+        // Hash all API keys that aren't already hashed
+        let valid_key_hashes: HashSet<String> = config
+            .api_keys
+            .iter()
+            .map(|key| {
+                if is_hashed(key) {
+                    key.clone()
+                } else {
+                    hash_api_key(key)
+                }
+            })
+            .collect();
+
         let public_paths: HashSet<String> = config.public_paths.iter().cloned().collect();
+
+        if config.enabled && valid_key_hashes.is_empty() {
+            warn!(
+                "Authentication is enabled but no API keys are configured. \
+                 All authenticated endpoints will reject requests."
+            );
+        }
 
         Self {
             config,
-            valid_keys,
+            valid_key_hashes,
             public_paths,
         }
     }
@@ -69,12 +78,13 @@ impl AuthState {
         self.public_paths.contains(path) || self.public_paths.iter().any(|p| path.starts_with(p))
     }
 
-    /// Validate an API key
+    /// Validate an API key (compares hashes for security)
     pub fn validate_key(&self, key: &str) -> bool {
         if !self.config.enabled {
             return true;
         }
-        self.valid_keys.contains(key)
+        let key_hash = hash_api_key(key);
+        self.valid_key_hashes.contains(&key_hash)
     }
 
     /// Check if auth is enabled
@@ -143,9 +153,11 @@ where
         let mut inner = self.inner.clone();
 
         Box::pin(async move {
+            let path = req.uri().path().to_string();
+            let method = req.method().clone();
+
             // Skip auth for public paths
-            let path = req.uri().path();
-            if state.is_public_path(path) {
+            if state.is_public_path(&path) {
                 return inner.call(req).await;
             }
 
@@ -179,15 +191,30 @@ where
 
             match api_key {
                 Some(key) if state.validate_key(key) => {
-                    // Valid key, proceed
+                    // Valid key - audit log success
+                    info!(
+                        method = %method,
+                        path = %path,
+                        "Authentication successful"
+                    );
                     inner.call(req).await
                 }
                 Some(_) => {
-                    // Invalid key
+                    // Invalid key - audit log failure
+                    warn!(
+                        method = %method,
+                        path = %path,
+                        "Authentication failed: invalid API key"
+                    );
                     Ok(Unauthorized::invalid_key().into_response())
                 }
                 None => {
-                    // Missing key
+                    // Missing key - audit log failure
+                    warn!(
+                        method = %method,
+                        path = %path,
+                        "Authentication failed: missing API key"
+                    );
                     Ok(Unauthorized::missing_key().into_response())
                 }
             }
@@ -237,9 +264,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_hash_api_key() {
+        let key = "test-api-key-12345";
+        let hash = hash_api_key(key);
+        assert!(hash.starts_with("sha256:"));
+        assert_eq!(hash.len(), 7 + 64); // "sha256:" + 64 hex chars
+    }
+
+    #[test]
+    fn test_hash_consistency() {
+        let key = "my-secret-key";
+        let hash1 = hash_api_key(key);
+        let hash2 = hash_api_key(key);
+        assert_eq!(hash1, hash2);
+    }
+
+    #[test]
+    fn test_is_hashed() {
+        assert!(is_hashed("sha256:abc123"));
+        assert!(!is_hashed("plain-key"));
+        assert!(!is_hashed("SHA256:uppercase"));
+    }
+
+    #[test]
     fn test_auth_config_default() {
         let config = AuthConfig::default();
-        assert!(!config.enabled);
+        assert!(config.enabled); // Now enabled by default
         assert!(config.api_keys.is_empty());
         assert!(config.public_paths.contains(&"/health".to_string()));
     }
@@ -271,6 +321,23 @@ mod tests {
         assert!(state.validate_key("valid-key-1"));
         assert!(state.validate_key("valid-key-2"));
         assert!(!state.validate_key("invalid-key"));
+    }
+
+    #[test]
+    fn test_auth_state_with_prehashed_key() {
+        // Pre-hash a key
+        let prehashed = hash_api_key("my-secret-key");
+
+        let config = AuthConfig {
+            enabled: true,
+            api_keys: vec![prehashed], // Use pre-hashed key in config
+            public_paths: vec![],
+        };
+        let state = AuthState::new(config);
+
+        // Should validate the original key
+        assert!(state.validate_key("my-secret-key"));
+        assert!(!state.validate_key("wrong-key"));
     }
 
     #[test]

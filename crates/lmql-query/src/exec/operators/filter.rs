@@ -5,18 +5,30 @@ use lmql_core::{Result, Span};
 
 use crate::ast::Expr;
 use crate::exec::eval::Evaluator;
-use crate::exec::operators::Operator;
+use crate::exec::operators::{Operator, OperatorStats, OperatorTimer};
 use crate::exec::{Row, Trace, Value};
 
 /// Operator that filters rows by a predicate
 pub struct FilterOperator {
     input: Box<dyn Operator>,
     predicate: Expr,
+    /// Profiling: rows received from input
+    rows_in: usize,
+    /// Profiling: rows passed through filter
+    rows_out: usize,
+    /// Profiling: time spent in filter evaluation
+    timer: OperatorTimer,
 }
 
 impl FilterOperator {
     pub fn new(input: Box<dyn Operator>, predicate: Expr) -> Self {
-        Self { input, predicate }
+        Self {
+            input,
+            predicate,
+            rows_in: 0,
+            rows_out: 0,
+            timer: OperatorTimer::new(),
+        }
     }
 
     fn get_span_from_row(row: &Row) -> Option<Span> {
@@ -55,10 +67,18 @@ impl Operator for FilterOperator {
             match self.input.next_batch().await? {
                 None => return Ok(None),
                 Some(batch) => {
+                    self.timer.start();
+                    let batch_len = batch.len();
+                    self.rows_in += batch_len;
+
                     let filtered: Vec<Row> = batch
                         .into_iter()
                         .filter(|row| self.evaluate_row(row))
                         .collect();
+
+                    let filtered_len = filtered.len();
+                    self.rows_out += filtered_len;
+                    self.timer.stop();
 
                     if !filtered.is_empty() {
                         return Ok(Some(filtered));
@@ -83,5 +103,32 @@ impl Operator for FilterOperator {
 
     fn cancel(&mut self) {
         self.input.cancel();
+    }
+
+    fn stats(&self) -> Option<OperatorStats> {
+        Some(OperatorStats {
+            rows_in: self.rows_in,
+            rows_out: self.rows_out,
+            elapsed: self.timer.elapsed(),
+            details: Some(format!("selectivity: {:.1}%",
+                if self.rows_in > 0 {
+                    (self.rows_out as f64 / self.rows_in as f64) * 100.0
+                } else {
+                    0.0
+                }
+            )),
+        })
+    }
+
+    fn operator_name(&self) -> &'static str {
+        "Filter"
+    }
+
+    fn operator_type(&self) -> &'static str {
+        "Filter"
+    }
+
+    fn children(&self) -> Vec<&dyn Operator> {
+        vec![self.input.as_ref()]
     }
 }

@@ -3,12 +3,12 @@
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    AggregateExpr, BinaryExpr, BinaryOp, CallExpr, Expr, FieldRef, LetBinding, LetBindingValue,
-    Literal, LiteralKind, Projection, Query, SortKey, SourceKind, SpanPattern, Stage,
-    StructuralPattern, UnaryExpr, WindowType,
+    AggregateExpr, BinaryExpr, BinaryOp, CallExpr, Expr, FieldRef, JoinCondition, JoinType,
+    LetBinding, LetBindingValue, Literal, LiteralKind, Projection, Query, SortKey, SourceKind,
+    SpanPattern, Stage, StructuralPattern, UnaryExpr, WindowType,
 };
 
 /// A logical query plan
@@ -16,11 +16,19 @@ use crate::ast::{
 pub struct LogicalPlan {
     /// Root node of the plan
     pub root: PlanNode,
+    /// CTEs that were inlined (don't need materialization)
+    #[serde(default)]
+    pub inlined_ctes: HashSet<String>,
 }
 
 impl LogicalPlan {
     pub fn new(root: PlanNode) -> Self {
-        Self { root }
+        Self { root, inlined_ctes: HashSet::new() }
+    }
+
+    /// Create a new plan with inlined CTEs tracked
+    pub fn with_inlined_ctes(root: PlanNode, inlined_ctes: HashSet<String>) -> Self {
+        Self { root, inlined_ctes }
     }
 
     /// Generate an EXPLAIN representation
@@ -53,6 +61,31 @@ impl LogicalPlan {
                     output.push_str(&format!(" time_range=[{}, {}]", tr.start, tr.end));
                 }
                 output.push('\n');
+            }
+            PlanNode::CsvScan { path } => {
+                output.push_str(&format!("{}CsvScan path=\"{}\"\n", prefix, path));
+            }
+            PlanNode::ParquetScan { path } => {
+                output.push_str(&format!("{}ParquetScan path=\"{}\"\n", prefix, path));
+            }
+            PlanNode::TableScan { name } => {
+                output.push_str(&format!("{}TableScan table=\"{}\"\n", prefix, name));
+            }
+            PlanNode::Join {
+                left,
+                right,
+                join_type,
+                condition,
+            } => {
+                let cond_str = match condition {
+                    Some(JoinCondition::On(expr)) => format!(" ON {:?}", expr),
+                    Some(JoinCondition::Using(cols)) => format!(" USING ({})", cols.join(", ")),
+                    Some(JoinCondition::Natural) => " NATURAL".to_string(),
+                    None => String::new(),
+                };
+                output.push_str(&format!("{}{}{}\n", prefix, join_type, cond_str));
+                self.explain_node(left, indent + 1, output);
+                self.explain_node(right, indent + 1, output);
             }
             PlanNode::Filter { input, predicate } => {
                 output.push_str(&format!("{}Filter predicate={:?}\n", prefix, predicate));
@@ -121,6 +154,54 @@ impl LogicalPlan {
                 output.push_str(&format!(" on={}\n", time_field));
                 self.explain_node(input, indent + 1, output);
             }
+            PlanNode::Anomaly {
+                input,
+                field,
+                threshold,
+            } => {
+                output.push_str(&format!(
+                    "{}Anomaly field={:?} threshold={}\n",
+                    prefix, field, threshold
+                ));
+                self.explain_node(input, indent + 1, output);
+            }
+            PlanNode::Union { left, right, all } => {
+                output.push_str(&format!(
+                    "{}Union{}\n",
+                    prefix,
+                    if *all { " ALL" } else { "" }
+                ));
+                self.explain_node(left, indent + 1, output);
+                self.explain_node(right, indent + 1, output);
+            }
+            PlanNode::Intersect { left, right, all } => {
+                output.push_str(&format!(
+                    "{}Intersect{}\n",
+                    prefix,
+                    if *all { " ALL" } else { "" }
+                ));
+                self.explain_node(left, indent + 1, output);
+                self.explain_node(right, indent + 1, output);
+            }
+            PlanNode::Except { left, right, all } => {
+                output.push_str(&format!(
+                    "{}Except{}\n",
+                    prefix,
+                    if *all { " ALL" } else { "" }
+                ));
+                self.explain_node(left, indent + 1, output);
+                self.explain_node(right, indent + 1, output);
+            }
+            PlanNode::CTEScan { name } => {
+                output.push_str(&format!("{}CTEScan cte=\"{}\"\n", prefix, name));
+            }
+            PlanNode::WindowFunction { input, projections } => {
+                let wf_count = projections.iter()
+                    .filter(|p| matches!(p.expr, Expr::WindowFunction(_)))
+                    .count();
+                output.push_str(&format!("{}WindowFunction count={}\n", prefix, wf_count));
+                self.explain_node(input, indent + 1, output);
+            }
         }
     }
 }
@@ -137,6 +218,26 @@ pub enum PlanNode {
     TraceScan {
         project: Option<String>,
         time_range: Option<TimeRange>,
+    },
+    /// Scan a CSV file
+    CsvScan {
+        path: String,
+    },
+    /// Scan a Parquet file
+    ParquetScan {
+        path: String,
+    },
+    /// Scan a named table from the registry
+    TableScan {
+        name: String,
+    },
+    /// Join two inputs
+    Join {
+        left: Box<PlanNode>,
+        right: Box<PlanNode>,
+        join_type: JoinType,
+        /// Join condition (None for CROSS JOIN)
+        condition: Option<JoinCondition>,
     },
     /// Filter rows by predicate
     Filter {
@@ -191,6 +292,46 @@ pub enum PlanNode {
         duration: i64,
         slide: Option<i64>,
         time_field: FieldRef,
+    },
+    /// Anomaly detection
+    Anomaly {
+        input: Box<PlanNode>,
+        /// Field to analyze for anomalies
+        field: Expr,
+        /// Z-score threshold for flagging anomalies
+        threshold: f64,
+    },
+    /// UNION of two inputs
+    Union {
+        left: Box<PlanNode>,
+        right: Box<PlanNode>,
+        /// Whether to keep all rows (UNION ALL) or remove duplicates (UNION)
+        all: bool,
+    },
+    /// INTERSECT of two inputs
+    Intersect {
+        left: Box<PlanNode>,
+        right: Box<PlanNode>,
+        /// Whether to preserve duplicates (INTERSECT ALL)
+        all: bool,
+    },
+    /// EXCEPT (set difference) of two inputs
+    Except {
+        left: Box<PlanNode>,
+        right: Box<PlanNode>,
+        /// Whether to handle duplicates (EXCEPT ALL)
+        all: bool,
+    },
+    /// Scan from a Common Table Expression (CTE)
+    CTEScan {
+        /// The CTE name to read from
+        name: String,
+    },
+    /// Window function computation
+    WindowFunction {
+        input: Box<PlanNode>,
+        /// Projections that may contain window functions
+        projections: Vec<Projection>,
     },
 }
 
@@ -285,23 +426,50 @@ pub struct Planner;
 impl Planner {
     /// Plan a query
     pub fn plan(query: &Query) -> LogicalPlan {
+        // Collect CTE names so we can recognize CTE references
+        let cte_names: HashSet<String> = query.ctes.iter().map(|c| c.name.clone()).collect();
+
+        Self::plan_with_ctes(query, &cte_names)
+    }
+
+    /// Plan a query with a known set of CTE names
+    fn plan_with_ctes(query: &Query, cte_names: &HashSet<String>) -> LogicalPlan {
         // Build let binding context
         let ctx = LetBindingContext::from_bindings(&query.let_bindings);
+
+        // Plan each non-recursive CTE so we can inline them if only used once
+        let mut cte_plans: HashMap<String, PlanNode> = HashMap::new();
+        let mut recursive_ctes: HashSet<String> = HashSet::new();
+
+        for cte in &query.ctes {
+            if cte.recursive {
+                // Recursive CTEs cannot be inlined
+                recursive_ctes.insert(cte.name.clone());
+            } else {
+                // Plan the CTE query
+                let cte_query: Query = serde_json::from_value(cte.query_json.clone())
+                    .expect("valid query JSON in CTE");
+                let cte_plan = Self::plan_with_ctes(&cte_query, cte_names);
+                cte_plans.insert(cte.name.clone(), cte_plan.root);
+            }
+        }
 
         // Extract time range from WHERE predicates
         let time_range = Self::extract_time_range_from_stages(&query.stages);
 
-        // Start with a scan node
-        let mut root = match query.source.kind {
-            SourceKind::Spans => PlanNode::SpanScan {
-                project: query.source.project.clone(),
-                time_range,
-            },
-            SourceKind::Traces => PlanNode::TraceScan {
-                project: query.source.project.clone(),
-                time_range,
-            },
-        };
+        // Start with a scan node for the primary source
+        let mut root = Self::plan_source(&query.source.kind, query.source.project.clone(), time_range.clone(), cte_names);
+
+        // Plan any JOINs
+        for join in &query.joins {
+            let right = Self::plan_join_source(&join.right.source.kind, cte_names);
+            root = PlanNode::Join {
+                left: Box::new(root),
+                right: Box::new(right),
+                join_type: join.join_type,
+                condition: join.condition.clone(),
+            };
+        }
 
         // Build up the plan tree from stages
         for stage in &query.stages {
@@ -311,13 +479,284 @@ impl Planner {
         // Apply optimizations
         let optimized = Self::optimize(root);
 
-        LogicalPlan::new(optimized)
+        // Handle set operations (UNION, INTERSECT, EXCEPT)
+        let after_set_ops = if let Some(set_op) = &query.set_operation {
+            Self::plan_set_operation(optimized, set_op, cte_names)
+        } else {
+            optimized
+        };
+
+        // Count CTE usage in the final plan
+        let usage_counts = Self::count_cte_usage(&after_set_ops);
+
+        // Identify which non-recursive CTEs can be inlined (used exactly once)
+        let mut inlined_ctes: HashSet<String> = HashSet::new();
+        for cte in &query.ctes {
+            if !cte.recursive && usage_counts.get(&cte.name) == Some(&1) {
+                inlined_ctes.insert(cte.name.clone());
+            }
+        }
+
+        // Apply CTE inlining
+        let final_plan = if !inlined_ctes.is_empty() {
+            Self::inline_ctes(after_set_ops, &cte_plans, &usage_counts)
+        } else {
+            after_set_ops
+        };
+
+        LogicalPlan::with_inlined_ctes(final_plan, inlined_ctes)
+    }
+
+    /// Plan a set operation (UNION, INTERSECT, EXCEPT)
+    fn plan_set_operation(left: PlanNode, set_op: &crate::ast::SetOperation, cte_names: &HashSet<String>) -> PlanNode {
+        // Parse the right query from JSON
+        let right_query: Query = serde_json::from_value(set_op.right_query_json.clone())
+            .expect("valid query JSON in set operation");
+
+        // Plan the right side recursively, passing CTE names
+        let right_plan = Self::plan_with_ctes(&right_query, cte_names).root;
+
+        // Create the appropriate set operation node
+        match set_op.op_type {
+            crate::ast::SetOperationType::Union => PlanNode::Union {
+                left: Box::new(left),
+                right: Box::new(right_plan),
+                all: set_op.all,
+            },
+            crate::ast::SetOperationType::Intersect => PlanNode::Intersect {
+                left: Box::new(left),
+                right: Box::new(right_plan),
+                all: set_op.all,
+            },
+            crate::ast::SetOperationType::Except => PlanNode::Except {
+                left: Box::new(left),
+                right: Box::new(right_plan),
+                all: set_op.all,
+            },
+        }
+    }
+
+    /// Plan a source node with optional project and time range
+    fn plan_source(
+        kind: &SourceKind,
+        project: Option<String>,
+        time_range: Option<TimeRange>,
+        cte_names: &HashSet<String>,
+    ) -> PlanNode {
+        match kind {
+            SourceKind::Spans => PlanNode::SpanScan { project, time_range },
+            SourceKind::Traces => PlanNode::TraceScan { project, time_range },
+            SourceKind::CsvFile { path } => PlanNode::CsvScan { path: path.clone() },
+            SourceKind::ParquetFile { path } => PlanNode::ParquetScan { path: path.clone() },
+            SourceKind::Table { name } => {
+                // Check if this is a CTE reference
+                if cte_names.contains(name) {
+                    PlanNode::CTEScan { name: name.clone() }
+                } else {
+                    PlanNode::TableScan { name: name.clone() }
+                }
+            }
+        }
+    }
+
+    /// Plan a source node for JOIN (no project/time_range support for JOIN sources)
+    fn plan_join_source(kind: &SourceKind, cte_names: &HashSet<String>) -> PlanNode {
+        match kind {
+            SourceKind::Spans => PlanNode::SpanScan {
+                project: None,
+                time_range: None,
+            },
+            SourceKind::Traces => PlanNode::TraceScan {
+                project: None,
+                time_range: None,
+            },
+            SourceKind::CsvFile { path } => PlanNode::CsvScan { path: path.clone() },
+            SourceKind::ParquetFile { path } => PlanNode::ParquetScan { path: path.clone() },
+            SourceKind::Table { name } => {
+                // Check if this is a CTE reference
+                if cte_names.contains(name) {
+                    PlanNode::CTEScan { name: name.clone() }
+                } else {
+                    PlanNode::TableScan { name: name.clone() }
+                }
+            }
+        }
     }
 
     /// Apply optimizations to the plan tree
     fn optimize(plan: PlanNode) -> PlanNode {
         let plan = Self::push_filters_down(plan);
         Self::combine_consecutive_filters(plan)
+    }
+
+    /// Count CTE references in the plan tree
+    fn count_cte_usage(plan: &PlanNode) -> HashMap<String, usize> {
+        let mut counts = HashMap::new();
+        Self::count_cte_refs_recursive(plan, &mut counts);
+        counts
+    }
+
+    fn count_cte_refs_recursive(plan: &PlanNode, counts: &mut HashMap<String, usize>) {
+        match plan {
+            PlanNode::CTEScan { name } => {
+                *counts.entry(name.clone()).or_insert(0) += 1;
+            }
+            PlanNode::Join { left, right, .. } => {
+                Self::count_cte_refs_recursive(left, counts);
+                Self::count_cte_refs_recursive(right, counts);
+            }
+            PlanNode::Union { left, right, .. } |
+            PlanNode::Intersect { left, right, .. } |
+            PlanNode::Except { left, right, .. } => {
+                Self::count_cte_refs_recursive(left, counts);
+                Self::count_cte_refs_recursive(right, counts);
+            }
+            PlanNode::Filter { input, .. } |
+            PlanNode::Project { input, .. } |
+            PlanNode::Limit { input, .. } |
+            PlanNode::Sort { input, .. } |
+            PlanNode::Aggregate { input, .. } |
+            PlanNode::ToTraces { input } |
+            PlanNode::Distinct { input } |
+            PlanNode::HavingFilter { input, .. } |
+            PlanNode::PatternMatch { input, .. } |
+            PlanNode::Window { input, .. } |
+            PlanNode::Anomaly { input, .. } |
+            PlanNode::WindowFunction { input, .. } => {
+                Self::count_cte_refs_recursive(input, counts);
+            }
+            // Leaf nodes (scans) have no children to recurse into
+            PlanNode::SpanScan { .. } |
+            PlanNode::TraceScan { .. } |
+            PlanNode::CsvScan { .. } |
+            PlanNode::ParquetScan { .. } |
+            PlanNode::TableScan { .. } => {}
+        }
+    }
+
+    /// Replace CTEScan nodes with inlined CTE plans for single-use CTEs
+    fn inline_ctes(
+        plan: PlanNode,
+        cte_plans: &HashMap<String, PlanNode>,
+        usage_counts: &HashMap<String, usize>,
+    ) -> PlanNode {
+        match plan {
+            PlanNode::CTEScan { ref name } => {
+                // Inline if used exactly once
+                if usage_counts.get(name) == Some(&1) {
+                    if let Some(cte_plan) = cte_plans.get(name) {
+                        return cte_plan.clone();
+                    }
+                }
+                plan
+            }
+            PlanNode::Join { left, right, join_type, condition } => {
+                PlanNode::Join {
+                    left: Box::new(Self::inline_ctes(*left, cte_plans, usage_counts)),
+                    right: Box::new(Self::inline_ctes(*right, cte_plans, usage_counts)),
+                    join_type,
+                    condition,
+                }
+            }
+            PlanNode::Union { left, right, all } => {
+                PlanNode::Union {
+                    left: Box::new(Self::inline_ctes(*left, cte_plans, usage_counts)),
+                    right: Box::new(Self::inline_ctes(*right, cte_plans, usage_counts)),
+                    all,
+                }
+            }
+            PlanNode::Intersect { left, right, all } => {
+                PlanNode::Intersect {
+                    left: Box::new(Self::inline_ctes(*left, cte_plans, usage_counts)),
+                    right: Box::new(Self::inline_ctes(*right, cte_plans, usage_counts)),
+                    all,
+                }
+            }
+            PlanNode::Except { left, right, all } => {
+                PlanNode::Except {
+                    left: Box::new(Self::inline_ctes(*left, cte_plans, usage_counts)),
+                    right: Box::new(Self::inline_ctes(*right, cte_plans, usage_counts)),
+                    all,
+                }
+            }
+            PlanNode::Filter { input, predicate } => {
+                PlanNode::Filter {
+                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                    predicate,
+                }
+            }
+            PlanNode::Project { input, projections } => {
+                PlanNode::Project {
+                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                    projections,
+                }
+            }
+            PlanNode::Limit { input, count } => {
+                PlanNode::Limit {
+                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                    count,
+                }
+            }
+            PlanNode::Sort { input, keys } => {
+                PlanNode::Sort {
+                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                    keys,
+                }
+            }
+            PlanNode::Aggregate { input, group_by, aggregates } => {
+                PlanNode::Aggregate {
+                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                    group_by,
+                    aggregates,
+                }
+            }
+            PlanNode::ToTraces { input } => {
+                PlanNode::ToTraces {
+                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                }
+            }
+            PlanNode::Distinct { input } => {
+                PlanNode::Distinct {
+                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                }
+            }
+            PlanNode::HavingFilter { input, predicate } => {
+                PlanNode::HavingFilter {
+                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                    predicate,
+                }
+            }
+            PlanNode::PatternMatch { input, pattern } => {
+                PlanNode::PatternMatch {
+                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                    pattern,
+                }
+            }
+            PlanNode::Window { input, window_type, duration, slide, time_field } => {
+                PlanNode::Window {
+                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                    window_type,
+                    duration,
+                    slide,
+                    time_field,
+                }
+            }
+            PlanNode::Anomaly { input, field, threshold } => {
+                PlanNode::Anomaly {
+                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                    field,
+                    threshold,
+                }
+            }
+            PlanNode::WindowFunction { input, projections } => {
+                PlanNode::WindowFunction {
+                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                    projections,
+                }
+            }
+            // Leaf nodes remain unchanged
+            other => other,
+        }
     }
 
     /// Push filters down through operators where safe
@@ -412,6 +851,21 @@ impl Planner {
                 slide,
                 time_field,
             },
+            PlanNode::Union { left, right, all } => PlanNode::Union {
+                left: Box::new(Self::push_filters_down(*left)),
+                right: Box::new(Self::push_filters_down(*right)),
+                all,
+            },
+            PlanNode::Intersect { left, right, all } => PlanNode::Intersect {
+                left: Box::new(Self::push_filters_down(*left)),
+                right: Box::new(Self::push_filters_down(*right)),
+                all,
+            },
+            PlanNode::Except { left, right, all } => PlanNode::Except {
+                left: Box::new(Self::push_filters_down(*left)),
+                right: Box::new(Self::push_filters_down(*right)),
+                all,
+            },
             // Leaf nodes (scans) remain unchanged
             other => other,
         }
@@ -481,6 +935,25 @@ impl Planner {
                 }
             }
             Expr::Exists(_) | Expr::Literal(_) => {}
+            // For subqueries, collect field refs from the expression part (for IN subquery)
+            // The subquery itself is serialized and won't be traversed here
+            Expr::ScalarSubquery(_) | Expr::ExistsSubquery(_) => {}
+            Expr::InSubquery(in_sq) => {
+                Self::collect_field_refs_recursive(&in_sq.expr, refs);
+            }
+            // For quantified comparisons, collect field refs from the expression
+            Expr::QuantifiedComparison(qc) => {
+                Self::collect_field_refs_recursive(&qc.expr, refs);
+            }
+            // For window functions, collect field refs from args and partition_by
+            Expr::WindowFunction(wf) => {
+                for arg in &wf.args {
+                    Self::collect_field_refs_recursive(arg, refs);
+                }
+                for partition_expr in &wf.partition_by {
+                    Self::collect_field_refs_recursive(partition_expr, refs);
+                }
+            }
         }
     }
 
@@ -547,6 +1020,21 @@ impl Planner {
                 duration,
                 slide,
                 time_field,
+            },
+            PlanNode::Union { left, right, all } => PlanNode::Union {
+                left: Box::new(Self::combine_consecutive_filters(*left)),
+                right: Box::new(Self::combine_consecutive_filters(*right)),
+                all,
+            },
+            PlanNode::Intersect { left, right, all } => PlanNode::Intersect {
+                left: Box::new(Self::combine_consecutive_filters(*left)),
+                right: Box::new(Self::combine_consecutive_filters(*right)),
+                all,
+            },
+            PlanNode::Except { left, right, all } => PlanNode::Except {
+                left: Box::new(Self::combine_consecutive_filters(*left)),
+                right: Box::new(Self::combine_consecutive_filters(*right)),
+                all,
             },
             other => other,
         }
@@ -683,8 +1171,23 @@ impl Planner {
                 }
             }
             Stage::Select(select_stage) => {
+                // Check if any projection contains a window function
+                let has_window_fn = select_stage.projections.iter().any(|p| {
+                    Self::contains_window_function(&p.expr)
+                });
+
+                let base_input = if has_window_fn {
+                    // Insert WindowFunction node to compute window values
+                    PlanNode::WindowFunction {
+                        input: Box::new(input),
+                        projections: select_stage.projections.clone(),
+                    }
+                } else {
+                    input
+                };
+
                 let project = PlanNode::Project {
-                    input: Box::new(input),
+                    input: Box::new(base_input),
                     projections: select_stage.projections.clone(),
                 };
                 if select_stage.distinct {
@@ -730,6 +1233,41 @@ impl Planner {
                 slide: window_stage.slide,
                 time_field: window_stage.time_field.clone(),
             },
+            Stage::Anomaly(anomaly_stage) => PlanNode::Anomaly {
+                input: Box::new(input),
+                field: anomaly_stage.field.clone(),
+                threshold: anomaly_stage.threshold,
+            },
+        }
+    }
+
+    /// Check if an expression contains a window function
+    fn contains_window_function(expr: &Expr) -> bool {
+        match expr {
+            Expr::WindowFunction(_) => true,
+            Expr::Binary(bin) => {
+                Self::contains_window_function(&bin.left) ||
+                Self::contains_window_function(&bin.right)
+            }
+            Expr::Unary(un) => Self::contains_window_function(&un.operand),
+            Expr::Call(call) => call.args.iter().any(Self::contains_window_function),
+            Expr::Case(case) => {
+                case.branches.iter().any(|(c, r)| {
+                    Self::contains_window_function(c) || Self::contains_window_function(r)
+                }) || case.else_branch.as_ref().map(|e| Self::contains_window_function(e)).unwrap_or(false)
+            }
+            Expr::In(in_expr) => {
+                Self::contains_window_function(&in_expr.expr) ||
+                in_expr.values.iter().any(Self::contains_window_function)
+            }
+            Expr::IsNull(is_null) => Self::contains_window_function(&is_null.expr),
+            Expr::Between(between) => {
+                Self::contains_window_function(&between.expr) ||
+                Self::contains_window_function(&between.low) ||
+                Self::contains_window_function(&between.high)
+            }
+            Expr::InSubquery(iq) => Self::contains_window_function(&iq.expr),
+            _ => false,
         }
     }
 
@@ -1131,8 +1669,9 @@ mod tests {
     #[test]
     fn test_plan_let_binding_empty_pattern() {
         // Test that empty span pattern expands to true
+        // Note: using 'anyspan' instead of 'any' since 'any' is now a reserved keyword
         let query = Parser::parse(
-            "let any = span(); from traces() | where exists any"
+            "let anyspan = span(); from traces() | where exists anyspan"
         ).unwrap();
         let plan = Planner::plan(&query);
 
@@ -1146,5 +1685,109 @@ mod tests {
         } else {
             panic!("expected Filter node");
         }
+    }
+
+    // ============ CTE Inlining Tests ============
+
+    #[test]
+    fn test_cte_usage_counting() {
+        // Test that we can count CTE references
+        let single_use_plan = PlanNode::Filter {
+            input: Box::new(PlanNode::CTEScan { name: "my_cte".to_string() }),
+            predicate: Expr::Literal(Literal::bool(true, crate::lexer::Span::default())),
+        };
+        let counts = Planner::count_cte_usage(&single_use_plan);
+        assert_eq!(counts.get("my_cte"), Some(&1));
+
+        // Test multiple uses
+        let multi_use_plan = PlanNode::Join {
+            left: Box::new(PlanNode::CTEScan { name: "my_cte".to_string() }),
+            right: Box::new(PlanNode::CTEScan { name: "my_cte".to_string() }),
+            join_type: JoinType::Inner,
+            condition: None,
+        };
+        let counts = Planner::count_cte_usage(&multi_use_plan);
+        assert_eq!(counts.get("my_cte"), Some(&2));
+    }
+
+    #[test]
+    fn test_single_use_cte_is_inlined() {
+        // Single-use CTE should be inlined
+        let query = Parser::parse(
+            "WITH error_spans AS (SELECT span.name FROM spans() WHERE span.status = 'error') \
+             SELECT * FROM error_spans"
+        ).unwrap();
+        let plan = Planner::plan(&query);
+
+        // The CTE should be marked as inlined
+        assert!(
+            plan.inlined_ctes.contains("error_spans"),
+            "single-use CTE should be inlined, got inlined_ctes={:?}",
+            plan.inlined_ctes
+        );
+
+        // The plan should NOT contain CTEScan for the inlined CTE
+        fn check_no_cte_scan(node: &PlanNode, name: &str) -> bool {
+            match node {
+                PlanNode::CTEScan { name: cte_name } => cte_name != name,
+                PlanNode::Filter { input, .. } |
+                PlanNode::Project { input, .. } |
+                PlanNode::Limit { input, .. } |
+                PlanNode::Sort { input, .. } |
+                PlanNode::Distinct { input } |
+                PlanNode::Aggregate { input, .. } |
+                PlanNode::ToTraces { input } |
+                PlanNode::HavingFilter { input, .. } |
+                PlanNode::PatternMatch { input, .. } |
+                PlanNode::Window { input, .. } |
+                PlanNode::Anomaly { input, .. } |
+                PlanNode::WindowFunction { input, .. } => check_no_cte_scan(input, name),
+                PlanNode::Join { left, right, .. } |
+                PlanNode::Union { left, right, .. } |
+                PlanNode::Intersect { left, right, .. } |
+                PlanNode::Except { left, right, .. } => {
+                    check_no_cte_scan(left, name) && check_no_cte_scan(right, name)
+                }
+                _ => true,
+            }
+        }
+
+        assert!(
+            check_no_cte_scan(&plan.root, "error_spans"),
+            "inlined CTE should not appear as CTEScan in plan"
+        );
+    }
+
+    #[test]
+    fn test_multi_use_cte_not_inlined() {
+        // Multi-use CTE should NOT be inlined
+        let query = Parser::parse(
+            "WITH my_cte AS (SELECT span.name FROM spans()) \
+             SELECT * FROM my_cte c1 JOIN my_cte c2 ON c1.name = c2.name"
+        ).unwrap();
+        let plan = Planner::plan(&query);
+
+        // The CTE should NOT be marked as inlined
+        assert!(
+            !plan.inlined_ctes.contains("my_cte"),
+            "multi-use CTE should NOT be inlined, got inlined_ctes={:?}",
+            plan.inlined_ctes
+        );
+    }
+
+    #[test]
+    fn test_unused_cte_not_inlined() {
+        // Unused CTE (0 references) should not be inlined
+        let query = Parser::parse(
+            "WITH unused_cte AS (SELECT span.name FROM spans()) \
+             SELECT * FROM spans()"
+        ).unwrap();
+        let plan = Planner::plan(&query);
+
+        // The unused CTE should NOT be marked as inlined (used 0 times, not 1)
+        assert!(
+            !plan.inlined_ctes.contains("unused_cte"),
+            "unused CTE should NOT be marked as inlined"
+        );
     }
 }

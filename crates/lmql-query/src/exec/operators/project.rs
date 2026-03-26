@@ -6,18 +6,27 @@ use std::borrow::Cow;
 
 use crate::ast::Projection;
 use crate::exec::eval::Evaluator;
-use crate::exec::operators::Operator;
+use crate::exec::operators::{Operator, OperatorStats, OperatorTimer};
 use crate::exec::{Row, Trace, Value};
 
 /// Operator that projects specific columns
 pub struct ProjectOperator {
     input: Box<dyn Operator>,
     projections: Vec<Projection>,
+    /// Profiling: rows processed
+    rows_in: usize,
+    /// Profiling: timer
+    timer: OperatorTimer,
 }
 
 impl ProjectOperator {
     pub fn new(input: Box<dyn Operator>, projections: Vec<Projection>) -> Self {
-        Self { input, projections }
+        Self {
+            input,
+            projections,
+            rows_in: 0,
+            timer: OperatorTimer::new(),
+        }
     }
 
     fn get_span_from_row(row: &Row) -> Option<Span> {
@@ -100,7 +109,10 @@ impl Operator for ProjectOperator {
         match self.input.next_batch().await? {
             None => Ok(None),
             Some(batch) => {
+                self.timer.start();
+                self.rows_in += batch.len();
                 let projected: Vec<Row> = batch.iter().map(|row| self.project_row(row)).collect();
+                self.timer.stop();
                 Ok(Some(projected))
             }
         }
@@ -120,5 +132,26 @@ impl Operator for ProjectOperator {
 
     fn cancel(&mut self) {
         self.input.cancel();
+    }
+
+    fn stats(&self) -> Option<OperatorStats> {
+        Some(OperatorStats {
+            rows_in: self.rows_in,
+            rows_out: self.rows_in, // Project doesn't change row count
+            elapsed: self.timer.elapsed(),
+            details: Some(format!("{} columns", self.projections.len())),
+        })
+    }
+
+    fn operator_name(&self) -> &'static str {
+        "Project"
+    }
+
+    fn operator_type(&self) -> &'static str {
+        "Project"
+    }
+
+    fn children(&self) -> Vec<&dyn Operator> {
+        vec![self.input.as_ref()]
     }
 }

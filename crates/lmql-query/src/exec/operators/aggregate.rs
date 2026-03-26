@@ -307,6 +307,10 @@ impl Operator for HashAggregateOperator {
     fn segments_skipped(&self) -> usize {
         self.input.segments_skipped()
     }
+
+    fn children(&self) -> Vec<&dyn Operator> {
+        vec![self.input.as_ref()]
+    }
 }
 
 // Helper functions
@@ -320,7 +324,7 @@ fn value_to_f64(value: &Value) -> Option<f64> {
     }
 }
 
-fn compare_values(a: &Value, b: &Value) -> std::cmp::Ordering {
+pub fn compare_values(a: &Value, b: &Value) -> std::cmp::Ordering {
     match (a, b) {
         (Value::Int(a), Value::Int(b)) => a.cmp(b),
         (Value::Float(a), Value::Float(b)) => a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal),

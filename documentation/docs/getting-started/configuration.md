@@ -1,6 +1,6 @@
-# Configuration
+# LMStore Configuration
 
-LMQL is configured through environment variables and command-line flags.
+LMStore is configured through environment variables and command-line flags.
 
 ## Environment Variables
 
@@ -103,7 +103,39 @@ Options:
   -h, --help           Print help
 ```
 
+## Distributed Mode
+
+For production deployments requiring horizontal scaling, LMQL supports a distributed architecture with:
+
+- **Separate ingest and query nodes**: Scale reads and writes independently
+- **Hot WAL on S3**: Sub-second query visibility for recently ingested spans
+- **Redis coordination**: Lightweight metadata coordination between nodes
+
+Quick start for distributed mode:
+
+```bash
+# Enable distributed mode
+export LMQL_DISTRIBUTED_ENABLED=true
+export LMQL_DISTRIBUTED_REDIS_URL=redis://localhost:6379
+
+# Configure S3 storage (required for distributed mode)
+export LMQL_S3_ENDPOINT=http://localhost:9000
+export LMQL_S3_BUCKET=lmql
+export LMQL_S3_ACCESS_KEY=minioadmin
+export LMQL_S3_SECRET_KEY=minioadmin
+export LMQL_S3_ALLOW_HTTP=true
+
+# Set node mode (full, ingest_only, or query_only)
+export LMQL_DISTRIBUTED_NODE_MODE=full
+
+lmql server
+```
+
+See the [Distributed Deployment Guide](../guides/distributed-deployment.md) for full documentation.
+
 ## Next Steps
 
 - [Quickstart](quickstart.md) - Run your first query
 - [REST API](../api/rest-api.md) - API reference
+- [Configuration Reference](../reference/configuration.md) - All configuration options
+- [Distributed Deployment](../guides/distributed-deployment.md) - Horizontal scaling guide

@@ -118,4 +118,8 @@ impl Operator for ToTracesOperator {
     fn segments_scanned(&self) -> usize {
         self.input.segments_scanned()
     }
+
+    fn children(&self) -> Vec<&dyn Operator> {
+        vec![self.input.as_ref()]
+    }
 }

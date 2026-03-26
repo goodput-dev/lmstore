@@ -1,6 +1,15 @@
 # CLI Reference
 
-The `lmql` command-line tool provides commands for running queries and managing the server.
+The `lmql` command-line tool provides commands for running LMQL queries and managing the LMStore server.
+
+## Command Categories
+
+| Command | Component | Purpose |
+|---------|-----------|---------|
+| `lmql query` | LMQL | Execute queries |
+| `lmql explain` | LMQL | Show query plan |
+| `lmql server` | LMStore | Start server |
+| `lmql admin` | LMStore | Server administration |
 
 ## Installation
 
@@ -13,7 +22,7 @@ cargo build --release
 
 ### lmql server
 
-Start the LMQL server.
+Start the LMStore server.
 
 ```bash
 lmql server [OPTIONS]

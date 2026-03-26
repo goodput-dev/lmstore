@@ -5,12 +5,18 @@
 //! - gRPC API for OTLP ingestion
 //! - Server lifecycle management
 //! - Rate limiting and authentication middleware
+//! - Support for both local and distributed modes
+//! - Worker draining for rolling restarts
+//! - TLS/HTTPS support
 
 pub mod api;
+pub mod drain;
 pub mod middleware;
+pub mod scaling;
 pub mod state;
+pub mod tls;
 
-use lmql_core::{Config, Result};
+use lmql_core::{Config, NodeMode, Result};
 use lmql_ingest::{OtlpReceiver, SpanReceiver};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -19,7 +25,7 @@ use tokio::sync::RwLock;
 use tonic::transport::Server as TonicServer;
 use tracing::{debug, error, info, warn};
 
-use state::ServerState;
+use state::{PipelineMode, ServerState};
 
 /// LMQL Server
 pub struct Server {
@@ -34,15 +40,26 @@ impl Server {
 
     /// Start the server
     ///
-    /// This starts:
-    /// - HTTP API server on http_address (default :8080)
-    /// - OTLP gRPC receiver on otlp_address (default :4317)
+    /// Based on node_mode:
+    /// - Full: HTTP API + OTLP gRPC receiver
+    /// - IngestOnly: OTLP gRPC receiver only
+    /// - QueryOnly: HTTP API only
     ///
     /// Returns when the server is shut down.
     pub async fn start(&self) -> Result<()> {
+        let node_mode = self.config.distributed.node_mode;
+        let mode_str = if self.config.distributed.enabled {
+            "distributed"
+        } else {
+            "local"
+        };
+
         info!(
-            "LMQL server starting on {} (HTTP), {} (OTLP)",
-            self.config.server.http_address, self.config.server.otlp_address
+            node_mode = ?node_mode,
+            mode = mode_str,
+            http = %self.config.server.http_address,
+            otlp = %self.config.server.otlp_address,
+            "LMQL server starting"
         );
 
         // Initialize server state
@@ -54,25 +71,59 @@ impl Server {
             }
         };
 
-        // Recover from WAL if needed
-        {
+        // Recover from WAL if needed (only for local mode with ingest)
+        if node_mode != NodeMode::QueryOnly {
             let state_guard = state.read().await;
-            let mut pipeline = state_guard.pipeline.write().await;
-            match pipeline.recover().await {
-                Ok(result) => {
-                    if result.spans_recovered > 0 {
-                        info!(
-                            "Recovered {} spans from WAL ({} entries)",
-                            result.spans_recovered, result.wal_entries
-                        );
+            if let PipelineMode::Local(pipeline) = &state_guard.pipeline {
+                let mut pipeline = pipeline.write().await;
+                match pipeline.recover().await {
+                    Ok(result) => {
+                        if result.spans_recovered > 0 {
+                            info!(
+                                spans = result.spans_recovered,
+                                entries = result.wal_entries,
+                                "Recovered spans from WAL"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        error!(error = %e, "WAL recovery failed");
                     }
                 }
-                Err(e) => {
-                    error!("WAL recovery failed: {}", e);
-                }
             }
+            // Distributed mode: no recovery needed (WAL is in S3)
         }
 
+        // Start OTLP receiver if not QueryOnly mode
+        let grpc_handle = if node_mode != NodeMode::QueryOnly {
+            Some(self.start_otlp_receiver(&state).await?)
+        } else {
+            None
+        };
+
+        // Start HTTP server if not IngestOnly mode
+        if node_mode != NodeMode::IngestOnly {
+            self.start_http_server(&state).await?;
+        } else {
+            // IngestOnly: wait for shutdown signal
+            info!("IngestOnly mode: waiting for shutdown signal");
+            shutdown_signal().await;
+        }
+
+        // Cleanup
+        if let Some(handles) = grpc_handle {
+            handles.0.abort();
+            handles.1.abort();
+        }
+
+        Ok(())
+    }
+
+    /// Start the OTLP gRPC receiver and pipeline consumer
+    async fn start_otlp_receiver(
+        &self,
+        state: &Arc<RwLock<ServerState>>,
+    ) -> Result<(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>)> {
         // Create OTLP receiver channel
         let buffer_size = self.config.ingest.channel_buffer_size;
         let (mut span_rx, span_tx) = SpanReceiver::new(buffer_size);
@@ -88,10 +139,33 @@ impl Server {
             .parse()
             .map_err(|e| lmql_core::Error::Config(format!("Invalid OTLP address: {}", e)))?;
 
+        // Build gRPC server with optional TLS
+        let tls_enabled = self.config.tls.enabled;
+        let tls_config = if tls_enabled {
+            Some(
+                tls::build_grpc_tls_config(&self.config.tls)
+                    .map_err(|e| lmql_core::Error::Config(format!("gRPC TLS error: {}", e)))?,
+            )
+        } else {
+            None
+        };
+
         // Start gRPC server for OTLP
         let grpc_handle = tokio::spawn(async move {
-            info!("OTLP gRPC server listening on {}", otlp_addr);
-            if let Err(e) = TonicServer::builder()
+            if tls_enabled {
+                info!("OTLP gRPC server (TLS) listening on {}", otlp_addr);
+            } else {
+                info!("OTLP gRPC server listening on {}", otlp_addr);
+            }
+
+            let mut builder = TonicServer::builder();
+            if let Some(tls) = tls_config {
+                builder = builder
+                    .tls_config(tls)
+                    .expect("Failed to configure gRPC TLS");
+            }
+
+            if let Err(e) = builder
                 .add_service(otlp_receiver.into_service())
                 .serve(otlp_addr)
                 .await
@@ -107,25 +181,53 @@ impl Server {
             while let Some(spans) = span_rx.recv().await {
                 let span_count = spans.len();
                 let state = state_for_consumer.read().await;
-                let mut pipeline = state.pipeline.write().await;
 
-                match pipeline.ingest(spans).await {
-                    Ok(result) => {
-                        debug!(
-                            "Ingested {} spans (valid: {}, rejected: {})",
-                            span_count,
-                            result.validation_stats.valid,
-                            result.validation_stats.rejected
-                        );
+                match &state.pipeline {
+                    PipelineMode::Local(pipeline) => {
+                        let mut pipeline = pipeline.write().await;
+                        match pipeline.ingest(spans).await {
+                            Ok(result) => {
+                                debug!(
+                                    spans = span_count,
+                                    valid = result.validation_stats.valid,
+                                    rejected = result.validation_stats.rejected,
+                                    "Ingested spans (local)"
+                                );
+                            }
+                            Err(e) => {
+                                warn!(error = %e, "Local ingest error");
+                            }
+                        }
                     }
-                    Err(e) => {
-                        warn!("Ingest error: {}", e);
+                    PipelineMode::Distributed(pipeline) => {
+                        let mut pipeline = pipeline.write().await;
+                        match pipeline.ingest(spans).await {
+                            Ok(result) => {
+                                debug!(
+                                    spans = span_count,
+                                    valid = result.validation_stats.valid,
+                                    hot = result.hot_span_count,
+                                    "Ingested spans (distributed)"
+                                );
+                            }
+                            Err(e) => {
+                                warn!(error = %e, "Distributed ingest error");
+                            }
+                        }
+                    }
+                    PipelineMode::ReadOnly(_) | PipelineMode::None => {
+                        warn!("Received spans in query-only mode, ignoring");
                     }
                 }
             }
             debug!("Pipeline consumer stopped");
         });
 
+        Ok((grpc_handle, consumer_handle))
+    }
+
+    /// Start the HTTP server
+    async fn start_http_server(&self, state: &Arc<RwLock<ServerState>>) -> Result<()> {
         // Build HTTP router
         let app = api::router(state.clone());
 
@@ -137,21 +239,38 @@ impl Server {
             .parse()
             .map_err(|e| lmql_core::Error::Config(format!("Invalid HTTP address: {}", e)))?;
 
-        // Start HTTP server
-        let listener = TcpListener::bind(http_addr).await.map_err(|e| {
-            lmql_core::Error::Config(format!("Failed to bind HTTP server: {}", e))
-        })?;
+        // Check if TLS is enabled
+        if self.config.tls.enabled {
+            info!(
+                addr = %http_addr,
+                cert = %self.config.tls.cert_path.display(),
+                "Starting HTTPS server with TLS"
+            );
 
-        info!("HTTP server listening on {}", http_addr);
+            let rustls_config = tls::build_server_config(&self.config.tls)
+                .map_err(|e| lmql_core::Error::Config(format!("TLS configuration error: {}", e)))?;
 
-        // Run the HTTP server (blocks until shutdown)
-        axum::serve(listener, app)
-            .await
-            .map_err(|e| lmql_core::Error::Internal(format!("Server error: {}", e)))?;
+            let tls_config = axum_server::tls_rustls::RustlsConfig::from_config(
+                std::sync::Arc::new(rustls_config),
+            );
 
-        // Cleanup
-        grpc_handle.abort();
-        consumer_handle.abort();
+            axum_server::bind_rustls(http_addr, tls_config)
+                .serve(app.into_make_service())
+                .await
+                .map_err(|e| lmql_core::Error::Internal(format!("HTTPS server error: {}", e)))?;
+        } else {
+            // Start HTTP server (no TLS)
+            let listener = TcpListener::bind(http_addr).await.map_err(|e| {
+                lmql_core::Error::Config(format!("Failed to bind HTTP server: {}", e))
+            })?;
+
+            info!("HTTP server listening on {}", http_addr);
+
+            // Run the HTTP server (blocks until shutdown)
+            axum::serve(listener, app)
+                .await
+                .map_err(|e| lmql_core::Error::Internal(format!("Server error: {}", e)))?;
+        }
 
         Ok(())
     }
@@ -161,9 +280,19 @@ impl Server {
         &self,
         shutdown_signal: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> Result<()> {
+        let node_mode = self.config.distributed.node_mode;
+        let mode_str = if self.config.distributed.enabled {
+            "distributed"
+        } else {
+            "local"
+        };
+
         info!(
-            "LMQL server starting on {} (HTTP), {} (OTLP)",
-            self.config.server.http_address, self.config.server.otlp_address
+            node_mode = ?node_mode,
+            mode = mode_str,
+            http = %self.config.server.http_address,
+            otlp = %self.config.server.otlp_address,
+            "LMQL server starting"
         );
 
         // Initialize server state
@@ -175,28 +304,74 @@ impl Server {
             }
         };
 
-        // Recover from WAL if needed
-        {
+        // Recover from WAL if needed (only for local mode with ingest)
+        if node_mode != NodeMode::QueryOnly {
             let state_guard = state.read().await;
-            let mut pipeline = state_guard.pipeline.write().await;
-            match pipeline.recover().await {
-                Ok(result) => {
-                    if result.spans_recovered > 0 {
-                        info!(
-                            "Recovered {} spans from WAL ({} entries)",
-                            result.spans_recovered, result.wal_entries
-                        );
+            if let PipelineMode::Local(pipeline) = &state_guard.pipeline {
+                let mut pipeline = pipeline.write().await;
+                match pipeline.recover().await {
+                    Ok(result) => {
+                        if result.spans_recovered > 0 {
+                            info!(
+                                spans = result.spans_recovered,
+                                entries = result.wal_entries,
+                                "Recovered spans from WAL"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        error!(error = %e, "WAL recovery failed");
                     }
                 }
-                Err(e) => {
-                    error!("WAL recovery failed: {}", e);
-                }
             }
+            // Distributed mode: no recovery needed (WAL is in S3)
         }
 
         // Create shutdown channel for coordinated shutdown
         let (shutdown_tx, _shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
 
+        // Start OTLP receiver if not QueryOnly mode
+        let grpc_handle = if node_mode != NodeMode::QueryOnly {
+            Some(
+                self.start_otlp_receiver_with_shutdown(&state, shutdown_tx.subscribe())
+                    .await?,
+            )
+        } else {
+            None
+        };
+
+        // Start HTTP server if not IngestOnly mode
+        if node_mode != NodeMode::IngestOnly {
+            self.start_http_server_with_shutdown(&state, shutdown_signal, shutdown_tx)
+                .await?;
+        } else {
+            // IngestOnly: wait for shutdown signal
+            info!("IngestOnly mode: waiting for shutdown signal");
+            shutdown_signal.await;
+            info!("Shutdown signal received");
+
+            // Signal other components to shut down
+            let _ = shutdown_tx.send(());
+
+            // Graceful shutdown
+            self.graceful_shutdown(&state).await;
+        }
+
+        // Wait for background tasks to complete
+        if let Some(handles) = grpc_handle {
+            let _ = handles.0.await;
+            handles.1.abort();
+        }
+
+        Ok(())
+    }
+
+    /// Start the OTLP receiver with shutdown support
+    async fn start_otlp_receiver_with_shutdown(
+        &self,
+        state: &Arc<RwLock<ServerState>>,
+        mut grpc_shutdown_rx: tokio::sync::broadcast::Receiver<()>,
+    ) -> Result<(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>)> {
         // Create OTLP receiver channel
         let buffer_size = self.config.ingest.channel_buffer_size;
         let (mut span_rx, span_tx) = SpanReceiver::new(buffer_size);
@@ -212,11 +387,33 @@ impl Server {
             .parse()
             .map_err(|e| lmql_core::Error::Config(format!("Invalid OTLP address: {}", e)))?;
 
+        // Build gRPC server with optional TLS
+        let tls_enabled = self.config.tls.enabled;
+        let tls_config = if tls_enabled {
+            Some(
+                tls::build_grpc_tls_config(&self.config.tls)
+                    .map_err(|e| lmql_core::Error::Config(format!("gRPC TLS error: {}", e)))?,
+            )
+        } else {
+            None
+        };
+
         // Start gRPC server for OTLP with graceful shutdown
-        let mut grpc_shutdown_rx = shutdown_tx.subscribe();
         let grpc_handle = tokio::spawn(async move {
-            info!("OTLP gRPC server listening on {}", otlp_addr);
-            let server = TonicServer::builder()
+            if tls_enabled {
+                info!("OTLP gRPC server (TLS) listening on {}", otlp_addr);
+            } else {
+                info!("OTLP gRPC server listening on {}", otlp_addr);
+            }
+
+            let mut builder = TonicServer::builder();
+            if let Some(tls) = tls_config {
+                builder = builder
+                    .tls_config(tls)
+                    .expect("Failed to configure gRPC TLS");
+            }
+
+            let server = builder
                 .add_service(otlp_receiver.into_service())
                 .serve_with_shutdown(otlp_addr, async move {
                     let _ = grpc_shutdown_rx.recv().await;
@@ -235,25 +432,58 @@ impl Server {
             while let Some(spans) = span_rx.recv().await {
                 let span_count = spans.len();
                 let state = state_for_consumer.read().await;
-                let mut pipeline = state.pipeline.write().await;
 
-                match pipeline.ingest(spans).await {
-                    Ok(result) => {
-                        debug!(
-                            "Ingested {} spans (valid: {}, rejected: {})",
-                            span_count,
-                            result.validation_stats.valid,
-                            result.validation_stats.rejected
-                        );
+                match &state.pipeline {
+                    PipelineMode::Local(pipeline) => {
+                        let mut pipeline = pipeline.write().await;
+                        match pipeline.ingest(spans).await {
+                            Ok(result) => {
+                                debug!(
+                                    spans = span_count,
+                                    valid = result.validation_stats.valid,
+                                    rejected = result.validation_stats.rejected,
+                                    "Ingested spans (local)"
+                                );
+                            }
+                            Err(e) => {
+                                warn!(error = %e, "Local ingest error");
+                            }
+                        }
                     }
-                    Err(e) => {
-                        warn!("Ingest error: {}", e);
+                    PipelineMode::Distributed(pipeline) => {
+                        let mut pipeline = pipeline.write().await;
+                        match pipeline.ingest(spans).await {
+                            Ok(result) => {
+                                debug!(
+                                    spans = span_count,
+                                    valid = result.validation_stats.valid,
+                                    hot = result.hot_span_count,
+                                    "Ingested spans (distributed)"
+                                );
+                            }
+                            Err(e) => {
+                                warn!(error = %e, "Distributed ingest error");
+                            }
+                        }
+                    }
+                    PipelineMode::ReadOnly(_) | PipelineMode::None => {
+                        warn!("Received spans in query-only mode, ignoring");
                     }
                 }
             }
             debug!("Pipeline consumer stopped");
         });
 
+        Ok((grpc_handle, consumer_handle))
+    }
+
+    /// Start the HTTP server with graceful shutdown
+    async fn start_http_server_with_shutdown(
+        &self,
+        state: &Arc<RwLock<ServerState>>,
+        shutdown_signal: impl std::future::Future<Output = ()> + Send + 'static,
+        shutdown_tx: tokio::sync::broadcast::Sender<()>,
+    ) -> Result<()> {
         // Build HTTP router
         let app = api::router(state.clone());
 
@@ -265,49 +495,111 @@ impl Server {
             .parse()
             .map_err(|e| lmql_core::Error::Config(format!("Invalid HTTP address: {}", e)))?;
 
-        // Start HTTP server
-        let listener = TcpListener::bind(http_addr).await.map_err(|e| {
-            lmql_core::Error::Config(format!("Failed to bind HTTP server: {}", e))
-        })?;
+        // Check if TLS is enabled
+        if self.config.tls.enabled {
+            info!(
+                addr = %http_addr,
+                cert = %self.config.tls.cert_path.display(),
+                "Starting HTTPS server with TLS (graceful shutdown enabled)"
+            );
 
-        info!("HTTP server listening on {}", http_addr);
+            let rustls_config = tls::build_server_config(&self.config.tls)
+                .map_err(|e| lmql_core::Error::Config(format!("TLS configuration error: {}", e)))?;
 
-        // Run the server with graceful shutdown
-        let state_for_shutdown = state.clone();
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
+            let tls_config = axum_server::tls_rustls::RustlsConfig::from_config(
+                std::sync::Arc::new(rustls_config),
+            );
+
+            // Use Handle for graceful shutdown
+            let handle = axum_server::Handle::new();
+            let shutdown_handle = handle.clone();
+            let state_for_shutdown = state.clone();
+
+            // Spawn shutdown handler
+            tokio::spawn(async move {
                 shutdown_signal.await;
                 info!("Shutdown signal received");
 
                 // Signal other components to shut down
                 let _ = shutdown_tx.send(());
 
-                // Graceful shutdown: flush pending data
-                let state = state_for_shutdown.read().await;
-                let mut pipeline = state.pipeline.write().await;
+                // Graceful shutdown
+                Self::graceful_shutdown_inner(&state_for_shutdown).await;
 
+                // Signal server to shutdown
+                shutdown_handle.graceful_shutdown(Some(std::time::Duration::from_secs(30)));
+            });
+
+            axum_server::bind_rustls(http_addr, tls_config)
+                .handle(handle)
+                .serve(app.into_make_service())
+                .await
+                .map_err(|e| lmql_core::Error::Internal(format!("HTTPS server error: {}", e)))?;
+        } else {
+            // Start HTTP server (no TLS)
+            let listener = TcpListener::bind(http_addr).await.map_err(|e| {
+                lmql_core::Error::Config(format!("Failed to bind HTTP server: {}", e))
+            })?;
+
+            info!("HTTP server listening on {}", http_addr);
+
+            // Run the server with graceful shutdown
+            let state_for_shutdown = state.clone();
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    shutdown_signal.await;
+                    info!("Shutdown signal received");
+
+                    // Signal other components to shut down
+                    let _ = shutdown_tx.send(());
+
+                    // Graceful shutdown
+                    Self::graceful_shutdown_inner(&state_for_shutdown).await;
+                })
+                .await
+                .map_err(|e| lmql_core::Error::Internal(format!("Server error: {}", e)))?;
+        }
+
+        Ok(())
+    }
+
+    /// Graceful shutdown helper (async, takes &self)
+    async fn graceful_shutdown(&self, state: &Arc<RwLock<ServerState>>) {
+        Self::graceful_shutdown_inner(state).await;
+    }
+
+    /// Inner graceful shutdown (static, for use in closures)
+    async fn graceful_shutdown_inner(state: &Arc<RwLock<ServerState>>) {
+        let state = state.read().await;
+
+        match &state.pipeline {
+            PipelineMode::Local(pipeline) => {
+                let mut pipeline = pipeline.write().await;
                 if pipeline.has_pending() {
                     info!("Flushing pending spans...");
                     if let Err(e) = pipeline.flush().await {
-                        error!("Failed to flush pending spans: {}", e);
+                        error!(error = %e, "Failed to flush pending spans");
                     }
                 }
-
-                // Flush indexes
-                if let Err(e) = state.flush_indexes() {
-                    error!("Failed to flush indexes: {}", e);
+            }
+            PipelineMode::Distributed(pipeline) => {
+                let mut pipeline = pipeline.write().await;
+                info!("Shutting down distributed pipeline...");
+                if let Err(e) = pipeline.shutdown().await {
+                    error!(error = %e, "Failed to shutdown distributed pipeline");
                 }
+            }
+            PipelineMode::ReadOnly(_) | PipelineMode::None => {
+                // Nothing to flush for query-only modes
+            }
+        }
 
-                info!("Shutdown complete");
-            })
-            .await
-            .map_err(|e| lmql_core::Error::Internal(format!("Server error: {}", e)))?;
+        // Flush indexes
+        if let Err(e) = state.flush_indexes() {
+            error!(error = %e, "Failed to flush indexes");
+        }
 
-        // Wait for background tasks to complete
-        let _ = grpc_handle.await;
-        consumer_handle.abort();
-
-        Ok(())
+        info!("Shutdown complete");
     }
 
     /// Shutdown the server gracefully

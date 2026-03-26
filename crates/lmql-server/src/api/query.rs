@@ -83,8 +83,19 @@ async fn execute_query(
 
     let state = state.read().await;
 
+    // Check if executor is available (not in IngestOnly mode)
+    let executor = match &state.executor {
+        Some(exec) => exec,
+        None => {
+            metrics::QUERY_IN_FLIGHT.dec();
+            return Err(ApiError::Internal {
+                message: "Query execution not available in ingest-only mode".to_string(),
+            });
+        }
+    };
+
     // Execute the query
-    let result = match state.executor.execute(&query_str).await {
+    let result = match executor.execute(&query_str).await {
         Ok(r) => r,
         Err(e) => {
             // Record error metrics

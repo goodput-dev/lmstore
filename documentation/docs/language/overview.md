@@ -1,6 +1,15 @@
-# Language Overview
+# LMQL Language Overview
 
-LMQL (Language for Monitoring Query Language) is a trace-native query language designed for AI observability systems.
+LMQL (Language for Monitoring Query Language) is a trace-native query language designed for AI observability systems. LMQL queries are executed by LMStore, the storage and server engine.
+
+## LMQL vs LMStore
+
+| Component | Purpose |
+|-----------|---------|
+| **LMQL** | Query language: syntax, operators, type system, semantics |
+| **LMStore** | Storage engine: ingestion, storage, query execution, distribution |
+
+This page documents LMQL, the query language. For storage and server details, see [LMStore Architecture](../architecture/overview.md).
 
 ## Design Principles
 

@@ -4,6 +4,61 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// TLS configuration for HTTPS and gRPC TLS
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TlsConfig {
+    /// Whether TLS is enabled
+    pub enabled: bool,
+    /// Path to the TLS certificate file (PEM format)
+    pub cert_path: PathBuf,
+    /// Path to the TLS private key file (PEM format)
+    pub key_path: PathBuf,
+    /// Optional path to CA certificate for client verification
+    pub ca_cert_path: Option<PathBuf>,
+    /// Require client certificates (mTLS)
+    pub require_client_cert: bool,
+}
+
+impl Default for TlsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cert_path: PathBuf::from("/etc/lmql/certs/server.crt"),
+            key_path: PathBuf::from("/etc/lmql/certs/server.key"),
+            ca_cert_path: None,
+            require_client_cert: false,
+        }
+    }
+}
+
+/// Authentication configuration
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuthConfig {
+    /// Whether authentication is enabled (defaults to true for production)
+    pub enabled: bool,
+    /// API keys (can be provided as hashed or plain, will be hashed internally)
+    /// Keys prefixed with "sha256:" are treated as pre-hashed
+    #[serde(default)]
+    pub api_keys: Vec<String>,
+    /// Paths that bypass authentication
+    #[serde(default = "default_public_paths")]
+    pub public_paths: Vec<String>,
+}
+
+fn default_public_paths() -> Vec<String> {
+    vec!["/health".to_string(), "/metrics".to_string()]
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true, // Enabled by default for production safety
+            api_keys: Vec::new(),
+            public_paths: default_public_paths(),
+        }
+    }
+}
+
 /// Main configuration for LMQL server
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Config {
@@ -21,6 +76,15 @@ pub struct Config {
 
     /// Compaction configuration
     pub compaction: CompactionConfig,
+
+    /// Distributed mode configuration
+    pub distributed: DistributedConfig,
+
+    /// TLS configuration
+    pub tls: TlsConfig,
+
+    /// Authentication configuration
+    pub auth: AuthConfig,
 }
 
 
@@ -210,6 +274,72 @@ impl Default for CompactionConfig {
     }
 }
 
+/// Node operational mode for distributed deployments
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeMode {
+    /// Full mode: both ingest (OTLP) and query (HTTP) - default
+    #[default]
+    Full,
+    /// Ingest only: OTLP receiver + distributed pipeline, no HTTP API
+    IngestOnly,
+    /// Query only: HTTP API + read-only hot WAL access, no OTLP
+    QueryOnly,
+}
+
+/// Distributed mode configuration
+///
+/// Enables distributed hot WAL with S3 storage and Redis coordination
+/// for sub-second visibility of ingested spans.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DistributedConfig {
+    /// Enable distributed mode (requires Redis and S3)
+    pub enabled: bool,
+
+    /// Redis connection URL for coordination
+    pub redis_url: String,
+
+    /// Node ID (auto-generated UUID if not specified)
+    pub node_id: Option<String>,
+
+    /// WAL flush interval (how often to flush buffer to S3)
+    #[serde(with = "humantime_serde")]
+    pub wal_flush_interval: Duration,
+
+    /// Hot window duration (how long WAL files remain queryable)
+    #[serde(with = "humantime_serde")]
+    pub hot_window: Duration,
+
+    /// S3 prefix for WAL files
+    pub wal_prefix: String,
+
+    /// Enable compaction (moves hot WAL to cold segments)
+    pub compaction_enabled: bool,
+
+    /// Compaction interval
+    #[serde(with = "humantime_serde")]
+    pub compaction_interval: Duration,
+
+    /// Node mode for distributed operation
+    pub node_mode: NodeMode,
+}
+
+impl Default for DistributedConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            redis_url: "redis://127.0.0.1:6379".to_string(),
+            node_id: None,
+            wal_flush_interval: Duration::from_millis(100),
+            hot_window: Duration::from_secs(30),
+            wal_prefix: "hot-wal".to_string(),
+            compaction_enabled: true,
+            compaction_interval: Duration::from_secs(10),
+            node_mode: NodeMode::Full,
+        }
+    }
+}
+
 // humantime_serde for Duration serialization
 mod humantime_serde {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -219,8 +349,12 @@ mod humantime_serde {
     where
         S: Serializer,
     {
-        let secs = duration.as_secs();
-        format!("{}s", secs).serialize(serializer)
+        let millis = duration.as_millis();
+        if millis < 1000 {
+            format!("{}ms", millis).serialize(serializer)
+        } else {
+            format!("{}s", duration.as_secs()).serialize(serializer)
+        }
     }
 
     pub fn deserialize<'de, D>(deserializer: D) -> Result<Duration, D::Error>
@@ -228,6 +362,13 @@ mod humantime_serde {
         D: Deserializer<'de>,
     {
         let s = String::deserialize(deserializer)?;
+        // Handle 'ms' suffix for milliseconds
+        if s.ends_with("ms") {
+            let num: u64 = s[..s.len() - 2]
+                .parse()
+                .map_err(serde::de::Error::custom)?;
+            return Ok(Duration::from_millis(num));
+        }
         // Simple parsing: look for 's', 'm', 'h', 'd' suffix
         let (num, unit) = s.split_at(s.len() - 1);
         let num: u64 = num.parse().map_err(serde::de::Error::custom)?;
@@ -251,6 +392,10 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.server.otlp_address, "0.0.0.0:4317");
         assert_eq!(config.ingest.max_batch_size, 10_000);
+        // TLS disabled by default
+        assert!(!config.tls.enabled);
+        // Auth enabled by default (production safe)
+        assert!(config.auth.enabled);
     }
 
     #[test]
@@ -259,5 +404,24 @@ mod tests {
         let json = serde_json::to_string_pretty(&config).unwrap();
         let parsed: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.server.otlp_address, config.server.otlp_address);
+        assert_eq!(parsed.tls.enabled, config.tls.enabled);
+        assert_eq!(parsed.auth.enabled, config.auth.enabled);
+    }
+
+    #[test]
+    fn test_tls_config_default() {
+        let tls = TlsConfig::default();
+        assert!(!tls.enabled);
+        assert!(!tls.require_client_cert);
+        assert!(tls.ca_cert_path.is_none());
+    }
+
+    #[test]
+    fn test_auth_config_default() {
+        let auth = AuthConfig::default();
+        assert!(auth.enabled);
+        assert!(auth.api_keys.is_empty());
+        assert!(auth.public_paths.contains(&"/health".to_string()));
+        assert!(auth.public_paths.contains(&"/metrics".to_string()));
     }
 }

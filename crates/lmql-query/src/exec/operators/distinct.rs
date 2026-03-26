@@ -97,4 +97,8 @@ impl Operator for DistinctOperator {
     fn segments_skipped(&self) -> usize {
         self.input.segments_skipped()
     }
+
+    fn children(&self) -> Vec<&dyn Operator> {
+        vec![self.input.as_ref()]
+    }
 }

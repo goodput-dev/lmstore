@@ -21,8 +21,14 @@ async-trait = { workspace = true }
 # Networking
 tonic = { workspace = true }
 axum = { workspace = true }
+axum-server = { workspace = true }
 tower = { workspace = true }
 tower-http = { workspace = true }
+
+# TLS
+rustls = { workspace = true }
+rustls-pemfile = { workspace = true }
+tokio-rustls = { workspace = true }
 
 # Serialization
 serde = { workspace = true }
@@ -39,6 +45,10 @@ tracing-subscriber = { workspace = true }
 # Utilities
 chrono = { workspace = true }
 hostname = { workspace = true }
+uuid = { workspace = true }
+
+# Crypto
+sha2 = { workspace = true }
 
 # Rate limiting
 governor = { workspace = true }

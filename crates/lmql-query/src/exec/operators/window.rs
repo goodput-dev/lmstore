@@ -274,6 +274,10 @@ impl Operator for WindowOperator {
     fn segments_scanned(&self) -> usize {
         self.input.segments_scanned()
     }
+
+    fn children(&self) -> Vec<&dyn Operator> {
+        vec![self.input.as_ref()]
+    }
 }
 
 /// Convert a Value to nanoseconds timestamp

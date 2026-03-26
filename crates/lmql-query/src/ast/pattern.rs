@@ -38,12 +38,24 @@ impl SpanPattern {
 pub enum SequenceOp {
     /// A -> B: A followed by B (parent-child or sequential in time)
     FollowedBy,
+    /// parent_of(A, B): A is the direct parent of B
+    ParentOf,
+    /// child_of(A, B): A is the direct child of B
+    ChildOf,
+    /// ancestor_of(A, B): A is an ancestor of B
+    AncestorOf,
+    /// descendant_of(A, B): A is a descendant of B
+    DescendantOf,
 }
 
 impl std::fmt::Display for SequenceOp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SequenceOp::FollowedBy => write!(f, "->"),
+            SequenceOp::ParentOf => write!(f, "parent_of"),
+            SequenceOp::ChildOf => write!(f, "child_of"),
+            SequenceOp::AncestorOf => write!(f, "ancestor_of"),
+            SequenceOp::DescendantOf => write!(f, "descendant_of"),
         }
     }
 }

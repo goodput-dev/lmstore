@@ -5,7 +5,7 @@ use lmql_core::{Result, Span as DataSpan};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use crate::ast::{SpanPattern, StructuralPattern};
+use crate::ast::{SpanPattern, SequenceOp, StructuralPattern};
 use crate::exec::eval::Evaluator;
 use crate::exec::operators::Operator;
 use crate::exec::{Row, Trace, Value};
@@ -29,11 +29,11 @@ impl PatternMatchOperator {
             }
             StructuralPattern::Sequence {
                 left,
-                op: _,
+                op,
                 right,
                 within,
                 ..
-            } => self.match_sequence_pattern(trace, left, right, *within),
+            } => self.match_sequence_pattern(trace, left, *op, right, *within),
             StructuralPattern::Not { pattern, .. } => {
                 // For NOT, we return a match if the inner pattern does NOT match
                 let inner_matches = self.match_pattern(trace, pattern);
@@ -67,11 +67,12 @@ impl PatternMatchOperator {
             .collect()
     }
 
-    /// Match a sequence pattern: left -> right [within duration]
+    /// Match a sequence pattern: left op right [within duration]
     fn match_sequence_pattern(
         &self,
         trace: &Trace,
         left: &StructuralPattern,
+        op: SequenceOp,
         right: &StructuralPattern,
         within: Option<i64>,
     ) -> Vec<PatternMatchResult> {
@@ -82,26 +83,49 @@ impl PatternMatchOperator {
 
         for l in &left_matches {
             for r in &right_matches {
-                // Check if right follows left
                 if let (Some(l_span), Some(r_span)) = (l.last_span(), r.first_span()) {
-                    // Skip self-matches (same span cannot follow itself)
+                    // Skip self-matches (same span cannot match with itself)
                     if l_span.span_id() == r_span.span_id() {
                         continue;
                     }
 
-                    // Check timing: right starts after left starts
-                    if r_span.start_time >= l_span.start_time {
-                        // Check WITHIN constraint: time between end of left and start of right
-                        let time_diff = (r_span.start_time - l_span.end_time)
-                            .num_nanoseconds()
-                            .unwrap_or(i64::MAX);
+                    let matches = match op {
+                        SequenceOp::FollowedBy => {
+                            // Check timing: right starts after left starts
+                            if r_span.start_time >= l_span.start_time {
+                                // Check WITHIN constraint: time between end of left and start of right
+                                let time_diff = (r_span.start_time - l_span.end_time)
+                                    .num_nanoseconds()
+                                    .unwrap_or(i64::MAX);
 
-                        // If time_diff is negative, spans overlap which is fine
-                        let effective_diff = time_diff.max(0);
+                                // If time_diff is negative, spans overlap which is fine
+                                let effective_diff = time_diff.max(0);
 
-                        if within.map(|w| effective_diff <= w).unwrap_or(true) {
-                            results.push(PatternMatchResult::sequence(l.clone(), r.clone()));
+                                within.map(|w| effective_diff <= w).unwrap_or(true)
+                            } else {
+                                false
+                            }
                         }
+                        SequenceOp::ParentOf => {
+                            // l_span is the parent of r_span
+                            trace.is_parent_of(l_span, r_span)
+                        }
+                        SequenceOp::ChildOf => {
+                            // l_span is the child of r_span
+                            trace.is_child_of(l_span, r_span)
+                        }
+                        SequenceOp::AncestorOf => {
+                            // l_span is an ancestor of r_span
+                            trace.is_ancestor_of(l_span, r_span)
+                        }
+                        SequenceOp::DescendantOf => {
+                            // l_span is a descendant of r_span
+                            trace.is_descendant_of(l_span, r_span)
+                        }
+                    };
+
+                    if matches {
+                        results.push(PatternMatchResult::sequence(l.clone(), r.clone()));
                     }
                 }
             }
@@ -213,6 +237,10 @@ impl Operator for PatternMatchOperator {
 
     fn segments_scanned(&self) -> usize {
         self.input.segments_scanned()
+    }
+
+    fn children(&self) -> Vec<&dyn Operator> {
+        vec![self.input.as_ref()]
     }
 }
 
@@ -334,5 +362,152 @@ mod tests {
         async fn next_batch(&mut self) -> Result<Option<Vec<Row>>> {
             Ok(None)
         }
+    }
+
+    fn make_span_with_parent(name: &str, start_ms: i64, end_ms: i64, parent_id: Option<lmql_core::SpanId>) -> DataSpan {
+        let now = Utc::now();
+        let mut span = DataSpan::new(name, "test_project");
+        span.start_time = now + chrono::Duration::milliseconds(start_ms);
+        span.end_time = now + chrono::Duration::milliseconds(end_ms);
+        span.parent_span_id = parent_id;
+        span
+    }
+
+    #[test]
+    fn test_parent_of_pattern() {
+        use crate::ast::SequenceOp;
+
+        // Create parent span
+        let parent = make_span("parent", 0, 100);
+        let parent_span_id = parent.context.span_id.clone();
+
+        // Create child span with parent reference
+        let child = make_span_with_parent("child", 10, 90, Some(parent_span_id));
+
+        let trace = make_trace(vec![parent, child]);
+
+        // Pattern: parent_of(span(), span())
+        let left = StructuralPattern::Single(SpanPattern::new(None, LexerSpan::default()));
+        let right = StructuralPattern::Single(SpanPattern::new(None, LexerSpan::default()));
+        let pattern = StructuralPattern::Sequence {
+            left: Box::new(left),
+            op: SequenceOp::ParentOf,
+            right: Box::new(right),
+            within: None,
+            span: LexerSpan::default(),
+        };
+
+        let op = PatternMatchOperator {
+            input: Box::new(EmptyOperator),
+            pattern,
+        };
+
+        let matches = op.match_pattern(&trace, &op.pattern);
+        // parent is parent_of child -> 1 match
+        assert_eq!(matches.len(), 1);
+    }
+
+    #[test]
+    fn test_child_of_pattern() {
+        use crate::ast::SequenceOp;
+
+        let parent = make_span("parent", 0, 100);
+        let parent_span_id = parent.context.span_id.clone();
+        let child = make_span_with_parent("child", 10, 90, Some(parent_span_id));
+
+        let trace = make_trace(vec![parent, child]);
+
+        // Pattern: child_of(span(), span())
+        let left = StructuralPattern::Single(SpanPattern::new(None, LexerSpan::default()));
+        let right = StructuralPattern::Single(SpanPattern::new(None, LexerSpan::default()));
+        let pattern = StructuralPattern::Sequence {
+            left: Box::new(left),
+            op: SequenceOp::ChildOf,
+            right: Box::new(right),
+            within: None,
+            span: LexerSpan::default(),
+        };
+
+        let op = PatternMatchOperator {
+            input: Box::new(EmptyOperator),
+            pattern,
+        };
+
+        let matches = op.match_pattern(&trace, &op.pattern);
+        // child is child_of parent -> 1 match
+        assert_eq!(matches.len(), 1);
+    }
+
+    #[test]
+    fn test_ancestor_of_pattern() {
+        use crate::ast::SequenceOp;
+
+        // Create grandparent -> parent -> child hierarchy
+        let grandparent = make_span("grandparent", 0, 100);
+        let grandparent_id = grandparent.context.span_id.clone();
+
+        let parent = make_span_with_parent("parent", 10, 90, Some(grandparent_id.clone()));
+        let parent_id = parent.context.span_id.clone();
+
+        let child = make_span_with_parent("child", 20, 80, Some(parent_id));
+
+        let trace = make_trace(vec![grandparent, parent, child]);
+
+        // Pattern: ancestor_of(span(), span())
+        let left = StructuralPattern::Single(SpanPattern::new(None, LexerSpan::default()));
+        let right = StructuralPattern::Single(SpanPattern::new(None, LexerSpan::default()));
+        let pattern = StructuralPattern::Sequence {
+            left: Box::new(left),
+            op: SequenceOp::AncestorOf,
+            right: Box::new(right),
+            within: None,
+            span: LexerSpan::default(),
+        };
+
+        let op = PatternMatchOperator {
+            input: Box::new(EmptyOperator),
+            pattern,
+        };
+
+        let matches = op.match_pattern(&trace, &op.pattern);
+        // grandparent is ancestor_of parent (1), grandparent is ancestor_of child (1), parent is ancestor_of child (1)
+        // Total = 3 ancestor relationships
+        assert_eq!(matches.len(), 3);
+    }
+
+    #[test]
+    fn test_descendant_of_pattern() {
+        use crate::ast::SequenceOp;
+
+        let grandparent = make_span("grandparent", 0, 100);
+        let grandparent_id = grandparent.context.span_id.clone();
+
+        let parent = make_span_with_parent("parent", 10, 90, Some(grandparent_id.clone()));
+        let parent_id = parent.context.span_id.clone();
+
+        let child = make_span_with_parent("child", 20, 80, Some(parent_id));
+
+        let trace = make_trace(vec![grandparent, parent, child]);
+
+        // Pattern: descendant_of(span(), span())
+        let left = StructuralPattern::Single(SpanPattern::new(None, LexerSpan::default()));
+        let right = StructuralPattern::Single(SpanPattern::new(None, LexerSpan::default()));
+        let pattern = StructuralPattern::Sequence {
+            left: Box::new(left),
+            op: SequenceOp::DescendantOf,
+            right: Box::new(right),
+            within: None,
+            span: LexerSpan::default(),
+        };
+
+        let op = PatternMatchOperator {
+            input: Box::new(EmptyOperator),
+            pattern,
+        };
+
+        let matches = op.match_pattern(&trace, &op.pattern);
+        // child is descendant_of parent (1), child is descendant_of grandparent (1), parent is descendant_of grandparent (1)
+        // Total = 3 descendant relationships
+        assert_eq!(matches.len(), 3);
     }
 }
