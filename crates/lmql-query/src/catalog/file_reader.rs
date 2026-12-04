@@ -1,4 +1,4 @@
-//! File readers for external tables (CSV, Parquet)
+//! File readers for external tables (CSV, Parquet, Vortex)
 
 use lmql_core::{Error, Result};
 use std::borrow::Cow;
@@ -8,10 +8,10 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::sync::Arc;
 
-use arrow::array::*;
-use arrow::datatypes::{DataType, Schema};
+use arrow::datatypes::Schema;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
+use super::arrow_rows;
 use super::table::{ColumnInfo, ColumnType, TableSchema};
 use crate::exec::Value;
 
@@ -311,152 +311,6 @@ impl ParquetReader {
         }
     }
 
-    /// Convert Arrow DataType to our ColumnType
-    fn arrow_type_to_column_type(dt: &DataType) -> ColumnType {
-        match dt {
-            DataType::Boolean => ColumnType::Bool,
-            DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::UInt8
-            | DataType::UInt16
-            | DataType::UInt32
-            | DataType::UInt64 => ColumnType::Int64,
-            DataType::Float16 | DataType::Float32 | DataType::Float64 => ColumnType::Float64,
-            DataType::Utf8 | DataType::LargeUtf8 => ColumnType::String,
-            DataType::Timestamp(_, _) => ColumnType::Timestamp,
-            DataType::Duration(_) => ColumnType::Duration,
-            DataType::Date32 | DataType::Date64 => ColumnType::Timestamp,
-            _ => ColumnType::String, // Fallback to string for unsupported types
-        }
-    }
-
-    /// Convert Arrow schema to TableSchema
-    fn arrow_schema_to_table_schema(schema: &Schema) -> TableSchema {
-        let columns = schema
-            .fields()
-            .iter()
-            .map(|field| ColumnInfo {
-                name: field.name().clone(),
-                column_type: Self::arrow_type_to_column_type(field.data_type()),
-                nullable: field.is_nullable(),
-            })
-            .collect();
-        TableSchema::with_columns(columns)
-    }
-
-    /// Extract value from Arrow array at given index
-    fn extract_value(array: &dyn Array, idx: usize) -> Value {
-        if array.is_null(idx) {
-            return Value::Null;
-        }
-
-        match array.data_type() {
-            DataType::Boolean => {
-                let arr = array.as_any().downcast_ref::<BooleanArray>().unwrap();
-                Value::Bool(arr.value(idx))
-            }
-            DataType::Int8 => {
-                let arr = array.as_any().downcast_ref::<Int8Array>().unwrap();
-                Value::Int(arr.value(idx) as i64)
-            }
-            DataType::Int16 => {
-                let arr = array.as_any().downcast_ref::<Int16Array>().unwrap();
-                Value::Int(arr.value(idx) as i64)
-            }
-            DataType::Int32 => {
-                let arr = array.as_any().downcast_ref::<Int32Array>().unwrap();
-                Value::Int(arr.value(idx) as i64)
-            }
-            DataType::Int64 => {
-                let arr = array.as_any().downcast_ref::<Int64Array>().unwrap();
-                Value::Int(arr.value(idx))
-            }
-            DataType::UInt8 => {
-                let arr = array.as_any().downcast_ref::<UInt8Array>().unwrap();
-                Value::Int(arr.value(idx) as i64)
-            }
-            DataType::UInt16 => {
-                let arr = array.as_any().downcast_ref::<UInt16Array>().unwrap();
-                Value::Int(arr.value(idx) as i64)
-            }
-            DataType::UInt32 => {
-                let arr = array.as_any().downcast_ref::<UInt32Array>().unwrap();
-                Value::Int(arr.value(idx) as i64)
-            }
-            DataType::UInt64 => {
-                let arr = array.as_any().downcast_ref::<UInt64Array>().unwrap();
-                Value::Int(arr.value(idx) as i64)
-            }
-            DataType::Float32 => {
-                let arr = array.as_any().downcast_ref::<Float32Array>().unwrap();
-                Value::Float(arr.value(idx) as f64)
-            }
-            DataType::Float64 => {
-                let arr = array.as_any().downcast_ref::<Float64Array>().unwrap();
-                Value::Float(arr.value(idx))
-            }
-            DataType::Utf8 => {
-                let arr = array.as_any().downcast_ref::<StringArray>().unwrap();
-                Value::String(arr.value(idx).to_string())
-            }
-            DataType::LargeUtf8 => {
-                let arr = array.as_any().downcast_ref::<LargeStringArray>().unwrap();
-                Value::String(arr.value(idx).to_string())
-            }
-            DataType::Timestamp(unit, _) => {
-                let nanos = match unit {
-                    arrow::datatypes::TimeUnit::Second => {
-                        let arr = array
-                            .as_any()
-                            .downcast_ref::<TimestampSecondArray>()
-                            .unwrap();
-                        arr.value(idx) * 1_000_000_000
-                    }
-                    arrow::datatypes::TimeUnit::Millisecond => {
-                        let arr = array
-                            .as_any()
-                            .downcast_ref::<TimestampMillisecondArray>()
-                            .unwrap();
-                        arr.value(idx) * 1_000_000
-                    }
-                    arrow::datatypes::TimeUnit::Microsecond => {
-                        let arr = array
-                            .as_any()
-                            .downcast_ref::<TimestampMicrosecondArray>()
-                            .unwrap();
-                        arr.value(idx) * 1_000
-                    }
-                    arrow::datatypes::TimeUnit::Nanosecond => {
-                        let arr = array
-                            .as_any()
-                            .downcast_ref::<TimestampNanosecondArray>()
-                            .unwrap();
-                        arr.value(idx)
-                    }
-                };
-                Value::Timestamp(chrono::DateTime::from_timestamp_nanos(nanos))
-            }
-            DataType::Date32 => {
-                let arr = array.as_any().downcast_ref::<Date32Array>().unwrap();
-                let days = arr.value(idx);
-                let nanos = days as i64 * 24 * 60 * 60 * 1_000_000_000;
-                Value::Timestamp(chrono::DateTime::from_timestamp_nanos(nanos))
-            }
-            DataType::Date64 => {
-                let arr = array.as_any().downcast_ref::<Date64Array>().unwrap();
-                let millis = arr.value(idx);
-                let nanos = millis * 1_000_000;
-                Value::Timestamp(chrono::DateTime::from_timestamp_nanos(nanos))
-            }
-            _ => {
-                // For unsupported types, try to get a string representation
-                Value::String(format!("{:?}", array.as_any()))
-            }
-        }
-    }
-
     /// Read schema from the Parquet file
     // Early return of a borrow followed by mutation needs the unwrap (NLL limitation).
     #[allow(clippy::unnecessary_unwrap)]
@@ -481,7 +335,7 @@ impl ParquetReader {
         })?;
 
         let arrow_schema = builder.schema().clone();
-        self.schema = Some(Self::arrow_schema_to_table_schema(&arrow_schema));
+        self.schema = Some(arrow_rows::arrow_schema_to_table_schema(&arrow_schema));
         self.arrow_schema = Some(arrow_schema);
 
         Ok(self.schema.as_ref().unwrap())
@@ -516,25 +370,121 @@ impl ParquetReader {
                 reason: format!("Failed to read Parquet batch from '{}': {}", self.path, e),
             })?;
 
-            for row_idx in 0..batch.num_rows() {
-                let mut row = FileRow::new();
-
-                for (col_idx, field) in arrow_schema.fields().iter().enumerate() {
-                    let column = batch.column(col_idx);
-                    let value = Self::extract_value(column.as_ref(), row_idx);
-                    row.insert(Cow::Owned(field.name().clone()), value);
-                }
-
-                rows.push(row);
-            }
+            rows.extend(arrow_rows::batch_to_rows(&batch));
         }
 
         // Cache schema if not already done
         if self.schema.is_none() {
-            self.schema = Some(Self::arrow_schema_to_table_schema(&arrow_schema));
+            self.schema = Some(arrow_rows::arrow_schema_to_table_schema(&arrow_schema));
             self.arrow_schema = Some(arrow_schema);
         }
 
+        Ok(rows)
+    }
+
+    /// Get the schema
+    pub fn schema(&mut self) -> Result<&TableSchema> {
+        self.read_schema()
+    }
+
+    /// Get the file path
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+/// Vortex file reader
+///
+/// Reads Vortex files (including lmql v2 segment files) through
+/// `vortex-arrow`, so every column type Vortex can export to Arrow is
+/// supported. Binary columns (span/trace ids in segment files) are shown as
+/// lowercase hex.
+pub struct VortexReader {
+    /// Path to the Vortex file
+    path: String,
+    /// Schema (read from file footer)
+    schema: Option<TableSchema>,
+}
+
+impl VortexReader {
+    /// Create a new Vortex reader
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            schema: None,
+        }
+    }
+
+    fn open(&self) -> Result<vortex::file::VortexFile> {
+        use vortex::file::OpenOptionsSessionExt;
+        let path = Path::new(&self.path);
+        if !path.exists() {
+            return Err(Error::Query {
+                reason: format!("Vortex file '{}' not found", self.path),
+            });
+        }
+        let bytes = std::fs::read(path).map_err(|e| Error::Query {
+            reason: format!("Failed to open Vortex file '{}': {}", self.path, e),
+        })?;
+        lmql_storage::vortex_io::blocking_session()
+            .open_options()
+            .open_buffer(vortex::buffer::ByteBuffer::copy_from(bytes))
+            .map_err(|e| Error::Query {
+                reason: format!("Failed to read Vortex file '{}': {}", self.path, e),
+            })
+    }
+
+    fn arrow_schema(&self, file: &vortex::file::VortexFile) -> Result<Arc<Schema>> {
+        use vortex::arrow::ArrowSessionExt;
+        let schema = lmql_storage::vortex_io::blocking_session()
+            .arrow()
+            .to_arrow_schema(file.dtype())
+            .map_err(|e| Error::Query {
+                reason: format!("Unsupported Vortex schema in '{}': {}", self.path, e),
+            })?;
+        Ok(Arc::new(schema))
+    }
+
+    /// Read schema from the Vortex file
+    // Early return of a borrow followed by mutation needs the unwrap (NLL limitation).
+    #[allow(clippy::unnecessary_unwrap)]
+    pub fn read_schema(&mut self) -> Result<&TableSchema> {
+        if self.schema.is_some() {
+            return Ok(self.schema.as_ref().unwrap());
+        }
+        let file = self.open()?;
+        let schema = self.arrow_schema(&file)?;
+        self.schema = Some(arrow_rows::arrow_schema_to_table_schema(&schema));
+        Ok(self.schema.as_ref().unwrap())
+    }
+
+    /// Read all rows from the Vortex file
+    pub fn read_all(&mut self) -> Result<Vec<FileRow>> {
+        let file = self.open()?;
+        let schema = self.arrow_schema(&file)?;
+        let reader = file
+            .scan()
+            .and_then(|scan| {
+                scan.into_record_batch_reader(
+                    schema.clone(),
+                    lmql_storage::vortex_io::blocking_runtime(),
+                )
+            })
+            .map_err(|e| Error::Query {
+                reason: format!("Failed to scan Vortex file '{}': {}", self.path, e),
+            })?;
+
+        let mut rows = Vec::new();
+        for batch in reader {
+            let batch = batch.map_err(|e| Error::Query {
+                reason: format!("Failed to read Vortex batch from '{}': {}", self.path, e),
+            })?;
+            rows.extend(arrow_rows::batch_to_rows(&batch));
+        }
+
+        if self.schema.is_none() {
+            self.schema = Some(arrow_rows::arrow_schema_to_table_schema(&schema));
+        }
         Ok(rows)
     }
 
@@ -691,5 +641,81 @@ mod tests {
             rows[2].get("name"),
             Some(&Value::String("Charlie".to_string()))
         );
+    }
+
+    fn write_segment_file() -> (tempfile::TempDir, String, lmql_storage::Segment) {
+        use lmql_core::{Resource, Span};
+        let spans: Vec<Span> = (0..5)
+            .map(|i| {
+                Span::new(format!("op{}", i), "proj")
+                    .with_resource(Resource::new().with_attribute("service.name", "svc"))
+                    .with_attribute("k", i as i64)
+            })
+            .collect();
+        let segment = lmql_storage::Segment::new(spans);
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("seg.vortex");
+        std::fs::write(&path, segment.serialize().unwrap()).unwrap();
+        (dir, path.to_string_lossy().to_string(), segment)
+    }
+
+    #[test]
+    fn test_vortex_reader_segment_file() {
+        let (_dir, path, segment) = write_segment_file();
+        let mut reader = VortexReader::new(&path);
+        let schema = reader.read_schema().unwrap().clone();
+        assert!(schema.columns.iter().any(|c| c.name == "name"));
+        assert!(schema
+            .columns
+            .iter()
+            .any(|c| c.name == "start_time_ns" && c.column_type == ColumnType::Timestamp));
+
+        let rows = reader.read_all().unwrap();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(
+            rows[0].get("trace_id"),
+            Some(&Value::String(segment.spans[0].trace_id().to_string()))
+        );
+        assert_eq!(
+            rows[0].get("service_name"),
+            Some(&Value::String("svc".into()))
+        );
+        assert!(matches!(
+            rows[0].get("start_time_ns"),
+            Some(Value::Timestamp(_))
+        ));
+    }
+
+    #[test]
+    fn test_vortex_reader_missing_file() {
+        let mut reader = VortexReader::new("/nonexistent/file.vortex");
+        assert!(reader.read_all().is_err());
+    }
+
+    #[tokio::test]
+    async fn test_vortex_source_query() {
+        let (_dir, path, _segment) = write_segment_file();
+        let storage = std::sync::Arc::new(lmql_storage::MemoryBackend::new());
+        let exec = crate::QueryExecutor::new(std::sync::Arc::new(
+            crate::exec::ExecutionContext::new(storage),
+        ));
+        let result = exec
+            .execute(&format!("SELECT name, project FROM vortex('{}')", path))
+            .await
+            .unwrap();
+        assert_eq!(result.rows.len(), 5);
+        assert_eq!(
+            result.rows[0].get("project"),
+            Some(&Value::String("proj".into()))
+        );
+        assert_eq!(
+            result.rows[3].get("name"),
+            Some(&Value::String("op3".into()))
+        );
+
+        let plan = crate::plan::Planner::plan(
+            &crate::parser::Parser::parse(&format!("SELECT * FROM vortex('{}')", path)).unwrap(),
+        );
+        assert!(plan.explain().contains("VortexScan"));
     }
 }

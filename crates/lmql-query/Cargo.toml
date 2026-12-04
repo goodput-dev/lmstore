@@ -24,6 +24,7 @@ tdigest = "0.2"  # Streaming percentile estimation with O(1) memory
 parquet = { workspace = true }
 arrow = { workspace = true }
 futures = { workspace = true }
+vortex = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

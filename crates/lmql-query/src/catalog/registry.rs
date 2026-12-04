@@ -134,12 +134,13 @@ mod tests {
         let registry = TableRegistry::new();
         registry.register("users", TableSource::csv("/data/users.csv"));
         registry.register("products", TableSource::parquet("/data/products.parquet"));
+        registry.register("segments", TableSource::vortex("/data/seg.vortex"));
 
         let registered = registry.list_registered();
-        assert_eq!(registered.len(), 2);
+        assert_eq!(registered.len(), 3);
 
         let all = registry.list_all();
-        assert_eq!(all.len(), 4); // spans, traces, users, products
+        assert_eq!(all.len(), 5); // spans, traces, users, products, segments
         assert!(all.contains(&"spans".to_string()));
         assert!(all.contains(&"traces".to_string()));
     }

@@ -532,7 +532,7 @@ impl SqlParser {
         ))
     }
 
-    /// Parse source (spans, traces, csv, parquet, or named table)
+    /// Parse source (spans, traces, csv, parquet, vortex, or named table)
     fn parse_source(&mut self) -> Result<Source, ParseError> {
         let span = self.current_span();
 
@@ -566,6 +566,13 @@ impl SqlParser {
             let path = self.parse_string_literal()?;
             self.expect(&TokenKind::RParen)?;
             Ok(Source::parquet(path, span))
+        } else if self.check(&TokenKind::Vortex) {
+            // vortex('path/to/file.vortex')
+            self.advance();
+            self.expect(&TokenKind::LParen)?;
+            let path = self.parse_string_literal()?;
+            self.expect(&TokenKind::RParen)?;
+            Ok(Source::vortex(path, span))
         } else if let TokenKind::Ident(name) = &self.current().kind.clone() {
             // Handle table names (spans, traces, or named tables)
             let lower = name.to_lowercase();
@@ -1745,6 +1752,15 @@ mod tests {
         match &query.source.kind {
             SourceKind::CsvFile { path } => assert_eq!(path, "users.csv"),
             _ => panic!("expected CsvFile source"),
+        }
+    }
+
+    #[test]
+    fn test_parse_vortex_source() {
+        let query = SqlParser::parse("SELECT * FROM vortex('data.vortex')").unwrap();
+        match &query.source.kind {
+            SourceKind::VortexFile { path } => assert_eq!(path, "data.vortex"),
+            _ => panic!("expected VortexFile source"),
         }
     }
 

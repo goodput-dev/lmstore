@@ -1,11 +1,11 @@
-//! Table scan operator for external tables (CSV, Parquet)
+//! Table scan operator for external tables (CSV, Parquet, Vortex)
 
 use async_trait::async_trait;
 use lmql_core::Result;
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use crate::catalog::{CsvReader, ParquetReader, TableRegistry, TableSource};
+use crate::catalog::{CsvReader, ParquetReader, TableRegistry, TableSource, VortexReader};
 use crate::exec::operators::{Operator, OperatorStats, OperatorTimer};
 use crate::exec::Row;
 
@@ -219,6 +219,111 @@ impl Operator for ParquetScanOperator {
     }
 }
 
+/// Operator that scans rows from a Vortex file
+pub struct VortexScanOperator {
+    /// Path to the Vortex file
+    path: String,
+    /// All rows from the file (loaded on first call)
+    rows: Option<Vec<Row>>,
+    /// Current batch index
+    batch_idx: usize,
+    /// Batch size
+    batch_size: usize,
+    /// Profiling stats
+    rows_out: usize,
+    timer: OperatorTimer,
+}
+
+impl VortexScanOperator {
+    pub fn new(path: String) -> Self {
+        Self {
+            path,
+            rows: None,
+            batch_idx: 0,
+            batch_size: 1000,
+            rows_out: 0,
+            timer: OperatorTimer::new(),
+        }
+    }
+
+    /// Load rows from the Vortex file
+    fn load_rows(&mut self) -> Result<()> {
+        if self.rows.is_some() {
+            return Ok(());
+        }
+
+        self.timer.start();
+
+        let mut reader = VortexReader::new(&self.path);
+        let file_rows = reader.read_all()?;
+
+        // Convert FileRows to Rows
+        let rows: Vec<Row> = file_rows
+            .into_iter()
+            .map(|fr| {
+                fr.into_iter()
+                    .map(|(k, v)| {
+                        let key: Cow<'static, str> = match k {
+                            Cow::Borrowed(s) => Cow::Owned(s.to_string()),
+                            Cow::Owned(s) => Cow::Owned(s),
+                        };
+                        (key, v)
+                    })
+                    .collect()
+            })
+            .collect();
+
+        self.rows = Some(rows);
+        self.timer.stop();
+
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Operator for VortexScanOperator {
+    async fn next_batch(&mut self) -> Result<Option<Vec<Row>>> {
+        // Load rows on first call
+        self.load_rows()?;
+
+        let rows = self.rows.as_ref().unwrap();
+
+        // Calculate batch bounds
+        let start = self.batch_idx * self.batch_size;
+        if start >= rows.len() {
+            return Ok(None);
+        }
+
+        self.timer.start();
+
+        let end = (start + self.batch_size).min(rows.len());
+        let batch: Vec<Row> = rows[start..end].to_vec();
+
+        self.batch_idx += 1;
+        self.rows_out += batch.len();
+        self.timer.stop();
+
+        Ok(Some(batch))
+    }
+
+    fn stats(&self) -> Option<OperatorStats> {
+        Some(OperatorStats {
+            rows_in: 0,
+            rows_out: self.rows_out,
+            elapsed: self.timer.elapsed(),
+            details: Some(format!("path=\"{}\"", self.path)),
+        })
+    }
+
+    fn operator_name(&self) -> &'static str {
+        "VortexScan"
+    }
+
+    fn operator_type(&self) -> &'static str {
+        "VortexScan"
+    }
+}
+
 /// Operator that scans rows from a named table in the registry
 pub struct TableScanOperator {
     /// Table name
@@ -271,6 +376,7 @@ impl TableScanOperator {
             }
             TableSource::CsvFile { path, .. } => Box::new(CsvScanOperator::new(path)),
             TableSource::ParquetFile { path, .. } => Box::new(ParquetScanOperator::new(path)),
+            TableSource::VortexFile { path, .. } => Box::new(VortexScanOperator::new(path)),
         };
 
         self.inner = Some(inner);

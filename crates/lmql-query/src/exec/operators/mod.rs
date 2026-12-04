@@ -36,7 +36,7 @@ pub use project::ProjectOperator;
 pub use scan::SpanScanOperator;
 pub use set_ops::{ExceptOperator, IntersectOperator, UnionOperator};
 pub use sort::SortOperator;
-pub use table_scan::{CsvScanOperator, ParquetScanOperator, TableScanOperator};
+pub use table_scan::{CsvScanOperator, ParquetScanOperator, TableScanOperator, VortexScanOperator};
 pub use to_traces::ToTracesOperator;
 pub use trace_scan::TraceScanOperator;
 pub use window::WindowOperator;

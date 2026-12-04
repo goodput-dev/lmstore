@@ -613,6 +613,7 @@ fn extract_scan_params(
         // External table scans don't have project or time_range
         lmql_query::plan::PlanNode::CsvScan { .. }
         | lmql_query::plan::PlanNode::ParquetScan { .. }
+        | lmql_query::plan::PlanNode::VortexScan { .. }
         | lmql_query::plan::PlanNode::TableScan { .. }
         | lmql_query::plan::PlanNode::CTEScan { .. } => (None, None),
         // For joins and set operations, extract from the left input

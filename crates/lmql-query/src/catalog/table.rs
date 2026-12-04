@@ -120,6 +120,11 @@ pub enum TableSource {
         path: String,
         schema: Option<TableSchema>,
     },
+    /// Vortex file
+    VortexFile {
+        path: String,
+        schema: Option<TableSchema>,
+    },
 }
 
 impl TableSource {
@@ -141,6 +146,14 @@ impl TableSource {
         }
     }
 
+    /// Create a Vortex file source
+    pub fn vortex(path: impl Into<String>) -> Self {
+        TableSource::VortexFile {
+            path: path.into(),
+            schema: None,
+        }
+    }
+
     /// Check if this is a built-in source
     pub fn is_builtin(&self) -> bool {
         matches!(self, TableSource::Spans | TableSource::Traces)
@@ -150,7 +163,9 @@ impl TableSource {
     pub fn is_file(&self) -> bool {
         matches!(
             self,
-            TableSource::CsvFile { .. } | TableSource::ParquetFile { .. }
+            TableSource::CsvFile { .. }
+                | TableSource::ParquetFile { .. }
+                | TableSource::VortexFile { .. }
         )
     }
 
@@ -159,6 +174,7 @@ impl TableSource {
         match self {
             TableSource::CsvFile { path, .. } => Some(path),
             TableSource::ParquetFile { path, .. } => Some(path),
+            TableSource::VortexFile { path, .. } => Some(path),
             _ => None,
         }
     }
@@ -168,6 +184,7 @@ impl TableSource {
         match self {
             TableSource::CsvFile { schema, .. } => schema.as_ref(),
             TableSource::ParquetFile { schema, .. } => schema.as_ref(),
+            TableSource::VortexFile { schema, .. } => schema.as_ref(),
             _ => None,
         }
     }

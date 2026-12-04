@@ -82,6 +82,9 @@ impl LogicalPlan {
             PlanNode::ParquetScan { path } => {
                 output.push_str(&format!("{}ParquetScan path=\"{}\"\n", prefix, path));
             }
+            PlanNode::VortexScan { path } => {
+                output.push_str(&format!("{}VortexScan path=\"{}\"\n", prefix, path));
+            }
             PlanNode::TableScan { name } => {
                 output.push_str(&format!("{}TableScan table=\"{}\"\n", prefix, name));
             }
@@ -248,6 +251,8 @@ pub enum PlanNode {
     CsvScan { path: String },
     /// Scan a Parquet file
     ParquetScan { path: String },
+    /// Scan a Vortex file
+    VortexScan { path: String },
     /// Scan a named table from the registry
     TableScan { name: String },
     /// Join two inputs
@@ -651,6 +656,7 @@ impl Planner {
             },
             SourceKind::CsvFile { path } => PlanNode::CsvScan { path: path.clone() },
             SourceKind::ParquetFile { path } => PlanNode::ParquetScan { path: path.clone() },
+            SourceKind::VortexFile { path } => PlanNode::VortexScan { path: path.clone() },
             SourceKind::Table { name } => {
                 // Check if this is a CTE reference
                 if cte_names.contains(name) {
@@ -676,6 +682,7 @@ impl Planner {
             },
             SourceKind::CsvFile { path } => PlanNode::CsvScan { path: path.clone() },
             SourceKind::ParquetFile { path } => PlanNode::ParquetScan { path: path.clone() },
+            SourceKind::VortexFile { path } => PlanNode::VortexScan { path: path.clone() },
             SourceKind::Table { name } => {
                 // Check if this is a CTE reference
                 if cte_names.contains(name) {
@@ -734,6 +741,7 @@ impl Planner {
             | PlanNode::TraceScan { .. }
             | PlanNode::CsvScan { .. }
             | PlanNode::ParquetScan { .. }
+            | PlanNode::VortexScan { .. }
             | PlanNode::TableScan { .. } => {}
         }
     }

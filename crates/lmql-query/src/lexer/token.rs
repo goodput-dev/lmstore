@@ -146,6 +146,7 @@ pub enum TokenKind {
     // External table functions
     Csv,     // csv('file.csv') - read CSV file
     Parquet, // parquet('file.parquet') - read Parquet file
+    Vortex,  // vortex('file.vortex') - read Vortex file
 
     // JOIN keywords
     Join,
@@ -298,6 +299,7 @@ impl TokenKind {
                 | TokenKind::Anomaly
                 | TokenKind::Csv
                 | TokenKind::Parquet
+                | TokenKind::Vortex
                 | TokenKind::Join
                 | TokenKind::Inner
                 | TokenKind::Left
@@ -414,6 +416,7 @@ impl fmt::Display for TokenKind {
             TokenKind::Anomaly => write!(f, "anomaly"),
             TokenKind::Csv => write!(f, "csv"),
             TokenKind::Parquet => write!(f, "parquet"),
+            TokenKind::Vortex => write!(f, "vortex"),
             TokenKind::Join => write!(f, "join"),
             TokenKind::Inner => write!(f, "inner"),
             TokenKind::Left => write!(f, "left"),
@@ -602,6 +605,7 @@ pub fn keyword_or_ident(s: &str) -> TokenKind {
         "anomaly" => TokenKind::Anomaly,
         "csv" => TokenKind::Csv,
         "parquet" => TokenKind::Parquet,
+        "vortex" => TokenKind::Vortex,
         "join" => TokenKind::Join,
         "inner" => TokenKind::Inner,
         "left" => TokenKind::Left,

@@ -334,6 +334,16 @@ impl Source {
         }
     }
 
+    /// Create a Vortex file source
+    pub fn vortex(path: impl Into<String>, span: Span) -> Self {
+        Self {
+            kind: SourceKind::VortexFile { path: path.into() },
+            project: None,
+            time_range: None,
+            span,
+        }
+    }
+
     /// Create a named table source
     pub fn table(name: impl Into<String>, span: Span) -> Self {
         Self {
@@ -366,6 +376,8 @@ pub enum SourceKind {
     CsvFile { path: String },
     /// Parquet file source: parquet('path/to/file.parquet')
     ParquetFile { path: String },
+    /// Vortex file source: vortex('path/to/file.vortex')
+    VortexFile { path: String },
     /// Named table from the registry
     Table { name: String },
 }
@@ -379,6 +391,11 @@ impl SourceKind {
     /// Create a Parquet file source
     pub fn parquet(path: impl Into<String>) -> Self {
         SourceKind::ParquetFile { path: path.into() }
+    }
+
+    /// Create a Vortex file source
+    pub fn vortex(path: impl Into<String>) -> Self {
+        SourceKind::VortexFile { path: path.into() }
     }
 
     /// Create a table reference
@@ -395,7 +412,9 @@ impl SourceKind {
     pub fn is_file(&self) -> bool {
         matches!(
             self,
-            SourceKind::CsvFile { .. } | SourceKind::ParquetFile { .. }
+            SourceKind::CsvFile { .. }
+                | SourceKind::ParquetFile { .. }
+                | SourceKind::VortexFile { .. }
         )
     }
 
@@ -404,6 +423,7 @@ impl SourceKind {
         match self {
             SourceKind::CsvFile { path } => Some(path),
             SourceKind::ParquetFile { path } => Some(path),
+            SourceKind::VortexFile { path } => Some(path),
             _ => None,
         }
     }

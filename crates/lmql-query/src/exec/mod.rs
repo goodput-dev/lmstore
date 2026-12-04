@@ -15,7 +15,7 @@ pub use operators::{
     HashAggregateOperator, HashJoinOperator, HavingFilterOperator, HotScanOperator, LimitOperator,
     NestedLoopJoinOperator, Operator, OperatorStats, ParquetScanOperator, PatternMatchOperator,
     ProjectOperator, SpanScanOperator, TableScanOperator, ToTracesOperator, TraceScanOperator,
-    UnifiedScanOperator, WindowOperator,
+    UnifiedScanOperator, VortexScanOperator, WindowOperator,
 };
 
 use crate::parser::{Parser, QueryOrDiff};
@@ -976,6 +976,7 @@ impl QueryExecutor {
             ))),
             PlanNode::CsvScan { path } => Ok(Box::new(CsvScanOperator::new(path.clone()))),
             PlanNode::ParquetScan { path } => Ok(Box::new(ParquetScanOperator::new(path.clone()))),
+            PlanNode::VortexScan { path } => Ok(Box::new(VortexScanOperator::new(path.clone()))),
             PlanNode::TableScan { name } => {
                 // TableScan requires the table registry
                 Ok(Box::new(TableScanOperator::new(

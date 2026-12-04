@@ -206,7 +206,8 @@ fn collect_subquery_tables(query: &Query, tables: &mut HashSet<String>) {
                 tables.insert(name.to_string_lossy().to_string());
             }
         }
-        crate::ast::SourceKind::ParquetFile { path } => {
+        crate::ast::SourceKind::ParquetFile { path }
+        | crate::ast::SourceKind::VortexFile { path } => {
             // Use filename as table name
             if let Some(name) = std::path::Path::new(path).file_stem() {
                 tables.insert(name.to_string_lossy().to_string());

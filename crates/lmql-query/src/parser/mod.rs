@@ -395,6 +395,7 @@ impl Parser {
             SourceKind::Traces => Source::traces(Span::merge(start, end)),
             SourceKind::CsvFile { path } => Source::csv(path, Span::merge(start, end)),
             SourceKind::ParquetFile { path } => Source::parquet(path, Span::merge(start, end)),
+            SourceKind::VortexFile { path } => Source::vortex(path, Span::merge(start, end)),
             SourceKind::Table { name } => Source::table(name, Span::merge(start, end)),
         };
 

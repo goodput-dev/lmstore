@@ -63,6 +63,7 @@ impl TypeChecker {
             // External tables produce table streams with unknown schema
             SourceKind::CsvFile { .. }
             | SourceKind::ParquetFile { .. }
+            | SourceKind::VortexFile { .. }
             | SourceKind::Table { .. } => StreamType::table(vec![]),
         };
 
