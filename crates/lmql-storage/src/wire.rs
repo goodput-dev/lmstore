@@ -8,8 +8,7 @@
 //! This enables zero-copy deserialization for read-heavy workloads.
 
 use lmql_core::{
-    AttributeValue, Resource, Span, SpanContext, SpanEvent, SpanId, SpanKind, SpanLink,
-    SpanStatus,
+    AttributeValue, Resource, Span, SpanContext, SpanEvent, SpanId, SpanKind, SpanLink, SpanStatus,
 };
 use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 
@@ -216,11 +215,7 @@ impl WireSpan {
                 .into_iter()
                 .map(|e| e.into_span_event())
                 .collect(),
-            links: self
-                .links
-                .into_iter()
-                .map(|l| l.into_span_link())
-                .collect(),
+            links: self.links.into_iter().map(|l| l.into_span_link()).collect(),
             status: self.status,
             resource: self.resource.into_resource(),
             project: self.project,
@@ -257,8 +252,8 @@ impl WireSegmentFile {
 
     /// Deserialize from bytes using rkyv (with validation)
     pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
-        let archived = rkyv::check_archived_root::<WireSegmentFile>(data)
-            .map_err(|e| e.to_string())?;
+        let archived =
+            rkyv::check_archived_root::<WireSegmentFile>(data).map_err(|e| e.to_string())?;
 
         // Deserialize to owned type
         rkyv::Deserialize::deserialize(archived, &mut rkyv::Infallible)
@@ -319,8 +314,8 @@ impl WireManifest {
 
     /// Deserialize from bytes using rkyv (with validation)
     pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
-        let archived = rkyv::check_archived_root::<WireManifest>(data)
-            .map_err(|e| e.to_string())?;
+        let archived =
+            rkyv::check_archived_root::<WireManifest>(data).map_err(|e| e.to_string())?;
 
         // Deserialize to owned type
         rkyv::Deserialize::deserialize(archived, &mut rkyv::Infallible)
@@ -357,8 +352,8 @@ impl WireTraceLocations {
 
     /// Deserialize from bytes using rkyv (with validation)
     pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
-        let archived = rkyv::check_archived_root::<WireTraceLocations>(data)
-            .map_err(|e| e.to_string())?;
+        let archived =
+            rkyv::check_archived_root::<WireTraceLocations>(data).map_err(|e| e.to_string())?;
 
         rkyv::Deserialize::deserialize(archived, &mut rkyv::Infallible)
             .map_err(|e: std::convert::Infallible| match e {})
@@ -396,8 +391,8 @@ impl WirePartitionEntries {
 
     /// Deserialize from bytes using rkyv (with validation)
     pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
-        let archived = rkyv::check_archived_root::<WirePartitionEntries>(data)
-            .map_err(|e| e.to_string())?;
+        let archived =
+            rkyv::check_archived_root::<WirePartitionEntries>(data).map_err(|e| e.to_string())?;
 
         rkyv::Deserialize::deserialize(archived, &mut rkyv::Infallible)
             .map_err(|e: std::convert::Infallible| match e {})

@@ -110,7 +110,8 @@ impl Operator for FilterOperator {
             rows_in: self.rows_in,
             rows_out: self.rows_out,
             elapsed: self.timer.elapsed(),
-            details: Some(format!("selectivity: {:.1}%",
+            details: Some(format!(
+                "selectivity: {:.1}%",
                 if self.rows_in > 0 {
                     (self.rows_out as f64 / self.rows_in as f64) * 100.0
                 } else {

@@ -6,7 +6,7 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use lmql_bench::{GeneratorConfig, BenchmarkHarness};
+use lmql_bench::{BenchmarkHarness, GeneratorConfig};
 use std::time::Instant;
 
 fn query_benchmark(c: &mut Criterion) {
@@ -23,7 +23,10 @@ fn query_benchmark(c: &mut Criterion) {
             seed: Some(42),
             ..Default::default()
         };
-        harness.ingest_test_data(&mut pipeline, config).await.unwrap();
+        harness
+            .ingest_test_data(&mut pipeline, config)
+            .await
+            .unwrap();
 
         harness.create_executor().await.unwrap()
     });
@@ -36,12 +39,7 @@ fn query_benchmark(c: &mut Criterion) {
             let mut total = std::time::Duration::ZERO;
             for _ in 0..iters {
                 let start = Instant::now();
-                rt.block_on(async {
-                    executor
-                        .execute("from spans() | limit 100")
-                        .await
-                        .unwrap()
-                });
+                rt.block_on(async { executor.execute("from spans() | limit 100").await.unwrap() });
                 total += start.elapsed();
             }
             total
@@ -274,7 +272,10 @@ fn query_with_s3_benchmark(c: &mut Criterion) {
             seed: Some(42),
             ..Default::default()
         };
-        harness.ingest_test_data(&mut pipeline, gen_config).await.unwrap();
+        harness
+            .ingest_test_data(&mut pipeline, gen_config)
+            .await
+            .unwrap();
 
         harness.create_executor().await.unwrap()
     });
@@ -286,12 +287,7 @@ fn query_with_s3_benchmark(c: &mut Criterion) {
             let mut total = std::time::Duration::ZERO;
             for _ in 0..iters {
                 let start = Instant::now();
-                rt.block_on(async {
-                    executor
-                        .execute("from spans() | limit 100")
-                        .await
-                        .unwrap()
-                });
+                rt.block_on(async { executor.execute("from spans() | limit 100").await.unwrap() });
                 total += start.elapsed();
             }
             total

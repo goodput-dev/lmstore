@@ -191,9 +191,10 @@ impl DistributedHotWal {
         coordinator: Arc<dyn WalCoordinatorTrait>,
         config: DistributedWalConfig,
     ) -> Result<Self> {
-        let node_id = config.node_id.clone().unwrap_or_else(|| {
-            format!("query-{}", Uuid::new_v4().as_simple())
-        });
+        let node_id = config
+            .node_id
+            .clone()
+            .unwrap_or_else(|| format!("query-{}", Uuid::new_v4().as_simple()));
 
         info!(node_id = %node_id, "Starting read-only distributed hot WAL accessor");
 
@@ -479,10 +480,7 @@ mod tests {
     async fn test_append_and_query_local() {
         let (wal, _) = test_wal().await;
 
-        let spans = vec![
-            Span::new("op1", "project"),
-            Span::new("op2", "project"),
-        ];
+        let spans = vec![Span::new("op1", "project"), Span::new("op2", "project")];
 
         wal.append(spans).await.unwrap();
 

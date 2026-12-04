@@ -349,16 +349,21 @@ mod tests {
         for _ in 0..3 {
             let result: Result<(), CircuitBreakerError<&str>> =
                 cb.call(|| async { Err("error") }).await;
-            assert!(matches!(result, Err(CircuitBreakerError::OperationFailed(_))));
+            assert!(matches!(
+                result,
+                Err(CircuitBreakerError::OperationFailed(_))
+            ));
         }
 
         // Circuit should now be open
         assert!(cb.is_open());
 
         // Next request should fail fast
-        let result: Result<(), CircuitBreakerError<&str>> =
-            cb.call(|| async { Ok(()) }).await;
-        assert!(matches!(result, Err(CircuitBreakerError::CircuitOpen { .. })));
+        let result: Result<(), CircuitBreakerError<&str>> = cb.call(|| async { Ok(()) }).await;
+        assert!(matches!(
+            result,
+            Err(CircuitBreakerError::CircuitOpen { .. })
+        ));
     }
 
     #[tokio::test]
@@ -385,8 +390,7 @@ mod tests {
 
         // Successful requests should close it
         for _ in 0..2 {
-            let result: Result<i32, CircuitBreakerError<&str>> =
-                cb.call(|| async { Ok(42) }).await;
+            let result: Result<i32, CircuitBreakerError<&str>> = cb.call(|| async { Ok(42) }).await;
             assert!(result.is_ok());
         }
 

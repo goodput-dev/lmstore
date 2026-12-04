@@ -208,9 +208,10 @@ async fn execute_query(
 
     // Create executor and run query
     let executor = QueryExecutor::new(ctx);
-    let result = executor.execute(query_str).await.map_err(|e| {
-        anyhow::anyhow!("{}", format_error(&e))
-    })?;
+    let result = executor
+        .execute(query_str)
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", format_error(&e)))?;
 
     // Format and print results
     match format {
@@ -222,9 +223,7 @@ async fn execute_query(
     // Print stats to stderr so they don't interfere with output
     eprintln!(
         "\n{} rows in {}ms ({} segments scanned)",
-        result.stats.rows_output,
-        result.stats.execution_time_ms,
-        result.stats.segments_scanned
+        result.stats.rows_output, result.stats.execution_time_ms, result.stats.segments_scanned
     );
 
     Ok(())
@@ -254,9 +253,10 @@ async fn execute_query_with_profile(
     // Create executor and run query with profiling
     let executor = QueryExecutor::new(ctx);
     let start = std::time::Instant::now();
-    let result = executor.execute_with_profile(query_str).await.map_err(|e| {
-        anyhow::anyhow!("{}", format_error(&e))
-    })?;
+    let result = executor
+        .execute_with_profile(query_str)
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", format_error(&e)))?;
     let wall_time = start.elapsed();
 
     // Format and print results
@@ -279,17 +279,22 @@ async fn execute_query_with_profile(
     println!("  Segments Scanned: {}", result.stats.segments_scanned);
     println!("  Segments Skipped: {}", result.stats.segments_skipped);
     println!("  Execution Time:   {}ms", result.stats.execution_time_ms);
-    println!("  Wall Time:        {:.2}ms", wall_time.as_secs_f64() * 1000.0);
+    println!(
+        "  Wall Time:        {:.2}ms",
+        wall_time.as_secs_f64() * 1000.0
+    );
     println!();
 
     // Calculate selectivity if we have processed rows
     if result.stats.spans_processed > 0 {
-        let selectivity = (result.stats.rows_output as f64 / result.stats.spans_processed as f64) * 100.0;
+        let selectivity =
+            (result.stats.rows_output as f64 / result.stats.spans_processed as f64) * 100.0;
         println!("Efficiency:");
         println!("  Overall Selectivity: {:.1}%", selectivity);
         if result.stats.segments_scanned + result.stats.segments_skipped > 0 {
-            let segment_hit_ratio = result.stats.segments_scanned as f64 /
-                (result.stats.segments_scanned + result.stats.segments_skipped) as f64 * 100.0;
+            let segment_hit_ratio = result.stats.segments_scanned as f64
+                / (result.stats.segments_scanned + result.stats.segments_skipped) as f64
+                * 100.0;
             println!("  Segment Hit Ratio:   {:.1}%", segment_hit_ratio);
         }
     }
@@ -330,16 +335,13 @@ async fn execute_query_with_profile(
 /// Show query plan without executing
 fn explain_query(query_str: &str) -> anyhow::Result<()> {
     // Parse (could be regular query or diff query)
-    let parsed = LmqlParser::parse_any(query_str).map_err(|e| {
-        anyhow::anyhow!("Parse error: {}", e)
-    })?;
+    let parsed =
+        LmqlParser::parse_any(query_str).map_err(|e| anyhow::anyhow!("Parse error: {}", e))?;
 
     match parsed {
         QueryOrDiff::Query(query) => {
             // Type check
-            TypeChecker::check(&query).map_err(|e| {
-                anyhow::anyhow!("Type error: {}", e)
-            })?;
+            TypeChecker::check(&query).map_err(|e| anyhow::anyhow!("Type error: {}", e))?;
 
             // Plan
             let plan = Planner::plan(&query);
@@ -370,9 +372,8 @@ fn explain_query(query_str: &str) -> anyhow::Result<()> {
             println!();
             println!("Baseline Query:");
             println!("{:-<70}", "");
-            TypeChecker::check(&diff.baseline).map_err(|e| {
-                anyhow::anyhow!("Type error in baseline: {}", e)
-            })?;
+            TypeChecker::check(&diff.baseline)
+                .map_err(|e| anyhow::anyhow!("Type error in baseline: {}", e))?;
             let baseline_plan = Planner::plan(&diff.baseline);
             print_plan_tree(&baseline_plan.explain());
 
@@ -380,9 +381,8 @@ fn explain_query(query_str: &str) -> anyhow::Result<()> {
             println!();
             println!("Comparison Query:");
             println!("{:-<70}", "");
-            TypeChecker::check(&diff.comparison).map_err(|e| {
-                anyhow::anyhow!("Type error in comparison: {}", e)
-            })?;
+            TypeChecker::check(&diff.comparison)
+                .map_err(|e| anyhow::anyhow!("Type error in comparison: {}", e))?;
             let comparison_plan = Planner::plan(&diff.comparison);
             print_plan_tree(&comparison_plan.explain());
 
@@ -447,9 +447,8 @@ async fn estimate_query(data_dir: &std::path::Path, query_str: &str) -> anyhow::
     }
 
     // Parse the query
-    let parsed = LmqlParser::parse_any(query_str).map_err(|e| {
-        anyhow::anyhow!("Parse error: {}", e)
-    })?;
+    let parsed =
+        LmqlParser::parse_any(query_str).map_err(|e| anyhow::anyhow!("Parse error: {}", e))?;
 
     let query = match parsed {
         QueryOrDiff::Query(q) => q,
@@ -465,9 +464,7 @@ async fn estimate_query(data_dir: &std::path::Path, query_str: &str) -> anyhow::
         }
     };
 
-    TypeChecker::check(&query).map_err(|e| {
-        anyhow::anyhow!("Type error: {}", e)
-    })?;
+    TypeChecker::check(&query).map_err(|e| anyhow::anyhow!("Type error: {}", e))?;
 
     let plan = Planner::plan(&query);
 
@@ -527,8 +524,18 @@ async fn estimate_query(data_dir: &std::path::Path, query_str: &str) -> anyhow::
     println!("{}", "=".repeat(70));
     println!();
     println!("Query Analysis:");
-    println!("  Project Filter:   {}", project_filter.as_deref().unwrap_or("(none)"));
-    println!("  Time Range:       {}", if time_range.is_some() { "specified" } else { "(none)" });
+    println!(
+        "  Project Filter:   {}",
+        project_filter.as_deref().unwrap_or("(none)")
+    );
+    println!(
+        "  Time Range:       {}",
+        if time_range.is_some() {
+            "specified"
+        } else {
+            "(none)"
+        }
+    );
     println!();
     println!("Storage Statistics:");
     println!("  Total Segments:   {}", total_segments);
@@ -536,28 +543,47 @@ async fn estimate_query(data_dir: &std::path::Path, query_str: &str) -> anyhow::
     println!("  Total Size:       {}", format_bytes(total_bytes));
     println!();
     println!("Estimated Scan:");
-    println!("  Segments to Scan: {} ({:.1}% of total)",
+    println!(
+        "  Segments to Scan: {} ({:.1}% of total)",
         matching_segments,
-        if total_segments > 0 { matching_segments as f64 / total_segments as f64 * 100.0 } else { 0.0 }
+        if total_segments > 0 {
+            matching_segments as f64 / total_segments as f64 * 100.0
+        } else {
+            0.0
+        }
     );
-    println!("  Spans to Process: {} ({:.1}% of total)",
+    println!(
+        "  Spans to Process: {} ({:.1}% of total)",
         matching_spans,
-        if total_spans > 0 { matching_spans as f64 / total_spans as f64 * 100.0 } else { 0.0 }
+        if total_spans > 0 {
+            matching_spans as f64 / total_spans as f64 * 100.0
+        } else {
+            0.0
+        }
     );
-    println!("  Data to Read:     {} ({:.1}% of total)",
+    println!(
+        "  Data to Read:     {} ({:.1}% of total)",
         format_bytes(matching_bytes),
-        if total_bytes > 0 { matching_bytes as f64 / total_bytes as f64 * 100.0 } else { 0.0 }
+        if total_bytes > 0 {
+            matching_bytes as f64 / total_bytes as f64 * 100.0
+        } else {
+            0.0
+        }
     );
     println!();
     println!("Estimated Performance:");
-    println!("  Execution Time:   {}",
+    println!(
+        "  Execution Time:   {}",
         if estimated_time_ms < 1000 {
             format!("{}ms", estimated_time_ms)
         } else {
             format!("{:.1}s", estimated_time_ms as f64 / 1000.0)
         }
     );
-    println!("  Confidence:       {}", estimate_confidence(matching_segments));
+    println!(
+        "  Confidence:       {}",
+        estimate_confidence(matching_segments)
+    );
     println!();
 
     // Recommendations
@@ -571,28 +597,28 @@ async fn estimate_query(data_dir: &std::path::Path, query_str: &str) -> anyhow::
 }
 
 /// Extract scan parameters from plan node
-fn extract_scan_params(node: &lmql_query::plan::PlanNode) -> (Option<String>, Option<lmql_query::plan::TimeRange>) {
+fn extract_scan_params(
+    node: &lmql_query::plan::PlanNode,
+) -> (Option<String>, Option<lmql_query::plan::TimeRange>) {
     match node {
-        lmql_query::plan::PlanNode::SpanScan { project, time_range } => {
-            (project.clone(), time_range.clone())
-        }
-        lmql_query::plan::PlanNode::TraceScan { project, time_range } => {
-            (project.clone(), time_range.clone())
-        }
+        lmql_query::plan::PlanNode::SpanScan {
+            project,
+            time_range,
+        } => (project.clone(), time_range.clone()),
+        lmql_query::plan::PlanNode::TraceScan {
+            project,
+            time_range,
+        } => (project.clone(), time_range.clone()),
         // External table scans don't have project or time_range
         lmql_query::plan::PlanNode::CsvScan { .. }
         | lmql_query::plan::PlanNode::ParquetScan { .. }
         | lmql_query::plan::PlanNode::TableScan { .. }
-        | lmql_query::plan::PlanNode::CTEScan { .. } => {
-            (None, None)
-        }
+        | lmql_query::plan::PlanNode::CTEScan { .. } => (None, None),
         // For joins and set operations, extract from the left input
         lmql_query::plan::PlanNode::Join { left, .. }
         | lmql_query::plan::PlanNode::Union { left, .. }
         | lmql_query::plan::PlanNode::Intersect { left, .. }
-        | lmql_query::plan::PlanNode::Except { left, .. } => {
-            extract_scan_params(left)
-        }
+        | lmql_query::plan::PlanNode::Except { left, .. } => extract_scan_params(left),
         lmql_query::plan::PlanNode::Filter { input, .. }
         | lmql_query::plan::PlanNode::Project { input, .. }
         | lmql_query::plan::PlanNode::Limit { input, .. }
@@ -604,9 +630,7 @@ fn extract_scan_params(node: &lmql_query::plan::PlanNode) -> (Option<String>, Op
         | lmql_query::plan::PlanNode::PatternMatch { input, .. }
         | lmql_query::plan::PlanNode::Window { input, .. }
         | lmql_query::plan::PlanNode::Anomaly { input, .. }
-        | lmql_query::plan::PlanNode::WindowFunction { input, .. } => {
-            extract_scan_params(input)
-        }
+        | lmql_query::plan::PlanNode::WindowFunction { input, .. } => extract_scan_params(input),
     }
 }
 
@@ -835,9 +859,7 @@ async fn list_segments(data_dir: &std::path::Path) -> anyhow::Result<()> {
     for entry in current.segments() {
         println!(
             "  {} ({} spans, {} bytes)",
-            entry.storage_key,
-            entry.span_count,
-            entry.size_bytes
+            entry.storage_key, entry.span_count, entry.size_bytes
         );
         if !entry.projects.is_empty() {
             println!("    Projects: {:?}", entry.projects);
@@ -865,29 +887,63 @@ async fn admin_status(server: &str) -> anyhow::Result<()> {
             println!("LMQL Server Status");
             println!("==================");
             println!();
-            println!("Status:   {}", status["status"].as_str().unwrap_or("unknown"));
-            println!("Version:  {}", status["version"].as_str().unwrap_or("unknown"));
+            println!(
+                "Status:   {}",
+                status["status"].as_str().unwrap_or("unknown")
+            );
+            println!(
+                "Version:  {}",
+                status["version"].as_str().unwrap_or("unknown")
+            );
             println!("Role:     {}", status["role"].as_str().unwrap_or("unknown"));
-            println!("Uptime:   {}s", status["uptime_seconds"].as_u64().unwrap_or(0));
+            println!(
+                "Uptime:   {}s",
+                status["uptime_seconds"].as_u64().unwrap_or(0)
+            );
             println!();
             println!("Node Information:");
             if let Some(node) = status.get("node") {
                 println!("  ID:       {}", node["id"].as_str().unwrap_or("unknown"));
-                println!("  Hostname: {}", node["hostname"].as_str().unwrap_or("unknown"));
-                println!("  HTTP:     {}", node["http_address"].as_str().unwrap_or("unknown"));
-                println!("  OTLP:     {}", node["otlp_address"].as_str().unwrap_or("unknown"));
+                println!(
+                    "  Hostname: {}",
+                    node["hostname"].as_str().unwrap_or("unknown")
+                );
+                println!(
+                    "  HTTP:     {}",
+                    node["http_address"].as_str().unwrap_or("unknown")
+                );
+                println!(
+                    "  OTLP:     {}",
+                    node["otlp_address"].as_str().unwrap_or("unknown")
+                );
             }
             println!();
             println!("Summary:");
             if let Some(summary) = status.get("summary") {
-                println!("  Segments:      {}", summary["segments"].as_u64().unwrap_or(0));
-                println!("  Total Spans:   {}", summary["spans_total"].as_u64().unwrap_or(0));
-                println!("  Index Entries: {}", summary["index_entries"].as_u64().unwrap_or(0));
-                println!("  Storage:       {} bytes", summary["storage_bytes"].as_u64().unwrap_or(0));
+                println!(
+                    "  Segments:      {}",
+                    summary["segments"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Total Spans:   {}",
+                    summary["spans_total"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Index Entries: {}",
+                    summary["index_entries"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Storage:       {} bytes",
+                    summary["storage_bytes"].as_u64().unwrap_or(0)
+                );
             }
         }
         Ok(resp) => {
-            anyhow::bail!("Server returned error: {} {}", resp.status(), resp.text().await.unwrap_or_default());
+            anyhow::bail!(
+                "Server returned error: {} {}",
+                resp.status(),
+                resp.text().await.unwrap_or_default()
+            );
         }
         Err(e) => {
             anyhow::bail!("Failed to connect to server at {}: {}", server, e);
@@ -935,7 +991,11 @@ async fn admin_list_workers(server: &str) -> anyhow::Result<()> {
             }
         }
         Ok(resp) => {
-            anyhow::bail!("Server returned error: {} {}", resp.status(), resp.text().await.unwrap_or_default());
+            anyhow::bail!(
+                "Server returned error: {} {}",
+                resp.status(),
+                resp.text().await.unwrap_or_default()
+            );
         }
         Err(e) => {
             anyhow::bail!("Failed to connect to server at {}: {}", server, e);
@@ -963,45 +1023,100 @@ async fn admin_stats(server: &str) -> anyhow::Result<()> {
             // Query stats
             println!("Query Statistics:");
             if let Some(query) = stats.get("query") {
-                println!("  In Flight:       {}", query["in_flight"].as_i64().unwrap_or(0));
-                println!("  Total Executed:  {}", query["total_executed"].as_u64().unwrap_or(0));
-                println!("  Successful:      {}", query["successful"].as_u64().unwrap_or(0));
-                println!("  Failed:          {}", query["failed"].as_u64().unwrap_or(0));
+                println!(
+                    "  In Flight:       {}",
+                    query["in_flight"].as_i64().unwrap_or(0)
+                );
+                println!(
+                    "  Total Executed:  {}",
+                    query["total_executed"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Successful:      {}",
+                    query["successful"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Failed:          {}",
+                    query["failed"].as_u64().unwrap_or(0)
+                );
             }
             println!();
 
             // Ingest stats
             println!("Ingest Statistics:");
             if let Some(ingest) = stats.get("ingest") {
-                println!("  Spans Received:  {}", ingest["spans_received"].as_u64().unwrap_or(0));
-                println!("  Spans Valid:     {}", ingest["spans_valid"].as_u64().unwrap_or(0));
-                println!("  Spans Rejected:  {}", ingest["spans_rejected"].as_u64().unwrap_or(0));
-                println!("  Segments Created:{}", ingest["segments_created"].as_u64().unwrap_or(0));
-                println!("  Bytes Written:   {}", format_bytes(ingest["bytes_written"].as_u64().unwrap_or(0)));
+                println!(
+                    "  Spans Received:  {}",
+                    ingest["spans_received"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Spans Valid:     {}",
+                    ingest["spans_valid"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Spans Rejected:  {}",
+                    ingest["spans_rejected"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Segments Created:{}",
+                    ingest["segments_created"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Bytes Written:   {}",
+                    format_bytes(ingest["bytes_written"].as_u64().unwrap_or(0))
+                );
             }
             println!();
 
             // Storage stats
             println!("Storage Statistics:");
             if let Some(storage) = stats.get("storage") {
-                println!("  Segment Count:   {}", storage["segment_count"].as_u64().unwrap_or(0));
-                println!("  Total Size:      {}", format_bytes(storage["total_bytes"].as_u64().unwrap_or(0)));
-                println!("  WAL Entries:     {}", storage["wal_entries"].as_u64().unwrap_or(0));
+                println!(
+                    "  Segment Count:   {}",
+                    storage["segment_count"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Total Size:      {}",
+                    format_bytes(storage["total_bytes"].as_u64().unwrap_or(0))
+                );
+                println!(
+                    "  WAL Entries:     {}",
+                    storage["wal_entries"].as_u64().unwrap_or(0)
+                );
             }
             println!();
 
             // Index stats
             println!("Index Statistics:");
             if let Some(index) = stats.get("index") {
-                println!("  Trace Entries:   {}", index["trace_entries"].as_u64().unwrap_or(0));
-                println!("  Trace Lookups:   {}", index["trace_lookups"].as_u64().unwrap_or(0));
-                println!("  Trace Hits:      {}", index["trace_hits"].as_u64().unwrap_or(0));
-                println!("  Hit Ratio:       {:.2}%", index["hit_ratio"].as_f64().unwrap_or(0.0) * 100.0);
-                println!("  Partition Buckets: {}", index["partition_buckets"].as_u64().unwrap_or(0));
+                println!(
+                    "  Trace Entries:   {}",
+                    index["trace_entries"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Trace Lookups:   {}",
+                    index["trace_lookups"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Trace Hits:      {}",
+                    index["trace_hits"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Hit Ratio:       {:.2}%",
+                    index["hit_ratio"].as_f64().unwrap_or(0.0) * 100.0
+                );
+                println!(
+                    "  Partition Buckets: {}",
+                    index["partition_buckets"].as_u64().unwrap_or(0)
+                );
             }
         }
         Ok(resp) => {
-            anyhow::bail!("Server returned error: {} {}", resp.status(), resp.text().await.unwrap_or_default());
+            anyhow::bail!(
+                "Server returned error: {} {}",
+                resp.status(),
+                resp.text().await.unwrap_or_default()
+            );
         }
         Err(e) => {
             anyhow::bail!("Failed to connect to server at {}: {}", server, e);
@@ -1028,29 +1143,60 @@ async fn admin_config(server: &str) -> anyhow::Result<()> {
 
             println!("Server:");
             if let Some(srv) = config.get("server") {
-                println!("  HTTP Address:    {}", srv["http_address"].as_str().unwrap_or("-"));
-                println!("  OTLP Address:    {}", srv["otlp_address"].as_str().unwrap_or("-"));
-                println!("  Metrics Address: {}", srv["metrics_address"].as_str().unwrap_or("-"));
+                println!(
+                    "  HTTP Address:    {}",
+                    srv["http_address"].as_str().unwrap_or("-")
+                );
+                println!(
+                    "  OTLP Address:    {}",
+                    srv["otlp_address"].as_str().unwrap_or("-")
+                );
+                println!(
+                    "  Metrics Address: {}",
+                    srv["metrics_address"].as_str().unwrap_or("-")
+                );
             }
             println!();
 
             println!("Ingest:");
             if let Some(ingest) = config.get("ingest") {
-                println!("  Max Batch Size:     {}", ingest["max_batch_size"].as_u64().unwrap_or(0));
-                println!("  Channel Buffer:     {}", ingest["channel_buffer_size"].as_u64().unwrap_or(0));
-                println!("  Max WAL Size:       {}", format_bytes(ingest["max_wal_size_bytes"].as_u64().unwrap_or(0)));
+                println!(
+                    "  Max Batch Size:     {}",
+                    ingest["max_batch_size"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Channel Buffer:     {}",
+                    ingest["channel_buffer_size"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Max WAL Size:       {}",
+                    format_bytes(ingest["max_wal_size_bytes"].as_u64().unwrap_or(0))
+                );
             }
             println!();
 
             println!("Storage:");
             if let Some(storage) = config.get("storage") {
-                println!("  Data Directory:     {}", storage["data_dir"].as_str().unwrap_or("-"));
-                println!("  Max Segment Size:   {}", format_bytes(storage["max_segment_size_bytes"].as_u64().unwrap_or(0)));
-                println!("  Flush Interval:     {}s", storage["segment_flush_interval_secs"].as_u64().unwrap_or(0));
+                println!(
+                    "  Data Directory:     {}",
+                    storage["data_dir"].as_str().unwrap_or("-")
+                );
+                println!(
+                    "  Max Segment Size:   {}",
+                    format_bytes(storage["max_segment_size_bytes"].as_u64().unwrap_or(0))
+                );
+                println!(
+                    "  Flush Interval:     {}s",
+                    storage["segment_flush_interval_secs"].as_u64().unwrap_or(0)
+                );
             }
         }
         Ok(resp) => {
-            anyhow::bail!("Server returned error: {} {}", resp.status(), resp.text().await.unwrap_or_default());
+            anyhow::bail!(
+                "Server returned error: {} {}",
+                resp.status(),
+                resp.text().await.unwrap_or_default()
+            );
         }
         Err(e) => {
             anyhow::bail!("Failed to connect to server at {}: {}", server, e);
@@ -1075,11 +1221,7 @@ async fn admin_drain_worker(server: &str, timeout_secs: u64, wait: bool) -> anyh
     println!("  Wait: {}", wait);
     println!();
 
-    let response = client
-        .post(&url)
-        .json(&request_body)
-        .send()
-        .await;
+    let response = client.post(&url).json(&request_body).send().await;
 
     match response {
         Ok(resp) => {
@@ -1088,17 +1230,35 @@ async fn admin_drain_worker(server: &str, timeout_secs: u64, wait: bool) -> anyh
 
             if status.is_success() || status == reqwest::StatusCode::ACCEPTED {
                 println!("Drain Status:");
-                println!("  Success:     {}", body["success"].as_bool().unwrap_or(false));
-                println!("  State:       {}", body["state"].as_str().unwrap_or("unknown"));
+                println!(
+                    "  Success:     {}",
+                    body["success"].as_bool().unwrap_or(false)
+                );
+                println!(
+                    "  State:       {}",
+                    body["state"].as_str().unwrap_or("unknown")
+                );
                 println!("  Message:     {}", body["message"].as_str().unwrap_or("-"));
-                println!("  In-flight:   {} requests at start", body["in_flight_at_start"].as_u64().unwrap_or(0));
+                println!(
+                    "  In-flight:   {} requests at start",
+                    body["in_flight_at_start"].as_u64().unwrap_or(0)
+                );
 
                 if let Some(result) = body.get("result") {
                     println!();
                     println!("Drain Result:");
-                    println!("  Completed:   {} requests", result["in_flight_completed"].as_u64().unwrap_or(0));
-                    println!("  Timed out:   {} requests", result["in_flight_timed_out"].as_u64().unwrap_or(0));
-                    println!("  Duration:    {}ms", result["drain_duration_ms"].as_u64().unwrap_or(0));
+                    println!(
+                        "  Completed:   {} requests",
+                        result["in_flight_completed"].as_u64().unwrap_or(0)
+                    );
+                    println!(
+                        "  Timed out:   {} requests",
+                        result["in_flight_timed_out"].as_u64().unwrap_or(0)
+                    );
+                    println!(
+                        "  Duration:    {}ms",
+                        result["drain_duration_ms"].as_u64().unwrap_or(0)
+                    );
                 }
 
                 if !wait && body["state"].as_str() == Some("draining") {
@@ -1110,7 +1270,10 @@ async fn admin_drain_worker(server: &str, timeout_secs: u64, wait: bool) -> anyh
                 println!("Drain failed:");
                 println!("  State:   {}", body["state"].as_str().unwrap_or("unknown"));
                 println!("  Message: {}", body["message"].as_str().unwrap_or("-"));
-                anyhow::bail!("Drain failed: {}", body["message"].as_str().unwrap_or("unknown error"));
+                anyhow::bail!(
+                    "Drain failed: {}",
+                    body["message"].as_str().unwrap_or("unknown error")
+                );
             }
         }
         Err(e) => {
@@ -1203,9 +1366,18 @@ async fn admin_scale_status(server: &str) -> anyhow::Result<()> {
             println!();
             println!("Current Metrics:");
             if let Some(metrics) = status.get("metrics") {
-                println!("  Memory Usage:     {:.1}%", metrics["memory_usage"].as_f64().unwrap_or(0.0) * 100.0);
-                println!("  Query P95:        {}ms", metrics["query_latency_p95_ms"].as_u64().unwrap_or(0));
-                println!("  Ingest Queue:     {}", metrics["ingest_queue_depth"].as_u64().unwrap_or(0));
+                println!(
+                    "  Memory Usage:     {:.1}%",
+                    metrics["memory_usage"].as_f64().unwrap_or(0.0) * 100.0
+                );
+                println!(
+                    "  Query P95:        {}ms",
+                    metrics["query_latency_p95_ms"].as_u64().unwrap_or(0)
+                );
+                println!(
+                    "  Ingest Queue:     {}",
+                    metrics["ingest_queue_depth"].as_u64().unwrap_or(0)
+                );
             }
 
             // Triggers
@@ -1213,7 +1385,13 @@ async fn admin_scale_status(server: &str) -> anyhow::Result<()> {
             println!("Trigger Status:");
             if let Some(triggers) = status.get("triggers").and_then(|t| t.as_array()) {
                 let mut table = Table::new();
-                table.set_header(vec!["Trigger", "State", "Current", "Threshold", "% of Threshold"]);
+                table.set_header(vec![
+                    "Trigger",
+                    "State",
+                    "Current",
+                    "Threshold",
+                    "% of Threshold",
+                ]);
 
                 for trigger in triggers {
                     let state = trigger["state"].as_str().unwrap_or("-");
@@ -1228,9 +1406,18 @@ async fn admin_scale_status(server: &str) -> anyhow::Result<()> {
                     table.add_row(vec![
                         Cell::new(trigger["name"].as_str().unwrap_or("-")),
                         Cell::new(state_indicator),
-                        Cell::new(format!("{:.1}", trigger["current_value"].as_f64().unwrap_or(0.0))),
-                        Cell::new(format!("{:.1}", trigger["threshold"].as_f64().unwrap_or(0.0))),
-                        Cell::new(format!("{:.1}%", trigger["percentage"].as_f64().unwrap_or(0.0))),
+                        Cell::new(format!(
+                            "{:.1}",
+                            trigger["current_value"].as_f64().unwrap_or(0.0)
+                        )),
+                        Cell::new(format!(
+                            "{:.1}",
+                            trigger["threshold"].as_f64().unwrap_or(0.0)
+                        )),
+                        Cell::new(format!(
+                            "{:.1}%",
+                            trigger["percentage"].as_f64().unwrap_or(0.0)
+                        )),
                     ]);
                 }
 
@@ -1238,7 +1425,11 @@ async fn admin_scale_status(server: &str) -> anyhow::Result<()> {
             }
         }
         Ok(resp) => {
-            anyhow::bail!("Server returned error: {} {}", resp.status(), resp.text().await.unwrap_or_default());
+            anyhow::bail!(
+                "Server returned error: {} {}",
+                resp.status(),
+                resp.text().await.unwrap_or_default()
+            );
         }
         Err(e) => {
             anyhow::bail!("Failed to connect to server at {}: {}", server, e);
@@ -1265,12 +1456,19 @@ async fn admin_recommend(server: &str, detailed: bool) -> anyhow::Result<()> {
 
             // Assessment
             if let Some(assessment) = result.get("assessment") {
-                println!("Current Assessment: {}", assessment.as_str().unwrap_or("unknown"));
+                println!(
+                    "Current Assessment: {}",
+                    assessment.as_str().unwrap_or("unknown")
+                );
             }
-            println!("Recommendations:    {}", result["count"].as_u64().unwrap_or(0));
+            println!(
+                "Recommendations:    {}",
+                result["count"].as_u64().unwrap_or(0)
+            );
             println!();
 
-            if let Some(recommendations) = result.get("recommendations").and_then(|r| r.as_array()) {
+            if let Some(recommendations) = result.get("recommendations").and_then(|r| r.as_array())
+            {
                 if recommendations.is_empty() {
                     println!("No recommendations at this time.");
                     return Ok(());
@@ -1295,15 +1493,24 @@ async fn admin_recommend(server: &str, detailed: bool) -> anyhow::Result<()> {
                     println!();
                 }
 
-                if !detailed && recommendations.iter().any(|r| {
-                    r.get("commands").and_then(|c| c.as_array()).map(|a| !a.is_empty()).unwrap_or(false)
-                }) {
+                if !detailed
+                    && recommendations.iter().any(|r| {
+                        r.get("commands")
+                            .and_then(|c| c.as_array())
+                            .map(|a| !a.is_empty())
+                            .unwrap_or(false)
+                    })
+                {
                     println!("Tip: Use --detailed to see CLI commands for each recommendation.");
                 }
             }
         }
         Ok(resp) => {
-            anyhow::bail!("Server returned error: {} {}", resp.status(), resp.text().await.unwrap_or_default());
+            anyhow::bail!(
+                "Server returned error: {} {}",
+                resp.status(),
+                resp.text().await.unwrap_or_default()
+            );
         }
         Err(e) => {
             anyhow::bail!("Failed to connect to server at {}: {}", server, e);
@@ -1385,10 +1592,7 @@ async fn main() -> anyhow::Result<()> {
 
         Commands::Index { command } => match command {
             IndexCommands::Lookup { trace_id } => {
-                println!(
-                    "Index lookup not yet implemented (trace_id: {})",
-                    trace_id
-                );
+                println!("Index lookup not yet implemented (trace_id: {})", trace_id);
             }
         },
 
@@ -1405,7 +1609,11 @@ async fn main() -> anyhow::Result<()> {
             AdminCommands::Config { server } => {
                 admin_config(&server).await?;
             }
-            AdminCommands::DrainWorker { server, timeout, wait } => {
+            AdminCommands::DrainWorker {
+                server,
+                timeout,
+                wait,
+            } => {
                 admin_drain_worker(&server, timeout, wait).await?;
             }
             AdminCommands::Ready { server } => {

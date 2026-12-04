@@ -112,7 +112,9 @@ impl PartitionIndex {
         span_count: usize,
     ) -> Result<()> {
         // Determine which buckets this segment spans
-        let buckets = self.time_bucket.buckets_in_range(min_timestamp, max_timestamp);
+        let buckets = self
+            .time_bucket
+            .buckets_in_range(min_timestamp, max_timestamp);
 
         for bucket_id in buckets {
             let entry = PartitionEntry {
@@ -146,7 +148,12 @@ impl PartitionIndex {
             })?
             .map(|v| {
                 WirePartitionEntries::from_bytes(&v)
-                    .map(|w| w.entries.into_iter().map(PartitionEntry::from_wire).collect())
+                    .map(|w| {
+                        w.entries
+                            .into_iter()
+                            .map(PartitionEntry::from_wire)
+                            .collect()
+                    })
                     .unwrap_or_default()
             })
             .unwrap_or_default();
@@ -159,9 +166,11 @@ impl PartitionIndex {
                 entries: entries.iter().map(|e| e.to_wire()).collect(),
             };
             let value = wire.to_bytes().map_err(|e| Error::Serialization(e))?;
-            self.db.insert(key, value).map_err(|e| Error::IndexCorrupted {
-                reason: format!("failed to write partition index: {}", e),
-            })?;
+            self.db
+                .insert(key, value)
+                .map_err(|e| Error::IndexCorrupted {
+                    reason: format!("failed to write partition index: {}", e),
+                })?;
         }
 
         Ok(())
@@ -176,7 +185,12 @@ impl PartitionIndex {
             })?;
 
             let mut entries: Vec<PartitionEntry> = WirePartitionEntries::from_bytes(&value)
-                .map(|w| w.entries.into_iter().map(PartitionEntry::from_wire).collect())
+                .map(|w| {
+                    w.entries
+                        .into_iter()
+                        .map(PartitionEntry::from_wire)
+                        .collect()
+                })
                 .unwrap_or_default();
 
             let original_len = entries.len();
@@ -192,9 +206,11 @@ impl PartitionIndex {
                         entries: entries.iter().map(|e| e.to_wire()).collect(),
                     };
                     let value = wire.to_bytes().map_err(|e| Error::Serialization(e))?;
-                    self.db.insert(key, value).map_err(|e| Error::IndexCorrupted {
-                        reason: format!("failed to write partition index: {}", e),
-                    })?;
+                    self.db
+                        .insert(key, value)
+                        .map_err(|e| Error::IndexCorrupted {
+                            reason: format!("failed to write partition index: {}", e),
+                        })?;
                 }
             }
         }
@@ -251,7 +267,12 @@ impl PartitionIndex {
             })?
             .map(|v| {
                 WirePartitionEntries::from_bytes(&v)
-                    .map(|w| w.entries.into_iter().map(PartitionEntry::from_wire).collect())
+                    .map(|w| {
+                        w.entries
+                            .into_iter()
+                            .map(PartitionEntry::from_wire)
+                            .collect()
+                    })
                     .unwrap_or_default()
             });
 
@@ -274,14 +295,18 @@ impl PartitionIndex {
                 reason: format!("failed to iterate partition index: {}", e),
             })?;
 
-            let bucket_id = u64::from_be_bytes(key.as_ref().try_into().map_err(|_| {
-                Error::IndexCorrupted {
+            let bucket_id =
+                u64::from_be_bytes(key.as_ref().try_into().map_err(|_| Error::IndexCorrupted {
                     reason: "invalid bucket key".to_string(),
-                }
-            })?);
+                })?);
 
             let entries: Vec<PartitionEntry> = WirePartitionEntries::from_bytes(&value)
-                .map(|w| w.entries.into_iter().map(PartitionEntry::from_wire).collect())
+                .map(|w| {
+                    w.entries
+                        .into_iter()
+                        .map(PartitionEntry::from_wire)
+                        .collect()
+                })
                 .unwrap_or_default();
             cache.insert(bucket_id, entries);
         }
@@ -308,14 +333,18 @@ impl PartitionIndex {
                 reason: format!("failed to iterate partition index: {}", e),
             })?;
 
-            let bucket_id = u64::from_be_bytes(key.as_ref().try_into().map_err(|_| {
-                Error::IndexCorrupted {
+            let bucket_id =
+                u64::from_be_bytes(key.as_ref().try_into().map_err(|_| Error::IndexCorrupted {
                     reason: "invalid bucket key".to_string(),
-                }
-            })?);
+                })?);
 
             let entries: Vec<PartitionEntry> = WirePartitionEntries::from_bytes(&value)
-                .map(|w| w.entries.into_iter().map(PartitionEntry::from_wire).collect())
+                .map(|w| {
+                    w.entries
+                        .into_iter()
+                        .map(PartitionEntry::from_wire)
+                        .collect()
+                })
                 .unwrap_or_default();
 
             batch.push((bucket_id, entries));
@@ -376,7 +405,12 @@ impl PartitionIndex {
             })?;
 
             let entries: Vec<PartitionEntry> = WirePartitionEntries::from_bytes(&value)
-                .map(|w| w.entries.into_iter().map(PartitionEntry::from_wire).collect())
+                .map(|w| {
+                    w.entries
+                        .into_iter()
+                        .map(PartitionEntry::from_wire)
+                        .collect()
+                })
                 .unwrap_or_default();
             for entry in entries {
                 segment_ids.insert(entry.segment_id);
@@ -405,7 +439,9 @@ mod tests {
             .add_segment("segment-1", now, now + chrono::Duration::hours(1), 100)
             .unwrap();
 
-        let segments = index.segments_for_range(now, now + chrono::Duration::hours(1)).unwrap();
+        let segments = index
+            .segments_for_range(now, now + chrono::Duration::hours(1))
+            .unwrap();
         assert_eq!(segments.len(), 1);
         assert!(segments.contains(&"segment-1".to_string()));
     }
@@ -422,7 +458,9 @@ mod tests {
             .add_segment("segment-2", now, now + chrono::Duration::hours(2), 200)
             .unwrap();
 
-        let segments = index.segments_for_range(now, now + chrono::Duration::hours(1)).unwrap();
+        let segments = index
+            .segments_for_range(now, now + chrono::Duration::hours(1))
+            .unwrap();
         assert_eq!(segments.len(), 2);
     }
 
@@ -433,12 +471,7 @@ mod tests {
 
         // Segment spans 3 hourly buckets
         index
-            .add_segment(
-                "segment-1",
-                now,
-                now + chrono::Duration::hours(3),
-                100,
-            )
+            .add_segment("segment-1", now, now + chrono::Duration::hours(3), 100)
             .unwrap();
 
         // Query middle bucket should find it
@@ -465,7 +498,9 @@ mod tests {
 
         index.remove_segment("segment-1").unwrap();
 
-        let segments = index.segments_for_range(now, now + chrono::Duration::hours(1)).unwrap();
+        let segments = index
+            .segments_for_range(now, now + chrono::Duration::hours(1))
+            .unwrap();
         assert_eq!(segments.len(), 1);
         assert!(segments.contains(&"segment-2".to_string()));
     }

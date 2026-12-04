@@ -28,10 +28,7 @@ impl ColumnType {
     pub fn is_numeric(&self) -> bool {
         matches!(
             self,
-            ColumnType::Int64
-                | ColumnType::Float64
-                | ColumnType::Timestamp
-                | ColumnType::Duration
+            ColumnType::Int64 | ColumnType::Float64 | ColumnType::Timestamp | ColumnType::Duration
         )
     }
 

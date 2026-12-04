@@ -29,9 +29,7 @@ mod humantime_serde {
         let s = String::deserialize(deserializer)?;
         // Handle 'ms' suffix for milliseconds
         if s.ends_with("ms") {
-            let num: u64 = s[..s.len() - 2]
-                .parse()
-                .map_err(serde::de::Error::custom)?;
+            let num: u64 = s[..s.len() - 2].parse().map_err(serde::de::Error::custom)?;
             return Ok(Duration::from_millis(num));
         }
         // Simple parsing: look for 's', 'm', 'h', 'd' suffix
@@ -281,11 +279,8 @@ impl ScaleTriggerService {
         };
 
         // Track activation time
-        let active_since = Self::track_activation(
-            state,
-            &mut self.trigger_activation_times.memory,
-            now,
-        );
+        let active_since =
+            Self::track_activation(state, &mut self.trigger_activation_times.memory, now);
 
         TriggerStatus {
             name: "memory_usage".to_string(),
@@ -312,11 +307,8 @@ impl ScaleTriggerService {
             TriggerState::Normal
         };
 
-        let active_since = Self::track_activation(
-            state,
-            &mut self.trigger_activation_times.query_latency,
-            now,
-        );
+        let active_since =
+            Self::track_activation(state, &mut self.trigger_activation_times.query_latency, now);
 
         TriggerStatus {
             name: "query_latency_p95".to_string(),
@@ -343,11 +335,8 @@ impl ScaleTriggerService {
             TriggerState::Normal
         };
 
-        let active_since = Self::track_activation(
-            state,
-            &mut self.trigger_activation_times.ingest_queue,
-            now,
-        );
+        let active_since =
+            Self::track_activation(state, &mut self.trigger_activation_times.ingest_queue, now);
 
         TriggerStatus {
             name: "ingest_queue_depth".to_string(),
@@ -414,9 +403,7 @@ impl ScaleTriggerService {
 
     fn generate_summary(&self, triggers: &[TriggerStatus], assessment: ScaleAssessment) -> String {
         match assessment {
-            ScaleAssessment::Stable => {
-                "System is operating within normal parameters.".to_string()
-            }
+            ScaleAssessment::Stable => "System is operating within normal parameters.".to_string(),
             ScaleAssessment::ScaleUpRecommended => {
                 let active: Vec<_> = triggers
                     .iter()
@@ -500,7 +487,11 @@ mod tests {
         let status = service.evaluate(&metrics);
 
         // First evaluation - trigger just became active, not sustained yet
-        let memory_trigger = status.triggers.iter().find(|t| t.name == "memory_usage").unwrap();
+        let memory_trigger = status
+            .triggers
+            .iter()
+            .find(|t| t.name == "memory_usage")
+            .unwrap();
         assert_eq!(memory_trigger.state, TriggerState::Active);
     }
 
@@ -508,9 +499,9 @@ mod tests {
     fn test_critical_assessment() {
         let mut service = ScaleTriggerService::new();
         let metrics = SystemMetrics {
-            memory_usage: 0.98, // Critical (>= threshold * 1.2)
+            memory_usage: 0.98,          // Critical (>= threshold * 1.2)
             query_latency_p95_ms: 12000, // Critical
-            ingest_queue_depth: 2500, // Critical
+            ingest_queue_depth: 2500,    // Critical
         };
 
         let status = service.evaluate(&metrics);
@@ -521,9 +512,9 @@ mod tests {
     fn test_scale_down_assessment() {
         let mut service = ScaleTriggerService::new();
         let metrics = SystemMetrics {
-            memory_usage: 0.20, // Very low
+            memory_usage: 0.20,        // Very low
             query_latency_p95_ms: 500, // Very low
-            ingest_queue_depth: 100, // Very low
+            ingest_queue_depth: 100,   // Very low
         };
 
         let status = service.evaluate(&metrics);
@@ -533,20 +524,27 @@ mod tests {
     #[test]
     fn test_scale_stage_description() {
         assert_eq!(ScaleStage::Stage0.description(), "Single-node local mode");
-        assert_eq!(ScaleStage::Stage2.description(), "Multi-node with coordinator");
+        assert_eq!(
+            ScaleStage::Stage2.description(),
+            "Multi-node with coordinator"
+        );
     }
 
     #[test]
     fn test_trigger_percentage() {
         let mut service = ScaleTriggerService::new();
         let metrics = SystemMetrics {
-            memory_usage: 0.40, // 50% of threshold (0.80)
+            memory_usage: 0.40,         // 50% of threshold (0.80)
             query_latency_p95_ms: 2500, // 50% of threshold
-            ingest_queue_depth: 500, // 50% of threshold
+            ingest_queue_depth: 500,    // 50% of threshold
         };
 
         let status = service.evaluate(&metrics);
-        let memory_trigger = status.triggers.iter().find(|t| t.name == "memory_usage").unwrap();
+        let memory_trigger = status
+            .triggers
+            .iter()
+            .find(|t| t.name == "memory_usage")
+            .unwrap();
         assert_eq!(memory_trigger.percentage, 50.0);
     }
 }

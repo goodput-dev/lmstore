@@ -27,7 +27,9 @@ pub mod wal;
 pub mod wal_coordinator;
 
 pub use builder::{BuildResult, RecoveryStats, SegmentBuilder};
-pub use cluster::{ClusterConfig, ClusterManager, ClusterManagerBuilder, NodeInfo, NodeRole, NodeStatus};
+pub use cluster::{
+    ClusterConfig, ClusterManager, ClusterManagerBuilder, NodeInfo, NodeRole, NodeStatus,
+};
 pub use compactor::{CompactionConfig, CompactionManager, CompactionStats};
 pub use distributed_pipeline::{
     DistributedIngestPipeline, DistributedIngestResult, DistributedPipelineBuilder,
@@ -41,4 +43,6 @@ pub use pipeline::{IngestPipeline, IngestResult, PipelineConfig, PipelineStats, 
 pub use receiver::{SpanReceiver, SpanSender};
 pub use validator::{SpanValidator, ValidationStats};
 pub use wal::Wal;
-pub use wal_coordinator::{MockWalCoordinator, ShardReplicaInfo, WalCoordinator, WalCoordinatorTrait};
+pub use wal_coordinator::{
+    MockWalCoordinator, ShardReplicaInfo, WalCoordinator, WalCoordinatorTrait,
+};

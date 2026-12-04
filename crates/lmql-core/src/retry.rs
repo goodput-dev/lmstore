@@ -73,8 +73,8 @@ impl RetryPolicy {
 
     /// Calculate delay for a given attempt number (0-indexed)
     pub fn delay_for_attempt(&self, attempt: u32) -> Duration {
-        let base_delay = self.initial_delay.as_millis() as f64
-            * self.backoff_multiplier.powi(attempt as i32);
+        let base_delay =
+            self.initial_delay.as_millis() as f64 * self.backoff_multiplier.powi(attempt as i32);
 
         let capped_delay = base_delay.min(self.max_delay.as_millis() as f64);
 
@@ -186,10 +186,7 @@ where
 }
 
 /// Execute an operation with retry policy, retrying all errors
-pub async fn with_retry_all<T, E, F, Fut>(
-    policy: &RetryPolicy,
-    operation: F,
-) -> RetryResult<T, E>
+pub async fn with_retry_all<T, E, F, Fut>(policy: &RetryPolicy, operation: F) -> RetryResult<T, E>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, E>>,

@@ -93,7 +93,11 @@ impl TypeChecker {
 
         // Update type for type-changing stages (to_traces, summarize)
         match stage {
-            Stage::Where(_) | Stage::Select(_) | Stage::Limit(_) | Stage::Sort(_) | Stage::Having(_) => {
+            Stage::Where(_)
+            | Stage::Select(_)
+            | Stage::Limit(_)
+            | Stage::Sort(_)
+            | Stage::Having(_) => {
                 // These stages preserve the current stream type
             }
             Stage::Summarize(summarize) => {
@@ -223,10 +227,9 @@ mod tests {
 
     #[test]
     fn test_summarize_produces_table_stream() {
-        let query = Parser::parse(
-            "from spans() | summarize cnt=count() by span.resource.service_name",
-        )
-        .unwrap();
+        let query =
+            Parser::parse("from spans() | summarize cnt=count() by span.resource.service_name")
+                .unwrap();
 
         let mut checker = TypeChecker::new();
         checker.current_type = StreamType::SpanStream;
@@ -240,10 +243,9 @@ mod tests {
 
     #[test]
     fn test_table_stream_allows_sort() {
-        let query = Parser::parse(
-            "from spans() | summarize cnt=count() by span.name | sort by cnt",
-        )
-        .unwrap();
+        let query =
+            Parser::parse("from spans() | summarize cnt=count() by span.name | sort by cnt")
+                .unwrap();
         assert!(TypeChecker::check(&query).is_ok());
     }
 

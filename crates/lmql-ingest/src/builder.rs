@@ -226,7 +226,9 @@ mod tests {
         let mut builder = SegmentBuilder::new(wal, config);
 
         // Add fewer spans than threshold
-        let spans: Vec<Span> = (0..5).map(|i| Span::new(format!("op{}", i), "proj")).collect();
+        let spans: Vec<Span> = (0..5)
+            .map(|i| Span::new(format!("op{}", i), "proj"))
+            .collect();
         let result = builder.add_spans(spans, 1);
 
         assert!(result.is_none());
@@ -242,7 +244,9 @@ mod tests {
         let mut builder = SegmentBuilder::new(wal, config);
 
         // Add more spans than threshold (10)
-        let spans: Vec<Span> = (0..15).map(|i| Span::new(format!("op{}", i), "proj")).collect();
+        let spans: Vec<Span> = (0..15)
+            .map(|i| Span::new(format!("op{}", i), "proj"))
+            .collect();
         let result = builder.add_spans(spans, 1);
 
         assert!(result.is_some());
@@ -264,7 +268,9 @@ mod tests {
         assert!(builder.build_if_pending().is_none());
 
         // Add some spans
-        let spans: Vec<Span> = (0..3).map(|i| Span::new(format!("op{}", i), "proj")).collect();
+        let spans: Vec<Span> = (0..3)
+            .map(|i| Span::new(format!("op{}", i), "proj"))
+            .collect();
         builder.add_spans(spans, 1);
 
         // Now there are pending
@@ -299,7 +305,8 @@ mod tests {
         {
             let wal = Wal::open(&wal_path).unwrap();
             wal.append(&[Span::new("op1", "proj")]).unwrap();
-            wal.append(&[Span::new("op2", "proj"), Span::new("op3", "proj")]).unwrap();
+            wal.append(&[Span::new("op2", "proj"), Span::new("op3", "proj")])
+                .unwrap();
             wal.flush().unwrap();
         }
 

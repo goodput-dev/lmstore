@@ -47,10 +47,7 @@ impl PipelineMode {
 
     /// Check if this mode supports ingest
     pub fn supports_ingest(&self) -> bool {
-        matches!(
-            self,
-            PipelineMode::Local(_) | PipelineMode::Distributed(_)
-        )
+        matches!(self, PipelineMode::Local(_) | PipelineMode::Distributed(_))
     }
 
     /// Get hot WAL if in distributed mode
@@ -144,8 +141,9 @@ impl ServerState {
         let index_path = std::path::PathBuf::from(&config.storage.data_dir).join("indexes");
         std::fs::create_dir_all(&index_path).ok();
 
-        let trace_index =
-            Arc::new(TraceIndex::with_persistence(index_path.join("trace_index"))?);
+        let trace_index = Arc::new(TraceIndex::with_persistence(
+            index_path.join("trace_index"),
+        )?);
         let partition_index = Arc::new(PartitionIndex::new(
             index_path.join("partition_index"),
             TimeBucket::default(),
@@ -196,8 +194,9 @@ impl ServerState {
         let index_path = std::path::PathBuf::from(&config.storage.data_dir).join("indexes");
         std::fs::create_dir_all(&index_path).ok();
 
-        let trace_index =
-            Arc::new(TraceIndex::with_persistence(index_path.join("trace_index"))?);
+        let trace_index = Arc::new(TraceIndex::with_persistence(
+            index_path.join("trace_index"),
+        )?);
         let partition_index = Arc::new(PartitionIndex::new(
             index_path.join("partition_index"),
             TimeBucket::default(),
@@ -237,8 +236,9 @@ impl ServerState {
         let index_path = std::path::PathBuf::from(&config.storage.data_dir).join("indexes");
         std::fs::create_dir_all(&index_path).ok();
 
-        let trace_index =
-            Arc::new(TraceIndex::with_persistence(index_path.join("trace_index"))?);
+        let trace_index = Arc::new(TraceIndex::with_persistence(
+            index_path.join("trace_index"),
+        )?);
         let partition_index = Arc::new(PartitionIndex::new(
             index_path.join("partition_index"),
             TimeBucket::default(),
@@ -312,9 +312,8 @@ impl ServerState {
             redis_url: config.distributed.redis_url.clone(),
         };
 
-        let hot_wal = Arc::new(
-            DistributedHotWal::read_only(storage.clone(), coordinator, wal_config).await?,
-        );
+        let hot_wal =
+            Arc::new(DistributedHotWal::read_only(storage.clone(), coordinator, wal_config).await?);
 
         Ok((
             storage,
@@ -334,9 +333,8 @@ impl ServerState {
         info!("Initializing query-only local mode");
 
         // Initialize local storage backend
-        let storage: Arc<dyn ObjectStorage> = Arc::new(
-            lmql_storage::LocalFsBackend::new(&config.storage.data_dir).await?,
-        );
+        let storage: Arc<dyn ObjectStorage> =
+            Arc::new(lmql_storage::LocalFsBackend::new(&config.storage.data_dir).await?);
 
         Ok((storage, PipelineMode::None, None))
     }
@@ -353,22 +351,16 @@ impl ServerState {
         info!("Initializing local mode pipeline");
 
         // Initialize local storage backend
-        let storage: Arc<dyn ObjectStorage> = Arc::new(
-            lmql_storage::LocalFsBackend::new(&config.storage.data_dir).await?,
-        );
+        let storage: Arc<dyn ObjectStorage> =
+            Arc::new(lmql_storage::LocalFsBackend::new(&config.storage.data_dir).await?);
 
         // Initialize WAL
         let wal_path = std::path::PathBuf::from(&config.storage.data_dir).join("wal");
         let wal = Arc::new(Wal::open(&wal_path)?);
 
         // Initialize ingest pipeline
-        let pipeline = IngestPipeline::new(
-            wal,
-            storage.clone(),
-            trace_index.clone(),
-            config.clone(),
-        )
-        .await?;
+        let pipeline =
+            IngestPipeline::new(wal, storage.clone(), trace_index.clone(), config.clone()).await?;
 
         Ok((
             storage,
@@ -455,7 +447,9 @@ impl ServerState {
                     endpoint: endpoint.clone(),
                     access_key_id: access_key_id.clone(),
                     secret_access_key: secret_access_key.clone(),
-                    allow_http: endpoint.as_ref().map_or(false, |e| e.starts_with("http://")),
+                    allow_http: endpoint
+                        .as_ref()
+                        .map_or(false, |e| e.starts_with("http://")),
                 };
                 let backend = lmql_storage::S3Backend::new(s3_config)?;
                 Ok(Arc::new(backend))

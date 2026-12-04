@@ -69,8 +69,8 @@ impl Wal {
         let wire_spans: Vec<WireSpan> = spans.iter().map(WireSpan::from).collect();
         let entry = WireWalEntry { spans: wire_spans };
 
-        let value = rkyv::to_bytes::<_, 4096>(&entry)
-            .map_err(|e| Error::Serialization(e.to_string()))?;
+        let value =
+            rkyv::to_bytes::<_, 4096>(&entry).map_err(|e| Error::Serialization(e.to_string()))?;
 
         self.db
             .insert(key, value.as_slice())
@@ -101,9 +101,10 @@ impl Wal {
             })?;
 
             let seq = {
-                let bytes: [u8; 8] = key.as_ref().try_into().map_err(|_| Error::WalWriteFailed {
-                    reason: "invalid key".into(),
-                })?;
+                let bytes: [u8; 8] =
+                    key.as_ref().try_into().map_err(|_| Error::WalWriteFailed {
+                        reason: "invalid key".into(),
+                    })?;
                 u64::from_be_bytes(bytes)
             };
 
@@ -277,7 +278,8 @@ mod tests {
 
         // Append many entries to test batch truncation
         for i in 0..100 {
-            wal.append(&[Span::new(format!("op{}", i), "proj")]).unwrap();
+            wal.append(&[Span::new(format!("op{}", i), "proj")])
+                .unwrap();
         }
         assert_eq!(wal.len(), 100);
 

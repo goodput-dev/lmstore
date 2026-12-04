@@ -148,9 +148,18 @@ mod tests {
         let ctx = Arc::new(RwLock::new(CTEContext::new()));
 
         let rows = vec![
-            make_row(vec![("id", Value::Int(1)), ("name", Value::String("a".into()))]),
-            make_row(vec![("id", Value::Int(2)), ("name", Value::String("b".into()))]),
-            make_row(vec![("id", Value::Int(3)), ("name", Value::String("c".into()))]),
+            make_row(vec![
+                ("id", Value::Int(1)),
+                ("name", Value::String("a".into())),
+            ]),
+            make_row(vec![
+                ("id", Value::Int(2)),
+                ("name", Value::String("b".into())),
+            ]),
+            make_row(vec![
+                ("id", Value::Int(3)),
+                ("name", Value::String("c".into())),
+            ]),
         ];
 
         {

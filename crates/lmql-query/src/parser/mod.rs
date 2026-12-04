@@ -412,7 +412,10 @@ impl Parser {
             self.advance();
             let predicate = self.parse_expression()?;
             let end = predicate.span();
-            Ok(Stage::Where(WhereStage::new(predicate, Span::merge(start, end))))
+            Ok(Stage::Where(WhereStage::new(
+                predicate,
+                Span::merge(start, end),
+            )))
         } else if self.check(&TokenKind::Select) {
             self.advance();
 
@@ -439,7 +442,10 @@ impl Parser {
             self.advance();
             let count = self.parse_limit_count()?;
             let end = self.previous_span();
-            Ok(Stage::Limit(LimitStage::new(count, Span::merge(start, end))))
+            Ok(Stage::Limit(LimitStage::new(
+                count,
+                Span::merge(start, end),
+            )))
         } else if self.check(&TokenKind::Sort) {
             self.advance();
 
@@ -468,14 +474,20 @@ impl Parser {
             self.advance();
             let predicate = self.parse_expression()?;
             let end = predicate.span();
-            Ok(Stage::Having(HavingStage::new(predicate, Span::merge(start, end))))
+            Ok(Stage::Having(HavingStage::new(
+                predicate,
+                Span::merge(start, end),
+            )))
         } else if self.check(&TokenKind::Match) {
             self.advance();
             self.expect(&TokenKind::LBrace)?;
             let pattern = self.parse_structural_pattern()?;
             self.expect(&TokenKind::RBrace)?;
             let end = self.previous_span();
-            Ok(Stage::Match(MatchStage::new(pattern, Span::merge(start, end))))
+            Ok(Stage::Match(MatchStage::new(
+                pattern,
+                Span::merge(start, end),
+            )))
         } else if self.check(&TokenKind::Window) {
             self.advance();
             let window_stage = self.parse_window_stage(start)?;
@@ -642,9 +654,8 @@ impl Parser {
                     val
                 }
                 _ => {
-                    return Err(self.error(
-                        "expected numeric threshold value after 'threshold'".to_string(),
-                    ));
+                    return Err(self
+                        .error("expected numeric threshold value after 'threshold'".to_string()));
                 }
             }
         } else {
@@ -805,18 +816,22 @@ impl Parser {
     fn parse_aggregate_expr(&mut self) -> Result<AggregateExpr, ParseError> {
         let start = self.current_span();
 
-        let kind = match &self.current().kind {
-            TokenKind::Count => AggregateKind::Count,
-            TokenKind::Sum => AggregateKind::Sum,
-            TokenKind::Avg => AggregateKind::Avg,
-            TokenKind::Min => AggregateKind::Min,
-            TokenKind::Max => AggregateKind::Max,
-            TokenKind::P50 => AggregateKind::P50,
-            TokenKind::P90 => AggregateKind::P90,
-            TokenKind::P95 => AggregateKind::P95,
-            TokenKind::P99 => AggregateKind::P99,
-            _ => return Err(self.error("expected aggregate function (count, sum, avg, min, max, p50, p90, p95, p99)".to_string())),
-        };
+        let kind =
+            match &self.current().kind {
+                TokenKind::Count => AggregateKind::Count,
+                TokenKind::Sum => AggregateKind::Sum,
+                TokenKind::Avg => AggregateKind::Avg,
+                TokenKind::Min => AggregateKind::Min,
+                TokenKind::Max => AggregateKind::Max,
+                TokenKind::P50 => AggregateKind::P50,
+                TokenKind::P90 => AggregateKind::P90,
+                TokenKind::P95 => AggregateKind::P95,
+                TokenKind::P99 => AggregateKind::P99,
+                _ => return Err(self.error(
+                    "expected aggregate function (count, sum, avg, min, max, p50, p90, p95, p99)"
+                        .to_string(),
+                )),
+            };
         self.advance();
 
         self.expect(&TokenKind::LParen)?;
@@ -854,7 +869,12 @@ impl Parser {
             kind
         };
 
-        Ok(AggregateExpr::new(final_kind, arg, distinct, Span::merge(start, end)))
+        Ok(AggregateExpr::new(
+            final_kind,
+            arg,
+            distinct,
+            Span::merge(start, end),
+        ))
     }
 
     /// Parse group by keys
@@ -963,7 +983,9 @@ impl Parser {
         }
 
         // Handle IN / NOT IN
-        if self.check(&TokenKind::In) || (self.check(&TokenKind::Not) && self.peek_is(&TokenKind::In)) {
+        if self.check(&TokenKind::In)
+            || (self.check(&TokenKind::Not) && self.peek_is(&TokenKind::In))
+        {
             let start = left.span();
             let negated = if self.check(&TokenKind::Not) {
                 self.advance();
@@ -997,7 +1019,9 @@ impl Parser {
         }
 
         // Handle BETWEEN / NOT BETWEEN
-        if self.check(&TokenKind::Between) || (self.check(&TokenKind::Not) && self.peek_is(&TokenKind::Between)) {
+        if self.check(&TokenKind::Between)
+            || (self.check(&TokenKind::Not) && self.peek_is(&TokenKind::Between))
+        {
             let start = left.span();
             let negated = if self.check(&TokenKind::Not) {
                 self.advance();
@@ -1070,7 +1094,10 @@ impl Parser {
     fn parse_multiplicative(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_unary()?;
 
-        while self.check(&TokenKind::Star) || self.check(&TokenKind::Slash) || self.check(&TokenKind::Percent) {
+        while self.check(&TokenKind::Star)
+            || self.check(&TokenKind::Slash)
+            || self.check(&TokenKind::Percent)
+        {
             let op = if self.check(&TokenKind::Star) {
                 BinaryOp::Mul
             } else if self.check(&TokenKind::Slash) {
@@ -1144,10 +1171,15 @@ impl Parser {
             TokenKind::Ident(_) => self.parse_ident_or_call(),
 
             // Aggregate functions
-            TokenKind::Count | TokenKind::Sum | TokenKind::Avg | TokenKind::Min | TokenKind::Max
-            | TokenKind::P50 | TokenKind::P90 | TokenKind::P95 | TokenKind::P99 => {
-                self.parse_aggregate_call()
-            }
+            TokenKind::Count
+            | TokenKind::Sum
+            | TokenKind::Avg
+            | TokenKind::Min
+            | TokenKind::Max
+            | TokenKind::P50
+            | TokenKind::P90
+            | TokenKind::P95
+            | TokenKind::P99 => self.parse_aggregate_call(),
 
             // CASE expression
             TokenKind::Case => self.parse_case_expr(),
@@ -1214,7 +1246,10 @@ impl Parser {
         }
 
         let end = self.previous_span();
-        Ok(Expr::FieldRef(FieldRef::new(parts, Span::merge(start, end))))
+        Ok(Expr::FieldRef(FieldRef::new(
+            parts,
+            Span::merge(start, end),
+        )))
     }
 
     /// Parse a function call
@@ -1739,15 +1774,12 @@ mod tests {
 
     #[test]
     fn test_parse_field_reference() {
-        let query = Parser::parse("from spans() | where span.attributes.http.method = \"GET\"")
-            .unwrap();
+        let query =
+            Parser::parse("from spans() | where span.attributes.http.method = \"GET\"").unwrap();
         if let Stage::Where(where_stage) = &query.stages[0] {
             if let Expr::Binary(bin) = &where_stage.predicate {
                 if let Expr::FieldRef(field) = &bin.left {
-                    assert_eq!(
-                        field.parts,
-                        vec!["span", "attributes", "http", "method"]
-                    );
+                    assert_eq!(field.parts, vec!["span", "attributes", "http", "method"]);
                 } else {
                     panic!("expected field reference");
                 }
@@ -1779,7 +1811,11 @@ mod tests {
         let query = Parser::parse("from spans() | where span.duration_ms > 100ms").unwrap();
         if let Stage::Where(where_stage) = &query.stages[0] {
             if let Expr::Binary(bin) = &where_stage.predicate {
-                if let Expr::Literal(Literal { kind: LiteralKind::Duration(ns), .. }) = &bin.right {
+                if let Expr::Literal(Literal {
+                    kind: LiteralKind::Duration(ns),
+                    ..
+                }) = &bin.right
+                {
                     assert_eq!(*ns, 100_000_000); // 100ms in nanos
                 } else {
                     panic!("expected duration literal");
@@ -1804,9 +1840,8 @@ mod tests {
 
     #[test]
     fn test_parse_parenthesized_expr() {
-        let query =
-            Parser::parse("from spans() | where (span.a = 1 or span.b = 2) and span.c = 3")
-                .unwrap();
+        let query = Parser::parse("from spans() | where (span.a = 1 or span.b = 2) and span.c = 3")
+            .unwrap();
         // Should parse successfully with correct precedence
         assert!(matches!(query.stages[0], Stage::Where(_)));
     }
@@ -1868,9 +1903,9 @@ mod tests {
 
     #[test]
     fn test_parse_count_distinct() {
-        let query = Parser::parse(
-            "from spans() | summarize unique_traces=count(distinct span.trace_id)"
-        ).unwrap();
+        let query =
+            Parser::parse("from spans() | summarize unique_traces=count(distinct span.trace_id)")
+                .unwrap();
         if let Stage::Summarize(s) = &query.stages[0] {
             assert_eq!(s.aggregates[0].expr.kind, AggregateKind::CountDistinct);
             assert!(s.aggregates[0].expr.distinct);
@@ -1882,8 +1917,9 @@ mod tests {
     #[test]
     fn test_parse_multiple_group_by_keys() {
         let query = Parser::parse(
-            "from spans() | summarize cnt=count() by span.resource.service_name, span.name"
-        ).unwrap();
+            "from spans() | summarize cnt=count() by span.resource.service_name, span.name",
+        )
+        .unwrap();
         if let Stage::Summarize(s) = &query.stages[0] {
             assert_eq!(s.group_by.len(), 2);
         } else {
@@ -1894,8 +1930,9 @@ mod tests {
     #[test]
     fn test_parse_min_max() {
         let query = Parser::parse(
-            "from spans() | summarize min_dur=min(span.duration_ms), max_dur=max(span.duration_ms)"
-        ).unwrap();
+            "from spans() | summarize min_dur=min(span.duration_ms), max_dur=max(span.duration_ms)",
+        )
+        .unwrap();
         if let Stage::Summarize(s) = &query.stages[0] {
             assert_eq!(s.aggregates.len(), 2);
             assert_eq!(s.aggregates[0].expr.kind, AggregateKind::Min);
@@ -1928,8 +1965,9 @@ mod tests {
     #[test]
     fn test_parse_summarize_with_filter() {
         let query = Parser::parse(
-            "from spans() | where span.status = \"error\" | summarize error_count=count()"
-        ).unwrap();
+            "from spans() | where span.status = \"error\" | summarize error_count=count()",
+        )
+        .unwrap();
         assert_eq!(query.stages.len(), 2);
         assert!(matches!(query.stages[0], Stage::Where(_)));
         assert!(matches!(query.stages[1], Stage::Summarize(_)));
@@ -1940,7 +1978,9 @@ mod tests {
         let result = Parser::parse("from spans() | summarize sum(distinct span.value)");
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.message.contains("DISTINCT is only supported with count()"));
+        assert!(err
+            .message
+            .contains("DISTINCT is only supported with count()"));
     }
 
     #[test]
@@ -1959,7 +1999,8 @@ mod tests {
 
     #[test]
     fn test_parse_match_fulltext_operator() {
-        let query = Parser::parse(r#"from spans() | where span.message match "error timeout""#).unwrap();
+        let query =
+            Parser::parse(r#"from spans() | where span.message match "error timeout""#).unwrap();
         if let Stage::Where(where_stage) = &query.stages[0] {
             if let Expr::Binary(bin) = &where_stage.predicate {
                 assert!(matches!(bin.op, BinaryOp::Match));
@@ -1974,8 +2015,9 @@ mod tests {
     #[test]
     fn test_parse_match_fulltext_with_field() {
         let query = Parser::parse(
-            r#"from spans() | where span.attributes.error_message match "connection refused""#
-        ).unwrap();
+            r#"from spans() | where span.attributes.error_message match "connection refused""#,
+        )
+        .unwrap();
         if let Stage::Where(where_stage) = &query.stages[0] {
             if let Expr::Binary(bin) = &where_stage.predicate {
                 assert!(matches!(bin.op, BinaryOp::Match));
@@ -1997,8 +2039,9 @@ mod tests {
     fn test_parse_match_fulltext_combined() {
         // Test that match (full-text) can be combined with other operators
         let query = Parser::parse(
-            r#"from spans() | where span.message match "error" and span.status = "error""#
-        ).unwrap();
+            r#"from spans() | where span.message match "error" and span.status = "error""#,
+        )
+        .unwrap();
         if let Stage::Where(where_stage) = &query.stages[0] {
             // Should be an AND expression
             if let Expr::Binary(bin) = &where_stage.predicate {
@@ -2030,8 +2073,9 @@ mod tests {
     #[test]
     fn test_parse_regex_match_function() {
         let query = Parser::parse(
-            r#"from spans() | where regex_match(span.attributes.http.path, "^/api/v[0-9]+")"#
-        ).unwrap();
+            r#"from spans() | where regex_match(span.attributes.http.path, "^/api/v[0-9]+")"#,
+        )
+        .unwrap();
         if let Stage::Where(where_stage) = &query.stages[0] {
             if let Expr::Call(call) = &where_stage.predicate {
                 assert_eq!(call.name, "regex_match");
@@ -2062,8 +2106,9 @@ mod tests {
     #[test]
     fn test_parse_concat_function() {
         let query = Parser::parse(
-            r#"from spans() | select concat(span.service, ":", span.name) as full_name"#
-        ).unwrap();
+            r#"from spans() | select concat(span.service, ":", span.name) as full_name"#,
+        )
+        .unwrap();
         if let Stage::Select(select) = &query.stages[0] {
             if let Expr::Call(call) = &select.projections[0].expr {
                 assert_eq!(call.name, "concat");
@@ -2078,7 +2123,8 @@ mod tests {
 
     #[test]
     fn test_parse_between() {
-        let query = Parser::parse("from spans() | where span.duration_ms between 100 and 500").unwrap();
+        let query =
+            Parser::parse("from spans() | where span.duration_ms between 100 and 500").unwrap();
         if let Stage::Where(where_stage) = &query.stages[0] {
             assert!(matches!(where_stage.predicate, Expr::Between(_)));
             if let Expr::Between(between) = &where_stage.predicate {
@@ -2091,7 +2137,8 @@ mod tests {
 
     #[test]
     fn test_parse_not_between() {
-        let query = Parser::parse("from spans() | where span.duration_ms not between 0 and 10").unwrap();
+        let query =
+            Parser::parse("from spans() | where span.duration_ms not between 0 and 10").unwrap();
         if let Stage::Where(where_stage) = &query.stages[0] {
             if let Expr::Between(between) = &where_stage.predicate {
                 assert!(between.negated);
@@ -2139,8 +2186,9 @@ mod tests {
     #[test]
     fn test_parse_case_no_else() {
         let query = Parser::parse(
-            r#"from spans() | select case when span.status = "error" then "bad" end as result"#
-        ).unwrap();
+            r#"from spans() | select case when span.status = "error" then "bad" end as result"#,
+        )
+        .unwrap();
         if let Stage::Select(select) = &query.stages[0] {
             if let Expr::Case(case) = &select.projections[0].expr {
                 assert_eq!(case.branches.len(), 1);
@@ -2156,8 +2204,9 @@ mod tests {
     #[test]
     fn test_parse_case_in_where() {
         let query = Parser::parse(
-            r#"from spans() | where case when span.status = "error" then true else false end"#
-        ).unwrap();
+            r#"from spans() | where case when span.status = "error" then true else false end"#,
+        )
+        .unwrap();
         if let Stage::Where(where_stage) = &query.stages[0] {
             assert!(matches!(where_stage.predicate, Expr::Case(_)));
         } else {
@@ -2170,7 +2219,9 @@ mod tests {
         let result = Parser::parse("from spans() | select case end");
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.message.contains("CASE expression requires at least one WHEN clause"));
+        assert!(err
+            .message
+            .contains("CASE expression requires at least one WHEN clause"));
     }
 
     #[test]
@@ -2186,7 +2237,8 @@ mod tests {
 
     #[test]
     fn test_parse_select_distinct_multiple_columns() {
-        let query = Parser::parse("from spans() | select distinct span.service, span.status").unwrap();
+        let query =
+            Parser::parse("from spans() | select distinct span.service, span.status").unwrap();
         if let Stage::Select(select) = &query.stages[0] {
             assert!(select.distinct);
             assert_eq!(select.projections.len(), 2);
@@ -2207,7 +2259,10 @@ mod tests {
 
     #[test]
     fn test_parse_having() {
-        let query = Parser::parse("from spans() | summarize cnt=count() by span.service | having cnt > 100").unwrap();
+        let query = Parser::parse(
+            "from spans() | summarize cnt=count() by span.service | having cnt > 100",
+        )
+        .unwrap();
         assert_eq!(query.stages.len(), 2);
         assert!(matches!(query.stages[0], Stage::Summarize(_)));
         assert!(matches!(query.stages[1], Stage::Having(_)));
@@ -2228,8 +2283,9 @@ mod tests {
     #[test]
     fn test_parse_having_between() {
         let query = Parser::parse(
-            "from spans() | summarize cnt=count() by span.service | having cnt between 10 and 100"
-        ).unwrap();
+            "from spans() | summarize cnt=count() by span.service | having cnt between 10 and 100",
+        )
+        .unwrap();
         if let Stage::Having(having) = &query.stages[1] {
             assert!(matches!(having.predicate, Expr::Between(_)));
         } else {
@@ -2248,9 +2304,8 @@ mod tests {
 
     #[test]
     fn test_parse_match_with_predicate() {
-        let query = Parser::parse(
-            "from traces() | match { span(span.name = \"api.call\") }"
-        ).unwrap();
+        let query =
+            Parser::parse("from traces() | match { span(span.name = \"api.call\") }").unwrap();
         if let Stage::Match(match_stage) = &query.stages[0] {
             if let StructuralPattern::Single(sp) = &match_stage.pattern {
                 assert!(sp.predicate.is_some());
@@ -2264,11 +2319,15 @@ mod tests {
 
     #[test]
     fn test_parse_match_sequence() {
-        let query = Parser::parse(
-            "from traces() | match { span() -> span() }"
-        ).unwrap();
+        let query = Parser::parse("from traces() | match { span() -> span() }").unwrap();
         if let Stage::Match(match_stage) = &query.stages[0] {
-            if let StructuralPattern::Sequence { left, right, within, .. } = &match_stage.pattern {
+            if let StructuralPattern::Sequence {
+                left,
+                right,
+                within,
+                ..
+            } = &match_stage.pattern
+            {
                 assert!(matches!(left.as_ref(), StructuralPattern::Single(_)));
                 assert!(matches!(right.as_ref(), StructuralPattern::Single(_)));
                 assert!(within.is_none());
@@ -2282,9 +2341,7 @@ mod tests {
 
     #[test]
     fn test_parse_match_sequence_with_within() {
-        let query = Parser::parse(
-            "from traces() | match { span() -> span() within 5s }"
-        ).unwrap();
+        let query = Parser::parse("from traces() | match { span() -> span() within 5s }").unwrap();
         if let Stage::Match(match_stage) = &query.stages[0] {
             if let StructuralPattern::Sequence { within, .. } = &match_stage.pattern {
                 assert_eq!(*within, Some(5_000_000_000)); // 5s in nanos
@@ -2302,7 +2359,13 @@ mod tests {
             "from traces() | match { span(span.name = \"api.call\") -> span(span.name = \"db.query\") within 1s }"
         ).unwrap();
         if let Stage::Match(match_stage) = &query.stages[0] {
-            if let StructuralPattern::Sequence { left, right, within, .. } = &match_stage.pattern {
+            if let StructuralPattern::Sequence {
+                left,
+                right,
+                within,
+                ..
+            } = &match_stage.pattern
+            {
                 // Check left predicate
                 if let StructuralPattern::Single(sp) = left.as_ref() {
                     assert!(sp.predicate.is_some());
@@ -2326,9 +2389,8 @@ mod tests {
 
     #[test]
     fn test_parse_match_milliseconds() {
-        let query = Parser::parse(
-            "from traces() | match { span() -> span() within 100ms }"
-        ).unwrap();
+        let query =
+            Parser::parse("from traces() | match { span() -> span() within 100ms }").unwrap();
         if let Stage::Match(match_stage) = &query.stages[0] {
             if let StructuralPattern::Sequence { within, .. } = &match_stage.pattern {
                 assert_eq!(*within, Some(100_000_000)); // 100ms in nanos
@@ -2342,9 +2404,8 @@ mod tests {
 
     #[test]
     fn test_parse_match_not_pattern() {
-        let query = Parser::parse(
-            "from traces() | match { not span(span.status = \"error\") }"
-        ).unwrap();
+        let query =
+            Parser::parse("from traces() | match { not span(span.status = \"error\") }").unwrap();
         if let Stage::Match(match_stage) = &query.stages[0] {
             assert!(matches!(match_stage.pattern, StructuralPattern::Not { .. }));
         } else {
@@ -2371,9 +2432,8 @@ mod tests {
 
     #[test]
     fn test_parse_match_after_totraces() {
-        let query = Parser::parse(
-            "from spans() | toTraces | match { span() -> span() within 1s }"
-        ).unwrap();
+        let query = Parser::parse("from spans() | toTraces | match { span() -> span() within 1s }")
+            .unwrap();
         assert_eq!(query.stages.len(), 2);
         assert!(matches!(query.stages[0], Stage::ToTraces(_)));
         assert!(matches!(query.stages[1], Stage::Match(_)));
@@ -2382,8 +2442,9 @@ mod tests {
     #[test]
     fn test_parse_match_in_pipeline() {
         let query = Parser::parse(
-            "from traces() | where trace.span_count > 1 | match { span() -> span() } | limit 10"
-        ).unwrap();
+            "from traces() | where trace.span_count > 1 | match { span() -> span() } | limit 10",
+        )
+        .unwrap();
         assert_eq!(query.stages.len(), 3);
         assert!(matches!(query.stages[0], Stage::Where(_)));
         assert!(matches!(query.stages[1], Stage::Match(_)));
@@ -2407,7 +2468,9 @@ mod tests {
 
     #[test]
     fn test_parse_match_binding_with_predicate() {
-        let query = Parser::parse("from traces() | match { mySpan: span(span.name = \"api.call\") }").unwrap();
+        let query =
+            Parser::parse("from traces() | match { mySpan: span(span.name = \"api.call\") }")
+                .unwrap();
         if let Stage::Match(match_stage) = &query.stages[0] {
             if let StructuralPattern::Single(sp) = &match_stage.pattern {
                 assert_eq!(sp.binding, Some("mySpan".to_string()));
@@ -2422,11 +2485,16 @@ mod tests {
 
     #[test]
     fn test_parse_match_sequence_with_bindings() {
-        let query = Parser::parse(
-            "from traces() | match { a: span() -> b: span() within 5s }"
-        ).unwrap();
+        let query =
+            Parser::parse("from traces() | match { a: span() -> b: span() within 5s }").unwrap();
         if let Stage::Match(match_stage) = &query.stages[0] {
-            if let StructuralPattern::Sequence { left, right, within, .. } = &match_stage.pattern {
+            if let StructuralPattern::Sequence {
+                left,
+                right,
+                within,
+                ..
+            } = &match_stage.pattern
+            {
                 // Check left binding
                 if let StructuralPattern::Single(l) = left.as_ref() {
                     assert_eq!(l.binding, Some("a".to_string()));
@@ -2453,8 +2521,9 @@ mod tests {
     fn test_parse_match_mixed_bindings() {
         // Test that we can mix bound and unbound patterns
         let query = Parser::parse(
-            "from traces() | match { a: span(span.name = \"start\") -> span() within 1s }"
-        ).unwrap();
+            "from traces() | match { a: span(span.name = \"start\") -> span() within 1s }",
+        )
+        .unwrap();
         if let Stage::Match(match_stage) = &query.stages[0] {
             if let StructuralPattern::Sequence { left, right, .. } = &match_stage.pattern {
                 // Left should have binding
@@ -2474,8 +2543,9 @@ mod tests {
     #[test]
     fn test_parse_let_binding_simple() {
         let query = Parser::parse(
-            "let slow = span(span.duration_ms > 1000); from traces() | where exists slow"
-        ).unwrap();
+            "let slow = span(span.duration_ms > 1000); from traces() | where exists slow",
+        )
+        .unwrap();
 
         // Should have one let binding
         assert_eq!(query.let_bindings.len(), 1);
@@ -2502,8 +2572,9 @@ mod tests {
         let query = Parser::parse(
             "let slow = span(span.duration_ms > 1000); \
              let error = span(span.status = \"error\"); \
-             from traces() | where exists slow and exists error"
-        ).unwrap();
+             from traces() | where exists slow and exists error",
+        )
+        .unwrap();
 
         // Should have two let bindings
         assert_eq!(query.let_bindings.len(), 2);
@@ -2513,9 +2584,9 @@ mod tests {
 
     #[test]
     fn test_parse_exists_expression() {
-        let query = Parser::parse(
-            "let x = span(span.name = \"test\"); from traces() | where exists x"
-        ).unwrap();
+        let query =
+            Parser::parse("let x = span(span.name = \"test\"); from traces() | where exists x")
+                .unwrap();
 
         if let Stage::Where(where_stage) = &query.stages[0] {
             if let Expr::Exists(exists) = &where_stage.predicate {
@@ -2530,9 +2601,8 @@ mod tests {
 
     #[test]
     fn test_parse_let_binding_empty_span_pattern() {
-        let query = Parser::parse(
-            "let any_span = span(); from traces() | where exists any_span"
-        ).unwrap();
+        let query =
+            Parser::parse("let any_span = span(); from traces() | where exists any_span").unwrap();
 
         assert_eq!(query.let_bindings.len(), 1);
         if let LetBindingValue::SpanPattern(pattern) = &query.let_bindings[0].value {
@@ -2547,8 +2617,9 @@ mod tests {
         let query = Parser::parse(
             "let slow = span(span.duration_ms > 1000); \
              let error = span(span.status = \"error\"); \
-             from traces() | where (exists slow or exists error) and trace.span_count > 5"
-        ).unwrap();
+             from traces() | where (exists slow or exists error) and trace.span_count > 5",
+        )
+        .unwrap();
 
         assert_eq!(query.let_bindings.len(), 2);
         if let Stage::Where(where_stage) = &query.stages[0] {
@@ -2569,9 +2640,7 @@ mod tests {
 
     #[test]
     fn test_parse_window_tumble() {
-        let query = Parser::parse(
-            "from spans() | window tumble(1m) on span.start_time"
-        ).unwrap();
+        let query = Parser::parse("from spans() | window tumble(1m) on span.start_time").unwrap();
 
         assert_eq!(query.stages.len(), 1);
         if let Stage::Window(window) = &query.stages[0] {
@@ -2586,9 +2655,7 @@ mod tests {
 
     #[test]
     fn test_parse_window_tumble_seconds() {
-        let query = Parser::parse(
-            "from spans() | window tumble(30s) on span.start_time"
-        ).unwrap();
+        let query = Parser::parse("from spans() | window tumble(30s) on span.start_time").unwrap();
 
         if let Stage::Window(window) = &query.stages[0] {
             assert!(matches!(window.window_type, WindowType::Tumble));
@@ -2600,9 +2667,7 @@ mod tests {
 
     #[test]
     fn test_parse_window_hop() {
-        let query = Parser::parse(
-            "from spans() | window hop(1m, 30s) on span.start_time"
-        ).unwrap();
+        let query = Parser::parse("from spans() | window hop(1m, 30s) on span.start_time").unwrap();
 
         if let Stage::Window(window) = &query.stages[0] {
             assert!(matches!(window.window_type, WindowType::Hop));
@@ -2615,9 +2680,8 @@ mod tests {
 
     #[test]
     fn test_parse_window_hop_milliseconds() {
-        let query = Parser::parse(
-            "from spans() | window hop(500ms, 100ms) on span.end_time"
-        ).unwrap();
+        let query =
+            Parser::parse("from spans() | window hop(500ms, 100ms) on span.end_time").unwrap();
 
         if let Stage::Window(window) = &query.stages[0] {
             assert!(matches!(window.window_type, WindowType::Hop));
@@ -2672,18 +2736,22 @@ mod tests {
 
     #[test]
     fn test_auto_detect_sql_with_aggregates() {
-        let query = Parser::parse(
-            "SELECT span.service, COUNT(*) as cnt FROM spans GROUP BY span.service"
-        ).unwrap();
-        let has_summarize = query.stages.iter().any(|s| matches!(s, Stage::Summarize(_)));
+        let query =
+            Parser::parse("SELECT span.service, COUNT(*) as cnt FROM spans GROUP BY span.service")
+                .unwrap();
+        let has_summarize = query
+            .stages
+            .iter()
+            .any(|s| matches!(s, Stage::Summarize(_)));
         assert!(has_summarize);
     }
 
     #[test]
     fn test_auto_detect_sql_full_query() {
         let query = Parser::parse(
-            "SELECT span.name FROM spans WHERE span.duration_ms > 100 ORDER BY span.name LIMIT 10"
-        ).unwrap();
+            "SELECT span.name FROM spans WHERE span.duration_ms > 100 ORDER BY span.name LIMIT 10",
+        )
+        .unwrap();
 
         let has_where = query.stages.iter().any(|s| matches!(s, Stage::Where(_)));
         let has_sort = query.stages.iter().any(|s| matches!(s, Stage::Sort(_)));
@@ -2704,11 +2772,19 @@ mod tests {
 
         // Check baseline query
         assert!(matches!(diff.baseline.source.kind, SourceKind::Spans));
-        assert!(diff.baseline.stages.iter().any(|s| matches!(s, Stage::Summarize(_))));
+        assert!(diff
+            .baseline
+            .stages
+            .iter()
+            .any(|s| matches!(s, Stage::Summarize(_))));
 
         // Check comparison query
         assert!(matches!(diff.comparison.source.kind, SourceKind::Spans));
-        assert!(diff.comparison.stages.iter().any(|s| matches!(s, Stage::Summarize(_))));
+        assert!(diff
+            .comparison
+            .stages
+            .iter()
+            .any(|s| matches!(s, Stage::Summarize(_))));
 
         // No post-diff stages
         assert!(diff.stages.is_empty());
@@ -2746,9 +2822,15 @@ mod tests {
 
     #[test]
     fn test_looks_like_diff() {
-        assert!(Parser::looks_like_diff("diff (from spans()) vs (from spans())"));
-        assert!(Parser::looks_like_diff("DIFF (from spans()) vs (from spans())"));
-        assert!(Parser::looks_like_diff("  diff (from spans()) vs (from spans())"));
+        assert!(Parser::looks_like_diff(
+            "diff (from spans()) vs (from spans())"
+        ));
+        assert!(Parser::looks_like_diff(
+            "DIFF (from spans()) vs (from spans())"
+        ));
+        assert!(Parser::looks_like_diff(
+            "  diff (from spans()) vs (from spans())"
+        ));
         assert!(!Parser::looks_like_diff("from spans()"));
         assert!(!Parser::looks_like_diff("SELECT * FROM spans"));
     }
@@ -2762,8 +2844,9 @@ mod tests {
     #[test]
     fn test_parse_any_diff() {
         let result = Parser::parse_any(
-            "diff (from spans() | summarize count()) vs (from spans() | summarize count())"
-        ).unwrap();
+            "diff (from spans() | summarize count()) vs (from spans() | summarize count())",
+        )
+        .unwrap();
         assert!(matches!(result, QueryOrDiff::Diff(_)));
     }
 
@@ -2802,8 +2885,9 @@ mod tests {
     #[test]
     fn test_parse_anomaly_with_filter() {
         let query = Parser::parse(
-            "from spans() | where span.status = \"ok\" | anomaly span.duration_ms threshold 3"
-        ).unwrap();
+            "from spans() | where span.status = \"ok\" | anomaly span.duration_ms threshold 3",
+        )
+        .unwrap();
         assert_eq!(query.stages.len(), 2);
         assert!(matches!(query.stages[0], Stage::Where(_)));
         assert!(matches!(query.stages[1], Stage::Anomaly(_)));
@@ -2811,9 +2895,8 @@ mod tests {
 
     #[test]
     fn test_parse_parent_of_pattern() {
-        let query = Parser::parse(
-            "from spans() | toTraces | match { parent_of(span(), span()) }"
-        ).unwrap();
+        let query =
+            Parser::parse("from spans() | toTraces | match { parent_of(span(), span()) }").unwrap();
         assert_eq!(query.stages.len(), 2);
         if let Stage::Match(match_stage) = &query.stages[1] {
             if let StructuralPattern::Sequence { op, .. } = &match_stage.pattern {
@@ -2828,9 +2911,8 @@ mod tests {
 
     #[test]
     fn test_parse_child_of_pattern() {
-        let query = Parser::parse(
-            "from spans() | toTraces | match { child_of(span(), span()) }"
-        ).unwrap();
+        let query =
+            Parser::parse("from spans() | toTraces | match { child_of(span(), span()) }").unwrap();
         if let Stage::Match(match_stage) = &query.stages[1] {
             if let StructuralPattern::Sequence { op, .. } = &match_stage.pattern {
                 assert_eq!(*op, crate::ast::SequenceOp::ChildOf);
@@ -2848,7 +2930,10 @@ mod tests {
             "from spans() | toTraces | match { ancestor_of(span(name = \"root\"), span(name = \"leaf\")) }"
         ).unwrap();
         if let Stage::Match(match_stage) = &query.stages[1] {
-            if let StructuralPattern::Sequence { op, left, right, .. } = &match_stage.pattern {
+            if let StructuralPattern::Sequence {
+                op, left, right, ..
+            } = &match_stage.pattern
+            {
                 assert_eq!(*op, crate::ast::SequenceOp::AncestorOf);
                 // Verify left and right are single patterns with predicates
                 assert!(matches!(**left, StructuralPattern::Single(_)));
@@ -2863,9 +2948,9 @@ mod tests {
 
     #[test]
     fn test_parse_descendant_of_pattern() {
-        let query = Parser::parse(
-            "from spans() | toTraces | match { descendant_of(span(), span()) }"
-        ).unwrap();
+        let query =
+            Parser::parse("from spans() | toTraces | match { descendant_of(span(), span()) }")
+                .unwrap();
         if let Stage::Match(match_stage) = &query.stages[1] {
             if let StructuralPattern::Sequence { op, .. } = &match_stage.pattern {
                 assert_eq!(*op, crate::ast::SequenceOp::DescendantOf);

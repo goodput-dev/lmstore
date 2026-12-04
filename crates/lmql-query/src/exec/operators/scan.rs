@@ -123,10 +123,22 @@ impl SpanScanOperator {
         let mut row = Row::new();
 
         // Add standard span fields using static field names (zero-copy)
-        row.insert(Cow::Borrowed(fields::SPAN_NAME), Value::String(span.name.clone()));
-        row.insert(Cow::Borrowed(fields::SPAN_PROJECT), Value::String(span.project.clone()));
-        row.insert(Cow::Borrowed(fields::SPAN_TRACE_ID), Value::String(span.context.trace_id.to_string()));
-        row.insert(Cow::Borrowed(fields::SPAN_SPAN_ID), Value::String(span.context.span_id.to_string()));
+        row.insert(
+            Cow::Borrowed(fields::SPAN_NAME),
+            Value::String(span.name.clone()),
+        );
+        row.insert(
+            Cow::Borrowed(fields::SPAN_PROJECT),
+            Value::String(span.project.clone()),
+        );
+        row.insert(
+            Cow::Borrowed(fields::SPAN_TRACE_ID),
+            Value::String(span.context.trace_id.to_string()),
+        );
+        row.insert(
+            Cow::Borrowed(fields::SPAN_SPAN_ID),
+            Value::String(span.context.span_id.to_string()),
+        );
         row.insert(
             Cow::Borrowed(fields::SPAN_PARENT_ID),
             if let Some(parent) = &span.parent_span_id {
@@ -135,19 +147,40 @@ impl SpanScanOperator {
                 Value::Null
             },
         );
-        row.insert(Cow::Borrowed(fields::SPAN_START_TIME), Value::Timestamp(span.start_time));
-        row.insert(Cow::Borrowed(fields::SPAN_END_TIME), Value::Timestamp(span.end_time));
+        row.insert(
+            Cow::Borrowed(fields::SPAN_START_TIME),
+            Value::Timestamp(span.start_time),
+        );
+        row.insert(
+            Cow::Borrowed(fields::SPAN_END_TIME),
+            Value::Timestamp(span.end_time),
+        );
 
         let duration = span.end_time - span.start_time;
-        row.insert(Cow::Borrowed(fields::SPAN_DURATION_MS), Value::Int(duration.num_milliseconds()));
-        row.insert(Cow::Borrowed(fields::SPAN_DURATION_NS), Value::Duration(duration.num_nanoseconds().unwrap_or(0)));
+        row.insert(
+            Cow::Borrowed(fields::SPAN_DURATION_MS),
+            Value::Int(duration.num_milliseconds()),
+        );
+        row.insert(
+            Cow::Borrowed(fields::SPAN_DURATION_NS),
+            Value::Duration(duration.num_nanoseconds().unwrap_or(0)),
+        );
 
-        row.insert(Cow::Borrowed(fields::SPAN_STATUS), Value::String(span.status.to_string()));
-        row.insert(Cow::Borrowed(fields::SPAN_KIND), Value::String(span.kind.to_string()));
+        row.insert(
+            Cow::Borrowed(fields::SPAN_STATUS),
+            Value::String(span.status.to_string()),
+        );
+        row.insert(
+            Cow::Borrowed(fields::SPAN_KIND),
+            Value::String(span.kind.to_string()),
+        );
 
         // Add resource fields
         if let Some(service_name) = span.resource.service_name() {
-            row.insert(Cow::Borrowed(fields::SPAN_SERVICE_NAME), Value::String(service_name.to_string()));
+            row.insert(
+                Cow::Borrowed(fields::SPAN_SERVICE_NAME),
+                Value::String(service_name.to_string()),
+            );
         }
 
         // Add attributes (dynamic names use Cow::Owned)
@@ -167,7 +200,10 @@ impl SpanScanOperator {
         }
 
         // Store the full span for expression evaluation
-        row.insert(Cow::Borrowed(fields::INTERNAL_SPAN), Value::Span(Box::new(span.clone())));
+        row.insert(
+            Cow::Borrowed(fields::INTERNAL_SPAN),
+            Value::Span(Box::new(span.clone())),
+        );
 
         row
     }
@@ -257,8 +293,7 @@ impl Operator for SpanScanOperator {
             elapsed: self.timer.elapsed(),
             details: Some(format!(
                 "segments: {} scanned, {} skipped",
-                self.segments_scanned_count,
-                self.segments_skipped_count
+                self.segments_scanned_count, self.segments_skipped_count
             )),
         })
     }

@@ -251,9 +251,12 @@ impl TableScanOperator {
         self.initialized = true;
 
         // Look up the table in the registry
-        let source = self.registry.get(&self.name).ok_or_else(|| lmql_core::Error::Query {
-            reason: format!("Unknown table: '{}'", self.name),
-        })?;
+        let source = self
+            .registry
+            .get(&self.name)
+            .ok_or_else(|| lmql_core::Error::Query {
+                reason: format!("Unknown table: '{}'", self.name),
+            })?;
 
         // Create the appropriate inner operator
         let inner: Box<dyn Operator> = match source {
@@ -370,7 +373,10 @@ mod tests {
 
         // Register the table
         let registry = Arc::new(TableRegistry::new());
-        registry.register("test_table", TableSource::csv(file.path().to_str().unwrap()));
+        registry.register(
+            "test_table",
+            TableSource::csv(file.path().to_str().unwrap()),
+        );
 
         let mut op = TableScanOperator::new("test_table".to_string(), registry);
 

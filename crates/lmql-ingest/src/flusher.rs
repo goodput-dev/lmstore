@@ -57,9 +57,7 @@ impl SegmentFlusher {
         let storage_key = segment.metadata.storage_key();
 
         // Write to storage
-        self.storage
-            .put(&storage_key, Bytes::from(data))
-            .await?;
+        self.storage.put(&storage_key, Bytes::from(data)).await?;
 
         tracing::debug!(
             storage_key = %storage_key,
@@ -135,9 +133,7 @@ impl SegmentFlusher {
             .map(|seg| {
                 let storage = self.storage.clone();
                 async move {
-                    storage
-                        .put(&seg.storage_key, Bytes::from(seg.data))
-                        .await?;
+                    storage.put(&seg.storage_key, Bytes::from(seg.data)).await?;
 
                     Ok::<_, Error>(SegmentEntry {
                         id: seg.metadata.id,
@@ -216,10 +212,7 @@ mod tests {
     async fn test_flush_single_segment() {
         let flusher = test_flusher().await;
 
-        let spans = vec![
-            Span::new("op1", "project"),
-            Span::new("op2", "project"),
-        ];
+        let spans = vec![Span::new("op1", "project"), Span::new("op2", "project")];
         let segment = Segment::new(spans);
 
         let stats = flusher.flush(segment).await.unwrap();

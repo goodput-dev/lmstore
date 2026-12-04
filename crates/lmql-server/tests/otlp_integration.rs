@@ -119,7 +119,8 @@ async fn test_otlp_receiver_standalone() {
 
     // Send test spans
     let export_request = make_test_export_request("test-service", &["span-1", "span-2", "span-3"]);
-    let response: Response<ExportTraceServiceResponse> = client.export(export_request).await.unwrap();
+    let response: Response<ExportTraceServiceResponse> =
+        client.export(export_request).await.unwrap();
 
     // Verify success response
     assert!(response.get_ref().partial_success.is_none());
@@ -225,12 +226,9 @@ async fn test_otlp_receiver_multiple_exports() {
 
     // Send multiple export requests
     for i in 0..3 {
-        let export_request = make_test_export_request(
-            &format!("service-{}", i),
-            &[&format!("span-batch-{}", i)],
-        );
-        let _: Response<ExportTraceServiceResponse> =
-            client.export(export_request).await.unwrap();
+        let export_request =
+            make_test_export_request(&format!("service-{}", i), &[&format!("span-batch-{}", i)]);
+        let _: Response<ExportTraceServiceResponse> = client.export(export_request).await.unwrap();
     }
 
     // Receive all batches

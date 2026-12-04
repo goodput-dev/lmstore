@@ -36,9 +36,17 @@ impl HavingFilterOperator {
             Expr::Binary(bin) => Self::eval_binary(&bin.left, bin.op, &bin.right, row),
             Expr::Unary(un) => Self::eval_unary(&un.operand, row),
             Expr::Call(_) => Value::Null, // Functions not supported in HAVING for now
-            Expr::In(in_expr) => Self::eval_in(&in_expr.expr, &in_expr.values, in_expr.negated, row),
+            Expr::In(in_expr) => {
+                Self::eval_in(&in_expr.expr, &in_expr.values, in_expr.negated, row)
+            }
             Expr::IsNull(is_null) => Self::eval_is_null(&is_null.expr, is_null.negated, row),
-            Expr::Between(between) => Self::eval_between(&between.expr, &between.low, &between.high, between.negated, row),
+            Expr::Between(between) => Self::eval_between(
+                &between.expr,
+                &between.low,
+                &between.high,
+                between.negated,
+                row,
+            ),
             Expr::Case(case) => Self::eval_case(&case.branches, &case.else_branch, row),
             // Exists not supported in HAVING context
             Expr::Exists(_) => Value::Bool(false),

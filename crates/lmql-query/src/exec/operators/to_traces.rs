@@ -44,15 +44,33 @@ impl ToTracesOperator {
         let mut row = Row::new();
 
         // Add standard trace fields using static field names (zero-copy)
-        row.insert(Cow::Borrowed(fields::TRACE_TRACE_ID), Value::String(trace.trace_id.to_string()));
-        row.insert(Cow::Borrowed(fields::TRACE_SPAN_COUNT), Value::Int(trace.span_count() as i64));
-        row.insert(Cow::Borrowed(fields::TRACE_DURATION_MS), Value::Int(trace.duration_ms()));
-        row.insert(Cow::Borrowed(fields::TRACE_SERVICE_COUNT), Value::Int(trace.service_count() as i64));
-        row.insert(Cow::Borrowed(fields::TRACE_ERROR_COUNT), Value::Int(trace.error_count() as i64));
+        row.insert(
+            Cow::Borrowed(fields::TRACE_TRACE_ID),
+            Value::String(trace.trace_id.to_string()),
+        );
+        row.insert(
+            Cow::Borrowed(fields::TRACE_SPAN_COUNT),
+            Value::Int(trace.span_count() as i64),
+        );
+        row.insert(
+            Cow::Borrowed(fields::TRACE_DURATION_MS),
+            Value::Int(trace.duration_ms()),
+        );
+        row.insert(
+            Cow::Borrowed(fields::TRACE_SERVICE_COUNT),
+            Value::Int(trace.service_count() as i64),
+        );
+        row.insert(
+            Cow::Borrowed(fields::TRACE_ERROR_COUNT),
+            Value::Int(trace.error_count() as i64),
+        );
 
         // Add root span info if available
         if let Some(root) = &trace.root_span {
-            row.insert(Cow::Borrowed(fields::TRACE_ROOT_SPAN_NAME), Value::String(root.name.clone()));
+            row.insert(
+                Cow::Borrowed(fields::TRACE_ROOT_SPAN_NAME),
+                Value::String(root.name.clone()),
+            );
             row.insert(
                 Cow::Borrowed(fields::TRACE_ROOT_SERVICE),
                 root.resource
@@ -63,7 +81,10 @@ impl ToTracesOperator {
         }
 
         // Store full trace for expression evaluation
-        row.insert(Cow::Borrowed(fields::INTERNAL_TRACE), Value::Trace(Box::new(trace.clone())));
+        row.insert(
+            Cow::Borrowed(fields::INTERNAL_TRACE),
+            Value::Trace(Box::new(trace.clone())),
+        );
 
         row
     }

@@ -8,13 +8,11 @@
 //! - `ScaleTriggerService` - Evaluates current metrics against triggers
 //! - `RecommendationEngine` - Generates actionable scaling recommendations
 
-mod triggers;
 mod recommendations;
+mod triggers;
 
+pub use recommendations::{Priority, RecommendationEngine, ScaleAction, ScaleRecommendation};
 pub use triggers::{
-    ScaleTriggerConfig, ScaleTriggerService, ScaleStatus, ScaleAssessment,
-    TriggerStatus, TriggerState, ScaleStage, SystemMetrics,
-};
-pub use recommendations::{
-    RecommendationEngine, ScaleRecommendation, ScaleAction, Priority,
+    ScaleAssessment, ScaleStage, ScaleStatus, ScaleTriggerConfig, ScaleTriggerService,
+    SystemMetrics, TriggerState, TriggerStatus,
 };

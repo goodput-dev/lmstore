@@ -278,7 +278,8 @@ impl HashJoinOperator {
                             .enumerate()
                             .map(|(_i, r)| {
                                 // Find global index in build_rows
-                                let global_idx = self.build_rows.iter().position(|br| br == r).unwrap_or(0);
+                                let global_idx =
+                                    self.build_rows.iter().position(|br| br == r).unwrap_or(0);
                                 (global_idx, r)
                             })
                             .collect::<Vec<_>>()
@@ -317,7 +318,9 @@ impl HashJoinOperator {
                         // Has matches
                         for (build_idx, right_row) in matches {
                             // Mark as matched for FULL OUTER
-                            if self.join_type == JoinType::FullOuter && build_idx < self.matched_build.len() {
+                            if self.join_type == JoinType::FullOuter
+                                && build_idx < self.matched_build.len()
+                            {
                                 self.matched_build[build_idx] = true;
                             }
 
@@ -444,9 +447,12 @@ impl Operator for HashJoinOperator {
             }
 
             // For NATURAL JOIN, now we can compute common columns and build hash table
-            if matches!(self.condition, Some(JoinCondition::Natural)) && self.natural_join_columns.is_none() {
+            if matches!(self.condition, Some(JoinCondition::Natural))
+                && self.natural_join_columns.is_none()
+            {
                 // Compute intersection of left and right columns
-                let common: Vec<String> = self.left_columns
+                let common: Vec<String> = self
+                    .left_columns
                     .iter()
                     .filter(|c| self.right_columns.contains(c))
                     .cloned()
@@ -575,9 +581,18 @@ mod tests {
     #[tokio::test]
     async fn test_inner_join() {
         let left = vec![vec![
-            make_row(vec![("id", Value::Int(1)), ("name", Value::String("Alice".to_string()))]),
-            make_row(vec![("id", Value::Int(2)), ("name", Value::String("Bob".to_string()))]),
-            make_row(vec![("id", Value::Int(3)), ("name", Value::String("Charlie".to_string()))]),
+            make_row(vec![
+                ("id", Value::Int(1)),
+                ("name", Value::String("Alice".to_string())),
+            ]),
+            make_row(vec![
+                ("id", Value::Int(2)),
+                ("name", Value::String("Bob".to_string())),
+            ]),
+            make_row(vec![
+                ("id", Value::Int(3)),
+                ("name", Value::String("Charlie".to_string())),
+            ]),
         ]];
 
         let right = vec![vec![
@@ -604,13 +619,20 @@ mod tests {
     #[tokio::test]
     async fn test_left_join() {
         let left = vec![vec![
-            make_row(vec![("id", Value::Int(1)), ("name", Value::String("Alice".to_string()))]),
-            make_row(vec![("id", Value::Int(2)), ("name", Value::String("Bob".to_string()))]),
+            make_row(vec![
+                ("id", Value::Int(1)),
+                ("name", Value::String("Alice".to_string())),
+            ]),
+            make_row(vec![
+                ("id", Value::Int(2)),
+                ("name", Value::String("Bob".to_string())),
+            ]),
         ]];
 
-        let right = vec![vec![
-            make_row(vec![("id", Value::Int(1)), ("value", Value::Int(100))]),
-        ]];
+        let right = vec![vec![make_row(vec![
+            ("id", Value::Int(1)),
+            ("value", Value::Int(100)),
+        ])]];
 
         let mut join = HashJoinOperator::new(
             Box::new(MockOperator::new(left)),
@@ -660,9 +682,18 @@ mod tests {
     async fn test_natural_join() {
         // Left table: id, name
         let left = vec![vec![
-            make_row(vec![("id", Value::Int(1)), ("name", Value::String("Alice".to_string()))]),
-            make_row(vec![("id", Value::Int(2)), ("name", Value::String("Bob".to_string()))]),
-            make_row(vec![("id", Value::Int(3)), ("name", Value::String("Charlie".to_string()))]),
+            make_row(vec![
+                ("id", Value::Int(1)),
+                ("name", Value::String("Alice".to_string())),
+            ]),
+            make_row(vec![
+                ("id", Value::Int(2)),
+                ("name", Value::String("Bob".to_string())),
+            ]),
+            make_row(vec![
+                ("id", Value::Int(3)),
+                ("name", Value::String("Charlie".to_string())),
+            ]),
         ]];
 
         // Right table: id, value (shares "id" column with left)
@@ -702,14 +733,21 @@ mod tests {
     async fn test_natural_left_join() {
         // Left table: id, name
         let left = vec![vec![
-            make_row(vec![("id", Value::Int(1)), ("name", Value::String("Alice".to_string()))]),
-            make_row(vec![("id", Value::Int(2)), ("name", Value::String("Bob".to_string()))]),
+            make_row(vec![
+                ("id", Value::Int(1)),
+                ("name", Value::String("Alice".to_string())),
+            ]),
+            make_row(vec![
+                ("id", Value::Int(2)),
+                ("name", Value::String("Bob".to_string())),
+            ]),
         ]];
 
         // Right table: id, value
-        let right = vec![vec![
-            make_row(vec![("id", Value::Int(1)), ("value", Value::Int(100))]),
-        ]];
+        let right = vec![vec![make_row(vec![
+            ("id", Value::Int(1)),
+            ("value", Value::Int(100)),
+        ])]];
 
         let mut join = HashJoinOperator::new(
             Box::new(MockOperator::new(left)),
@@ -731,9 +769,18 @@ mod tests {
     async fn test_semi_join() {
         // Left table: id, name
         let left = vec![vec![
-            make_row(vec![("id", Value::Int(1)), ("name", Value::String("Alice".to_string()))]),
-            make_row(vec![("id", Value::Int(2)), ("name", Value::String("Bob".to_string()))]),
-            make_row(vec![("id", Value::Int(3)), ("name", Value::String("Charlie".to_string()))]),
+            make_row(vec![
+                ("id", Value::Int(1)),
+                ("name", Value::String("Alice".to_string())),
+            ]),
+            make_row(vec![
+                ("id", Value::Int(2)),
+                ("name", Value::String("Bob".to_string())),
+            ]),
+            make_row(vec![
+                ("id", Value::Int(3)),
+                ("name", Value::String("Charlie".to_string())),
+            ]),
         ]];
 
         // Right table: id, value (multiple matches for id=1)
@@ -757,14 +804,21 @@ mod tests {
 
         // SEMI join should return 2 rows (id=1 and id=3) even though id=1 has 2 matches
         // Bob (id=2) has no match so is excluded
-        assert_eq!(all_rows.len(), 2, "SEMI join should return left rows with matches, but only once per left row");
+        assert_eq!(
+            all_rows.len(),
+            2,
+            "SEMI join should return left rows with matches, but only once per left row"
+        );
 
         // Should only have left columns (no value column from right)
         for row in &all_rows {
             assert!(row.contains_key("name"), "Should have left column 'name'");
             // Verify the IDs are 1 and 3
             let id = row.get("id").unwrap();
-            assert!(matches!(id, Value::Int(1) | Value::Int(3)), "IDs should be 1 or 3");
+            assert!(
+                matches!(id, Value::Int(1) | Value::Int(3)),
+                "IDs should be 1 or 3"
+            );
         }
     }
 
@@ -772,9 +826,18 @@ mod tests {
     async fn test_anti_join() {
         // Left table: id, name
         let left = vec![vec![
-            make_row(vec![("id", Value::Int(1)), ("name", Value::String("Alice".to_string()))]),
-            make_row(vec![("id", Value::Int(2)), ("name", Value::String("Bob".to_string()))]),
-            make_row(vec![("id", Value::Int(3)), ("name", Value::String("Charlie".to_string()))]),
+            make_row(vec![
+                ("id", Value::Int(1)),
+                ("name", Value::String("Alice".to_string())),
+            ]),
+            make_row(vec![
+                ("id", Value::Int(2)),
+                ("name", Value::String("Bob".to_string())),
+            ]),
+            make_row(vec![
+                ("id", Value::Int(3)),
+                ("name", Value::String("Charlie".to_string())),
+            ]),
         ]];
 
         // Right table: id, value
@@ -796,7 +859,11 @@ mod tests {
         }
 
         // ANTI join should return only Bob (id=2) who has no match
-        assert_eq!(all_rows.len(), 1, "ANTI join should return left rows WITHOUT matches");
+        assert_eq!(
+            all_rows.len(),
+            1,
+            "ANTI join should return left rows WITHOUT matches"
+        );
 
         let row = &all_rows[0];
         assert_eq!(row.get("id").unwrap(), &Value::Int(2));

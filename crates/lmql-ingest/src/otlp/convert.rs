@@ -141,7 +141,9 @@ fn convert_span_id(bytes: &[u8]) -> Result<SpanId, ConversionError> {
 fn nanos_to_datetime(nanos: u64) -> DateTime<Utc> {
     let secs = (nanos / 1_000_000_000) as i64;
     let nsecs = (nanos % 1_000_000_000) as u32;
-    Utc.timestamp_opt(secs, nsecs).single().unwrap_or_else(Utc::now)
+    Utc.timestamp_opt(secs, nsecs)
+        .single()
+        .unwrap_or_else(Utc::now)
 }
 
 /// Convert OTLP span kind to SpanKind
@@ -402,10 +404,7 @@ mod tests {
             code: otlp_trace::status::StatusCode::Ok as i32,
             message: String::new(),
         };
-        assert!(matches!(
-            convert_status(Some(&ok_status)),
-            SpanStatus::Ok
-        ));
+        assert!(matches!(convert_status(Some(&ok_status)), SpanStatus::Ok));
 
         let error_status = otlp_trace::Status {
             code: otlp_trace::status::StatusCode::Error as i32,

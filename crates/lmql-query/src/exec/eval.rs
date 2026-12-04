@@ -7,7 +7,7 @@ use lmql_core::AttributeValue;
 use std::cell::RefCell;
 
 use crate::ast::{BinaryOp, Expr, FieldRef, LiteralKind, Quantifier, UnaryOp};
-use crate::exec::subquery::{get_cached_scalar, get_cached_exists, get_cached_in, value_to_in_key};
+use crate::exec::subquery::{get_cached_exists, get_cached_in, get_cached_scalar, value_to_in_key};
 use crate::exec::{Row, Trace, Value};
 
 /// Thread-local cache for constant expressions within a query execution.
@@ -60,9 +60,17 @@ impl Evaluator {
             Expr::Binary(bin) => Self::eval_binary(&bin.left, bin.op, &bin.right, span),
             Expr::Unary(un) => Self::eval_unary(un.op, &un.operand, span),
             Expr::Call(call) => Self::eval_call(&call.name, &call.args, span),
-            Expr::In(in_expr) => Self::eval_in(&in_expr.expr, &in_expr.values, in_expr.negated, span),
+            Expr::In(in_expr) => {
+                Self::eval_in(&in_expr.expr, &in_expr.values, in_expr.negated, span)
+            }
             Expr::IsNull(is_null) => Self::eval_is_null(&is_null.expr, is_null.negated, span),
-            Expr::Between(between) => Self::eval_between(&between.expr, &between.low, &between.high, between.negated, span),
+            Expr::Between(between) => Self::eval_between(
+                &between.expr,
+                &between.low,
+                &between.high,
+                between.negated,
+                span,
+            ),
             Expr::Case(case) => Self::eval_case(&case.branches, &case.else_branch, span),
             // Exists should be expanded during planning; if we see it here, return false
             Expr::Exists(_) => Value::Bool(false),
@@ -112,9 +120,19 @@ impl Evaluator {
             Expr::Binary(bin) => Self::eval_trace_binary(&bin.left, bin.op, &bin.right, trace),
             Expr::Unary(un) => Self::eval_trace_unary(un.op, &un.operand, trace),
             Expr::Call(call) => Self::eval_trace_call(&call.name, &call.args, trace),
-            Expr::In(in_expr) => Self::eval_trace_in(&in_expr.expr, &in_expr.values, in_expr.negated, trace),
-            Expr::IsNull(is_null) => Self::eval_trace_is_null(&is_null.expr, is_null.negated, trace),
-            Expr::Between(between) => Self::eval_trace_between(&between.expr, &between.low, &between.high, between.negated, trace),
+            Expr::In(in_expr) => {
+                Self::eval_trace_in(&in_expr.expr, &in_expr.values, in_expr.negated, trace)
+            }
+            Expr::IsNull(is_null) => {
+                Self::eval_trace_is_null(&is_null.expr, is_null.negated, trace)
+            }
+            Expr::Between(between) => Self::eval_trace_between(
+                &between.expr,
+                &between.low,
+                &between.high,
+                between.negated,
+                trace,
+            ),
             Expr::Case(case) => Self::eval_trace_case(&case.branches, &case.else_branch, trace),
             // Exists should be expanded during planning; if we see it here, return false
             Expr::Exists(_) => Value::Bool(false),
@@ -389,7 +407,9 @@ impl Evaluator {
 
     /// Evaluate IN expression on values
     fn eval_in_values(val: Value, values: &[Value], negated: bool) -> Value {
-        let found = values.iter().any(|v| matches!(Self::compare_eq(&val, v), Value::Bool(true)));
+        let found = values
+            .iter()
+            .any(|v| matches!(Self::compare_eq(&val, v), Value::Bool(true)));
         Value::Bool(if negated { !found } else { found })
     }
 
@@ -659,22 +679,20 @@ impl Evaluator {
                     };
 
                     match (haystack, pattern) {
-                        (Value::String(h), Value::String(p)) => {
-                            match get_or_compile_regex(&p) {
-                                Ok(re) => {
-                                    if let Some(caps) = re.captures(&h) {
-                                        if let Some(m) = caps.get(group) {
-                                            Value::String(m.as_str().to_string())
-                                        } else {
-                                            Value::Null
-                                        }
+                        (Value::String(h), Value::String(p)) => match get_or_compile_regex(&p) {
+                            Ok(re) => {
+                                if let Some(caps) = re.captures(&h) {
+                                    if let Some(m) = caps.get(group) {
+                                        Value::String(m.as_str().to_string())
                                     } else {
                                         Value::Null
                                     }
+                                } else {
+                                    Value::Null
                                 }
-                                Err(_) => Value::Null,
                             }
-                        }
+                            Err(_) => Value::Null,
+                        },
                         _ => Value::Null,
                     }
                 } else {
@@ -980,7 +998,9 @@ impl Evaluator {
                     match Self::evaluate_trace(arg, trace) {
                         Value::Int(n) => Value::Int(n),
                         Value::Float(n) => Value::Int(n as i64),
-                        Value::String(s) => s.parse::<i64>().ok().map(Value::Int).unwrap_or(Value::Null),
+                        Value::String(s) => {
+                            s.parse::<i64>().ok().map(Value::Int).unwrap_or(Value::Null)
+                        }
                         Value::Bool(b) => Value::Int(if b { 1 } else { 0 }),
                         Value::Duration(ns) => Value::Int(ns),
                         _ => Value::Null,
@@ -994,7 +1014,11 @@ impl Evaluator {
                     match Self::evaluate_trace(arg, trace) {
                         Value::Int(n) => Value::Float(n as f64),
                         Value::Float(n) => Value::Float(n),
-                        Value::String(s) => s.parse::<f64>().ok().map(Value::Float).unwrap_or(Value::Null),
+                        Value::String(s) => s
+                            .parse::<f64>()
+                            .ok()
+                            .map(Value::Float)
+                            .unwrap_or(Value::Null),
                         Value::Bool(b) => Value::Float(if b { 1.0 } else { 0.0 }),
                         _ => Value::Null,
                     }
@@ -1282,9 +1306,7 @@ impl Evaluator {
             AttributeValue::Int(n) => Value::Int(*n),
             AttributeValue::Float(n) => Value::Float(*n),
             AttributeValue::Bool(b) => Value::Bool(*b),
-            AttributeValue::StringArray(arr) => {
-                Value::String(format!("[{}]", arr.join(", ")))
-            }
+            AttributeValue::StringArray(arr) => Value::String(format!("[{}]", arr.join(", "))),
             AttributeValue::IntArray(arr) => {
                 let strs: Vec<String> = arr.iter().map(|v| v.to_string()).collect();
                 Value::String(format!("[{}]", strs.join(", ")))
@@ -1316,18 +1338,14 @@ impl Evaluator {
             BinaryOp::Match => Self::compare_fulltext(&left_val, &right_val),
 
             // Logical operators
-            BinaryOp::And => {
-                match (&left_val, &right_val) {
-                    (Value::Bool(l), Value::Bool(r)) => Value::Bool(*l && *r),
-                    _ => Value::Bool(false),
-                }
-            }
-            BinaryOp::Or => {
-                match (&left_val, &right_val) {
-                    (Value::Bool(l), Value::Bool(r)) => Value::Bool(*l || *r),
-                    _ => Value::Bool(false),
-                }
-            }
+            BinaryOp::And => match (&left_val, &right_val) {
+                (Value::Bool(l), Value::Bool(r)) => Value::Bool(*l && *r),
+                _ => Value::Bool(false),
+            },
+            BinaryOp::Or => match (&left_val, &right_val) {
+                (Value::Bool(l), Value::Bool(r)) => Value::Bool(*l || *r),
+                _ => Value::Bool(false),
+            },
 
             // Arithmetic operators
             BinaryOp::Add => Self::arithmetic_add(&left_val, &right_val),
@@ -1612,22 +1630,20 @@ impl Evaluator {
                     };
 
                     match (haystack, pattern) {
-                        (Value::String(h), Value::String(p)) => {
-                            match get_or_compile_regex(&p) {
-                                Ok(re) => {
-                                    if let Some(caps) = re.captures(&h) {
-                                        if let Some(m) = caps.get(group) {
-                                            Value::String(m.as_str().to_string())
-                                        } else {
-                                            Value::Null
-                                        }
+                        (Value::String(h), Value::String(p)) => match get_or_compile_regex(&p) {
+                            Ok(re) => {
+                                if let Some(caps) = re.captures(&h) {
+                                    if let Some(m) = caps.get(group) {
+                                        Value::String(m.as_str().to_string())
                                     } else {
                                         Value::Null
                                     }
+                                } else {
+                                    Value::Null
                                 }
-                                Err(_) => Value::Null,
                             }
-                        }
+                            Err(_) => Value::Null,
+                        },
                         _ => Value::Null,
                     }
                 } else {
@@ -1938,7 +1954,9 @@ impl Evaluator {
                     match Self::evaluate(arg, span) {
                         Value::Int(n) => Value::Int(n),
                         Value::Float(n) => Value::Int(n as i64),
-                        Value::String(s) => s.parse::<i64>().ok().map(Value::Int).unwrap_or(Value::Null),
+                        Value::String(s) => {
+                            s.parse::<i64>().ok().map(Value::Int).unwrap_or(Value::Null)
+                        }
                         Value::Bool(b) => Value::Int(if b { 1 } else { 0 }),
                         Value::Duration(ns) => Value::Int(ns),
                         _ => Value::Null,
@@ -1952,7 +1970,11 @@ impl Evaluator {
                     match Self::evaluate(arg, span) {
                         Value::Int(n) => Value::Float(n as f64),
                         Value::Float(n) => Value::Float(n),
-                        Value::String(s) => s.parse::<f64>().ok().map(Value::Float).unwrap_or(Value::Null),
+                        Value::String(s) => s
+                            .parse::<f64>()
+                            .ok()
+                            .map(Value::Float)
+                            .unwrap_or(Value::Null),
                         Value::Bool(b) => Value::Float(if b { 1.0 } else { 0.0 }),
                         _ => Value::Null,
                     }
@@ -2136,7 +2158,13 @@ impl Evaluator {
             .unwrap_or(Value::Null)
     }
 
-    fn eval_trace_between(expr: &Expr, low: &Expr, high: &Expr, negated: bool, trace: &Trace) -> Value {
+    fn eval_trace_between(
+        expr: &Expr,
+        low: &Expr,
+        high: &Expr,
+        negated: bool,
+        trace: &Trace,
+    ) -> Value {
         let val = Self::evaluate_trace(expr, trace);
         let low_val = Self::evaluate_trace(low, trace);
         let high_val = Self::evaluate_trace(high, trace);
@@ -2155,7 +2183,11 @@ impl Evaluator {
         Value::Bool(if negated { !in_range } else { in_range })
     }
 
-    fn eval_trace_case(branches: &[(Expr, Expr)], else_branch: &Option<Box<Expr>>, trace: &Trace) -> Value {
+    fn eval_trace_case(
+        branches: &[(Expr, Expr)],
+        else_branch: &Option<Box<Expr>>,
+        trace: &Trace,
+    ) -> Value {
         for (condition, result) in branches {
             if let Value::Bool(true) = Self::evaluate_trace(condition, trace) {
                 return Self::evaluate_trace(result, trace);
@@ -2194,7 +2226,10 @@ mod tests {
     #[test]
     fn test_eval_field_ref() {
         let span = test_span();
-        let expr = Expr::field(vec!["span".to_string(), "name".to_string()], SourceSpan::default());
+        let expr = Expr::field(
+            vec!["span".to_string(), "name".to_string()],
+            SourceSpan::default(),
+        );
 
         match Evaluator::evaluate(&expr, &span) {
             Value::String(s) => assert_eq!(s, "test.operation"),
@@ -2370,7 +2405,12 @@ mod tests {
         // now() - 1h should return a timestamp
         let now_expr = Expr::call("now", vec![], SourceSpan::default());
         let duration_expr = Expr::duration(3_600_000_000_000, SourceSpan::default()); // 1h
-        let expr = Expr::binary(now_expr, BinaryOp::Sub, duration_expr, SourceSpan::default());
+        let expr = Expr::binary(
+            now_expr,
+            BinaryOp::Sub,
+            duration_expr,
+            SourceSpan::default(),
+        );
 
         match Evaluator::evaluate(&expr, &span) {
             Value::Timestamp(_) => {}
@@ -2384,7 +2424,12 @@ mod tests {
         // now() + 1h should return a timestamp
         let now_expr = Expr::call("now", vec![], SourceSpan::default());
         let duration_expr = Expr::duration(3_600_000_000_000, SourceSpan::default()); // 1h
-        let expr = Expr::binary(now_expr, BinaryOp::Add, duration_expr, SourceSpan::default());
+        let expr = Expr::binary(
+            now_expr,
+            BinaryOp::Add,
+            duration_expr,
+            SourceSpan::default(),
+        );
 
         match Evaluator::evaluate(&expr, &span) {
             Value::Timestamp(ts) => {
@@ -2999,7 +3044,11 @@ mod tests {
     #[test]
     fn test_abs_positive_int() {
         let span = test_span();
-        let expr = Expr::call("abs", vec![Expr::int(42, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "abs",
+            vec![Expr::int(42, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Int(n) => assert_eq!(n, 42),
             _ => panic!("expected int"),
@@ -3009,7 +3058,11 @@ mod tests {
     #[test]
     fn test_abs_negative_int() {
         let span = test_span();
-        let expr = Expr::call("abs", vec![Expr::int(-42, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "abs",
+            vec![Expr::int(-42, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Int(n) => assert_eq!(n, 42),
             _ => panic!("expected int"),
@@ -3019,7 +3072,11 @@ mod tests {
     #[test]
     fn test_abs_float() {
         let span = test_span();
-        let expr = Expr::call("abs", vec![Expr::float(-3.14, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "abs",
+            vec![Expr::float(-3.14, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Float(n) => assert!((n - 3.14).abs() < 0.001),
             _ => panic!("expected float"),
@@ -3029,7 +3086,11 @@ mod tests {
     #[test]
     fn test_round_no_decimals() {
         let span = test_span();
-        let expr = Expr::call("round", vec![Expr::float(3.7, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "round",
+            vec![Expr::float(3.7, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Int(n) => assert_eq!(n, 4),
             _ => panic!("expected int"),
@@ -3056,7 +3117,11 @@ mod tests {
     #[test]
     fn test_round_int_passthrough() {
         let span = test_span();
-        let expr = Expr::call("round", vec![Expr::int(42, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "round",
+            vec![Expr::int(42, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Int(n) => assert_eq!(n, 42),
             _ => panic!("expected int"),
@@ -3066,7 +3131,11 @@ mod tests {
     #[test]
     fn test_floor() {
         let span = test_span();
-        let expr = Expr::call("floor", vec![Expr::float(3.9, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "floor",
+            vec![Expr::float(3.9, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Int(n) => assert_eq!(n, 3),
             _ => panic!("expected int"),
@@ -3076,7 +3145,11 @@ mod tests {
     #[test]
     fn test_floor_negative() {
         let span = test_span();
-        let expr = Expr::call("floor", vec![Expr::float(-3.1, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "floor",
+            vec![Expr::float(-3.1, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Int(n) => assert_eq!(n, -4),
             _ => panic!("expected int"),
@@ -3086,7 +3159,11 @@ mod tests {
     #[test]
     fn test_ceil() {
         let span = test_span();
-        let expr = Expr::call("ceil", vec![Expr::float(3.1, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "ceil",
+            vec![Expr::float(3.1, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Int(n) => assert_eq!(n, 4),
             _ => panic!("expected int"),
@@ -3096,7 +3173,11 @@ mod tests {
     #[test]
     fn test_ceil_negative() {
         let span = test_span();
-        let expr = Expr::call("ceil", vec![Expr::float(-3.9, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "ceil",
+            vec![Expr::float(-3.9, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Int(n) => assert_eq!(n, -3),
             _ => panic!("expected int"),
@@ -3106,7 +3187,11 @@ mod tests {
     #[test]
     fn test_sqrt_int() {
         let span = test_span();
-        let expr = Expr::call("sqrt", vec![Expr::int(16, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "sqrt",
+            vec![Expr::int(16, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Float(n) => assert!((n - 4.0).abs() < 0.001),
             _ => panic!("expected float"),
@@ -3116,7 +3201,11 @@ mod tests {
     #[test]
     fn test_sqrt_float() {
         let span = test_span();
-        let expr = Expr::call("sqrt", vec![Expr::float(2.0, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "sqrt",
+            vec![Expr::float(2.0, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Float(n) => assert!((n - 1.414).abs() < 0.01),
             _ => panic!("expected float"),
@@ -3126,7 +3215,11 @@ mod tests {
     #[test]
     fn test_sqrt_negative_returns_null() {
         let span = test_span();
-        let expr = Expr::call("sqrt", vec![Expr::int(-1, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "sqrt",
+            vec![Expr::int(-1, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         assert!(matches!(Evaluator::evaluate(&expr, &span), Value::Null));
     }
 
@@ -3184,7 +3277,11 @@ mod tests {
     #[test]
     fn test_log_natural() {
         let span = test_span();
-        let expr = Expr::call("log", vec![Expr::float(std::f64::consts::E, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "log",
+            vec![Expr::float(std::f64::consts::E, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Float(n) => assert!((n - 1.0).abs() < 0.001),
             _ => panic!("expected float"),
@@ -3211,7 +3308,11 @@ mod tests {
     #[test]
     fn test_log_non_positive_returns_null() {
         let span = test_span();
-        let expr = Expr::call("log", vec![Expr::int(0, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "log",
+            vec![Expr::int(0, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         assert!(matches!(Evaluator::evaluate(&expr, &span), Value::Null));
     }
 
@@ -3305,7 +3406,11 @@ mod tests {
     #[test]
     fn test_to_int_from_float() {
         let span = test_span();
-        let expr = Expr::call("to_int", vec![Expr::float(3.9, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_int",
+            vec![Expr::float(3.9, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Int(n) => assert_eq!(n, 3),
             _ => panic!("expected int"),
@@ -3315,7 +3420,11 @@ mod tests {
     #[test]
     fn test_to_int_from_string() {
         let span = test_span();
-        let expr = Expr::call("to_int", vec![Expr::string("42", SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_int",
+            vec![Expr::string("42", SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Int(n) => assert_eq!(n, 42),
             _ => panic!("expected int"),
@@ -3325,14 +3434,22 @@ mod tests {
     #[test]
     fn test_to_int_invalid_string() {
         let span = test_span();
-        let expr = Expr::call("to_int", vec![Expr::string("not a number", SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_int",
+            vec![Expr::string("not a number", SourceSpan::default())],
+            SourceSpan::default(),
+        );
         assert!(matches!(Evaluator::evaluate(&expr, &span), Value::Null));
     }
 
     #[test]
     fn test_to_int_from_bool() {
         let span = test_span();
-        let expr = Expr::call("to_int", vec![Expr::bool(true, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_int",
+            vec![Expr::bool(true, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Int(n) => assert_eq!(n, 1),
             _ => panic!("expected int"),
@@ -3342,7 +3459,11 @@ mod tests {
     #[test]
     fn test_int_alias() {
         let span = test_span();
-        let expr = Expr::call("int", vec![Expr::float(3.9, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "int",
+            vec![Expr::float(3.9, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Int(n) => assert_eq!(n, 3),
             _ => panic!("expected int"),
@@ -3352,7 +3473,11 @@ mod tests {
     #[test]
     fn test_to_float_from_int() {
         let span = test_span();
-        let expr = Expr::call("to_float", vec![Expr::int(42, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_float",
+            vec![Expr::int(42, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Float(n) => assert!((n - 42.0).abs() < 0.001),
             _ => panic!("expected float"),
@@ -3362,7 +3487,11 @@ mod tests {
     #[test]
     fn test_to_float_from_string() {
         let span = test_span();
-        let expr = Expr::call("to_float", vec![Expr::string("3.14", SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_float",
+            vec![Expr::string("3.14", SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Float(n) => assert!((n - 3.14).abs() < 0.001),
             _ => panic!("expected float"),
@@ -3372,14 +3501,22 @@ mod tests {
     #[test]
     fn test_to_float_invalid_string() {
         let span = test_span();
-        let expr = Expr::call("to_float", vec![Expr::string("not a number", SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_float",
+            vec![Expr::string("not a number", SourceSpan::default())],
+            SourceSpan::default(),
+        );
         assert!(matches!(Evaluator::evaluate(&expr, &span), Value::Null));
     }
 
     #[test]
     fn test_float_alias() {
         let span = test_span();
-        let expr = Expr::call("float", vec![Expr::int(42, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "float",
+            vec![Expr::int(42, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Float(n) => assert!((n - 42.0).abs() < 0.001),
             _ => panic!("expected float"),
@@ -3389,7 +3526,11 @@ mod tests {
     #[test]
     fn test_to_string_from_int() {
         let span = test_span();
-        let expr = Expr::call("to_string", vec![Expr::int(42, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_string",
+            vec![Expr::int(42, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::String(s) => assert_eq!(s, "42"),
             _ => panic!("expected string"),
@@ -3399,7 +3540,11 @@ mod tests {
     #[test]
     fn test_to_string_from_float() {
         let span = test_span();
-        let expr = Expr::call("to_string", vec![Expr::float(3.14, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_string",
+            vec![Expr::float(3.14, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::String(s) => assert!(s.starts_with("3.14")),
             _ => panic!("expected string"),
@@ -3409,7 +3554,11 @@ mod tests {
     #[test]
     fn test_to_string_from_bool() {
         let span = test_span();
-        let expr = Expr::call("to_string", vec![Expr::bool(true, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_string",
+            vec![Expr::bool(true, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::String(s) => assert_eq!(s, "true"),
             _ => panic!("expected string"),
@@ -3419,14 +3568,22 @@ mod tests {
     #[test]
     fn test_to_string_null_returns_null() {
         let span = test_span();
-        let expr = Expr::call("to_string", vec![Expr::null(SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_string",
+            vec![Expr::null(SourceSpan::default())],
+            SourceSpan::default(),
+        );
         assert!(matches!(Evaluator::evaluate(&expr, &span), Value::Null));
     }
 
     #[test]
     fn test_str_alias() {
         let span = test_span();
-        let expr = Expr::call("str", vec![Expr::int(42, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "str",
+            vec![Expr::int(42, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::String(s) => assert_eq!(s, "42"),
             _ => panic!("expected string"),
@@ -3436,7 +3593,11 @@ mod tests {
     #[test]
     fn test_to_bool_from_int() {
         let span = test_span();
-        let expr = Expr::call("to_bool", vec![Expr::int(1, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_bool",
+            vec![Expr::int(1, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Bool(b) => assert!(b),
             _ => panic!("expected bool"),
@@ -3446,7 +3607,11 @@ mod tests {
     #[test]
     fn test_to_bool_from_int_zero() {
         let span = test_span();
-        let expr = Expr::call("to_bool", vec![Expr::int(0, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_bool",
+            vec![Expr::int(0, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Bool(b) => assert!(!b),
             _ => panic!("expected bool"),
@@ -3456,7 +3621,11 @@ mod tests {
     #[test]
     fn test_to_bool_from_string_true() {
         let span = test_span();
-        let expr = Expr::call("to_bool", vec![Expr::string("true", SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_bool",
+            vec![Expr::string("true", SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Bool(b) => assert!(b),
             _ => panic!("expected bool"),
@@ -3466,7 +3635,11 @@ mod tests {
     #[test]
     fn test_to_bool_from_string_yes() {
         let span = test_span();
-        let expr = Expr::call("to_bool", vec![Expr::string("yes", SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_bool",
+            vec![Expr::string("yes", SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Bool(b) => assert!(b),
             _ => panic!("expected bool"),
@@ -3476,7 +3649,11 @@ mod tests {
     #[test]
     fn test_to_bool_from_string_false() {
         let span = test_span();
-        let expr = Expr::call("to_bool", vec![Expr::string("false", SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_bool",
+            vec![Expr::string("false", SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Bool(b) => assert!(!b),
             _ => panic!("expected bool"),
@@ -3486,7 +3663,11 @@ mod tests {
     #[test]
     fn test_to_bool_from_null() {
         let span = test_span();
-        let expr = Expr::call("to_bool", vec![Expr::null(SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "to_bool",
+            vec![Expr::null(SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Bool(b) => assert!(!b),
             _ => panic!("expected bool"),
@@ -3496,7 +3677,11 @@ mod tests {
     #[test]
     fn test_bool_alias() {
         let span = test_span();
-        let expr = Expr::call("bool", vec![Expr::int(1, SourceSpan::default())], SourceSpan::default());
+        let expr = Expr::call(
+            "bool",
+            vec![Expr::int(1, SourceSpan::default())],
+            SourceSpan::default(),
+        );
         match Evaluator::evaluate(&expr, &span) {
             Value::Bool(b) => assert!(b),
             _ => panic!("expected bool"),
@@ -3724,18 +3909,16 @@ mod tests {
     fn test_case_with_comparison() {
         let span = test_span();
         let case = crate::ast::CaseExpr::new(
-            vec![
-                (
-                    // 10 > 5 is true
-                    Expr::binary(
-                        Expr::int(10, SourceSpan::default()),
-                        BinaryOp::Gt,
-                        Expr::int(5, SourceSpan::default()),
-                        SourceSpan::default(),
-                    ),
-                    Expr::string("big", SourceSpan::default()),
+            vec![(
+                // 10 > 5 is true
+                Expr::binary(
+                    Expr::int(10, SourceSpan::default()),
+                    BinaryOp::Gt,
+                    Expr::int(5, SourceSpan::default()),
+                    SourceSpan::default(),
                 ),
-            ],
+                Expr::string("big", SourceSpan::default()),
+            )],
             Some(Expr::string("small", SourceSpan::default())),
             SourceSpan::default(),
         );
@@ -3779,8 +3962,7 @@ mod tests {
         let api_span_id = SpanId::new();
         let db_span_id = SpanId::new();
 
-        let root = Span::new("root", "test")
-            .with_context(trace_id.clone(), root_span_id.clone());
+        let root = Span::new("root", "test").with_context(trace_id.clone(), root_span_id.clone());
 
         let api = Span::new("api", "test")
             .with_context(trace_id.clone(), api_span_id.clone())
@@ -3892,13 +4074,19 @@ mod tests {
             "parent_of",
             vec![
                 Expr::binary(
-                    Expr::field(vec!["span".to_string(), "name".to_string()], SourceSpan::default()),
+                    Expr::field(
+                        vec!["span".to_string(), "name".to_string()],
+                        SourceSpan::default(),
+                    ),
                     BinaryOp::Eq,
                     Expr::string("root", SourceSpan::default()),
                     SourceSpan::default(),
                 ),
                 Expr::binary(
-                    Expr::field(vec!["span".to_string(), "name".to_string()], SourceSpan::default()),
+                    Expr::field(
+                        vec!["span".to_string(), "name".to_string()],
+                        SourceSpan::default(),
+                    ),
                     BinaryOp::Eq,
                     Expr::string("api", SourceSpan::default()),
                     SourceSpan::default(),
@@ -3922,13 +4110,19 @@ mod tests {
             "parent_of",
             vec![
                 Expr::binary(
-                    Expr::field(vec!["span".to_string(), "name".to_string()], SourceSpan::default()),
+                    Expr::field(
+                        vec!["span".to_string(), "name".to_string()],
+                        SourceSpan::default(),
+                    ),
                     BinaryOp::Eq,
                     Expr::string("db", SourceSpan::default()),
                     SourceSpan::default(),
                 ),
                 Expr::binary(
-                    Expr::field(vec!["span".to_string(), "name".to_string()], SourceSpan::default()),
+                    Expr::field(
+                        vec!["span".to_string(), "name".to_string()],
+                        SourceSpan::default(),
+                    ),
                     BinaryOp::Eq,
                     Expr::string("root", SourceSpan::default()),
                     SourceSpan::default(),
@@ -3952,13 +4146,19 @@ mod tests {
             "ancestor_of",
             vec![
                 Expr::binary(
-                    Expr::field(vec!["span".to_string(), "name".to_string()], SourceSpan::default()),
+                    Expr::field(
+                        vec!["span".to_string(), "name".to_string()],
+                        SourceSpan::default(),
+                    ),
                     BinaryOp::Eq,
                     Expr::string("root", SourceSpan::default()),
                     SourceSpan::default(),
                 ),
                 Expr::binary(
-                    Expr::field(vec!["span".to_string(), "name".to_string()], SourceSpan::default()),
+                    Expr::field(
+                        vec!["span".to_string(), "name".to_string()],
+                        SourceSpan::default(),
+                    ),
                     BinaryOp::Eq,
                     Expr::string("db", SourceSpan::default()),
                     SourceSpan::default(),
@@ -3982,13 +4182,19 @@ mod tests {
             "descendant_of",
             vec![
                 Expr::binary(
-                    Expr::field(vec!["span".to_string(), "name".to_string()], SourceSpan::default()),
+                    Expr::field(
+                        vec!["span".to_string(), "name".to_string()],
+                        SourceSpan::default(),
+                    ),
                     BinaryOp::Eq,
                     Expr::string("db", SourceSpan::default()),
                     SourceSpan::default(),
                 ),
                 Expr::binary(
-                    Expr::field(vec!["span".to_string(), "name".to_string()], SourceSpan::default()),
+                    Expr::field(
+                        vec!["span".to_string(), "name".to_string()],
+                        SourceSpan::default(),
+                    ),
                     BinaryOp::Eq,
                     Expr::string("root", SourceSpan::default()),
                     SourceSpan::default(),
@@ -4012,13 +4218,19 @@ mod tests {
             "child_of",
             vec![
                 Expr::binary(
-                    Expr::field(vec!["span".to_string(), "name".to_string()], SourceSpan::default()),
+                    Expr::field(
+                        vec!["span".to_string(), "name".to_string()],
+                        SourceSpan::default(),
+                    ),
                     BinaryOp::Eq,
                     Expr::string("api", SourceSpan::default()),
                     SourceSpan::default(),
                 ),
                 Expr::binary(
-                    Expr::field(vec!["span".to_string(), "name".to_string()], SourceSpan::default()),
+                    Expr::field(
+                        vec!["span".to_string(), "name".to_string()],
+                        SourceSpan::default(),
+                    ),
                     BinaryOp::Eq,
                     Expr::string("root", SourceSpan::default()),
                     SourceSpan::default(),

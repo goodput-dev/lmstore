@@ -211,11 +211,12 @@ impl TextIndex {
                 reason: format!("failed to create index reader: {}", e),
             })?;
 
-        let writer = index
-            .writer(config.writer_memory_bytes)
-            .map_err(|e| Error::IndexCorrupted {
-                reason: format!("failed to create index writer: {}", e),
-            })?;
+        let writer =
+            index
+                .writer(config.writer_memory_bytes)
+                .map_err(|e| Error::IndexCorrupted {
+                    reason: format!("failed to create index writer: {}", e),
+                })?;
 
         let fields = TextIndexFields {
             span_id: schema.get_field("span_id").unwrap(),
@@ -263,9 +264,11 @@ impl TextIndex {
         })?;
 
         let tantivy_doc = self.build_tantivy_doc(&doc);
-        writer.add_document(tantivy_doc).map_err(|e| Error::IndexCorrupted {
-            reason: format!("failed to add document: {}", e),
-        })?;
+        writer
+            .add_document(tantivy_doc)
+            .map_err(|e| Error::IndexCorrupted {
+                reason: format!("failed to add document: {}", e),
+            })?;
 
         // Update stats
         {
@@ -291,9 +294,11 @@ impl TextIndex {
 
         for doc in docs {
             let tantivy_doc = self.build_tantivy_doc(&doc);
-            writer.add_document(tantivy_doc).map_err(|e| Error::IndexCorrupted {
-                reason: format!("failed to add document: {}", e),
-            })?;
+            writer
+                .add_document(tantivy_doc)
+                .map_err(|e| Error::IndexCorrupted {
+                    reason: format!("failed to add document: {}", e),
+                })?;
         }
 
         // Update stats
@@ -372,10 +377,9 @@ impl TextIndex {
             let segment_id = get_text_field(&doc, self.fields.segment_id);
 
             // Parse IDs (handle errors gracefully)
-            if let (Some(span_id), Some(trace_id)) = (
-                parse_span_id(&span_id_str),
-                parse_trace_id(&trace_id_str),
-            ) {
+            if let (Some(span_id), Some(trace_id)) =
+                (parse_span_id(&span_id_str), parse_trace_id(&trace_id_str))
+            {
                 results.push(TextSearchResult {
                     span_id,
                     trace_id,
@@ -449,10 +453,9 @@ impl TextIndex {
             let segment_id = get_text_field(&doc, self.fields.segment_id);
 
             // Parse IDs (handle errors gracefully)
-            if let (Some(span_id), Some(trace_id)) = (
-                parse_span_id(&span_id_str),
-                parse_trace_id(&trace_id_str),
-            ) {
+            if let (Some(span_id), Some(trace_id)) =
+                (parse_span_id(&span_id_str), parse_trace_id(&trace_id_str))
+            {
                 results.push(TextSearchResult {
                     span_id,
                     trace_id,

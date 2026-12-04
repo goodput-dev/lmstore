@@ -101,9 +101,7 @@ fn storage_get_benchmark(c: &mut Criterion) {
                 let mut total = std::time::Duration::ZERO;
                 for _ in 0..iters {
                     let start = Instant::now();
-                    rt.block_on(async {
-                        backend.get("bench/object").await.unwrap()
-                    });
+                    rt.block_on(async { backend.get("bench/object").await.unwrap() });
                     total += start.elapsed();
                 }
                 total
@@ -120,7 +118,11 @@ fn storage_get_benchmark(c: &mut Criterion) {
         let populated = rt.block_on(async {
             for size in sizes {
                 let data = Bytes::from(vec![0u8; size]);
-                if backend.put(&format!("bench/object_{}", size), data).await.is_err() {
+                if backend
+                    .put(&format!("bench/object_{}", size), data)
+                    .await
+                    .is_err()
+                {
                     return false;
                 }
             }
@@ -140,9 +142,7 @@ fn storage_get_benchmark(c: &mut Criterion) {
                         for _ in 0..iters {
                             let key = key.clone();
                             let start = Instant::now();
-                            rt.block_on(async {
-                                backend.get(&key).await.unwrap()
-                            });
+                            rt.block_on(async { backend.get(&key).await.unwrap() });
                             total += start.elapsed();
                         }
                         total
@@ -177,9 +177,7 @@ fn storage_list_benchmark(c: &mut Criterion) {
             let mut total = std::time::Duration::ZERO;
             for _ in 0..iters {
                 let start = Instant::now();
-                rt.block_on(async {
-                    backend.list("bench/objects/").await.unwrap()
-                });
+                rt.block_on(async { backend.list("bench/objects/").await.unwrap() });
                 total += start.elapsed();
             }
             total
@@ -212,9 +210,7 @@ fn storage_list_benchmark(c: &mut Criterion) {
                     let mut total = std::time::Duration::ZERO;
                     for _ in 0..iters {
                         let start = Instant::now();
-                        rt.block_on(async {
-                            backend.list("bench/list_objects/").await.unwrap()
-                        });
+                        rt.block_on(async { backend.list("bench/list_objects/").await.unwrap() });
                         total += start.elapsed();
                     }
                     total

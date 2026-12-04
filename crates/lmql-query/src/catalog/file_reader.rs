@@ -65,10 +65,8 @@ impl CsvReader {
             return Ok(self.schema.as_ref().unwrap());
         }
 
-        let file = File::open(&self.path).map_err(|e| {
-            Error::Query {
-                reason: format!("Failed to open CSV file '{}': {}", self.path, e),
-            }
+        let file = File::open(&self.path).map_err(|e| Error::Query {
+            reason: format!("Failed to open CSV file '{}': {}", self.path, e),
         })?;
 
         let reader = BufReader::new(file);
@@ -318,10 +316,14 @@ impl ParquetReader {
     fn arrow_type_to_column_type(dt: &DataType) -> ColumnType {
         match dt {
             DataType::Boolean => ColumnType::Bool,
-            DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
-            | DataType::UInt8 | DataType::UInt16 | DataType::UInt32 | DataType::UInt64 => {
-                ColumnType::Int64
-            }
+            DataType::Int8
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::UInt8
+            | DataType::UInt16
+            | DataType::UInt32
+            | DataType::UInt64 => ColumnType::Int64,
             DataType::Float16 | DataType::Float32 | DataType::Float64 => ColumnType::Float64,
             DataType::Utf8 | DataType::LargeUtf8 => ColumnType::String,
             DataType::Timestamp(_, _) => ColumnType::Timestamp,
@@ -407,19 +409,31 @@ impl ParquetReader {
             DataType::Timestamp(unit, _) => {
                 let nanos = match unit {
                     arrow::datatypes::TimeUnit::Second => {
-                        let arr = array.as_any().downcast_ref::<TimestampSecondArray>().unwrap();
+                        let arr = array
+                            .as_any()
+                            .downcast_ref::<TimestampSecondArray>()
+                            .unwrap();
                         arr.value(idx) * 1_000_000_000
                     }
                     arrow::datatypes::TimeUnit::Millisecond => {
-                        let arr = array.as_any().downcast_ref::<TimestampMillisecondArray>().unwrap();
+                        let arr = array
+                            .as_any()
+                            .downcast_ref::<TimestampMillisecondArray>()
+                            .unwrap();
                         arr.value(idx) * 1_000_000
                     }
                     arrow::datatypes::TimeUnit::Microsecond => {
-                        let arr = array.as_any().downcast_ref::<TimestampMicrosecondArray>().unwrap();
+                        let arr = array
+                            .as_any()
+                            .downcast_ref::<TimestampMicrosecondArray>()
+                            .unwrap();
                         arr.value(idx) * 1_000
                     }
                     arrow::datatypes::TimeUnit::Nanosecond => {
-                        let arr = array.as_any().downcast_ref::<TimestampNanosecondArray>().unwrap();
+                        let arr = array
+                            .as_any()
+                            .downcast_ref::<TimestampNanosecondArray>()
+                            .unwrap();
                         arr.value(idx)
                     }
                 };
@@ -578,7 +592,10 @@ mod tests {
 
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].get("id"), Some(&Value::Int(1)));
-        assert_eq!(rows[0].get("name"), Some(&Value::String("Alice".to_string())));
+        assert_eq!(
+            rows[0].get("name"),
+            Some(&Value::String("Alice".to_string()))
+        );
         assert_eq!(rows[0].get("score"), Some(&Value::Float(95.5)));
     }
 
@@ -662,10 +679,16 @@ mod tests {
 
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].get("id"), Some(&Value::Int(1)));
-        assert_eq!(rows[0].get("name"), Some(&Value::String("Alice".to_string())));
+        assert_eq!(
+            rows[0].get("name"),
+            Some(&Value::String("Alice".to_string()))
+        );
         assert_eq!(rows[1].get("id"), Some(&Value::Int(2)));
         assert_eq!(rows[1].get("name"), Some(&Value::String("Bob".to_string())));
         assert_eq!(rows[2].get("id"), Some(&Value::Int(3)));
-        assert_eq!(rows[2].get("name"), Some(&Value::String("Charlie".to_string())));
+        assert_eq!(
+            rows[2].get("name"),
+            Some(&Value::String("Charlie".to_string()))
+        );
     }
 }

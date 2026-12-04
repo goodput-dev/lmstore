@@ -139,13 +139,13 @@ pub enum TokenKind {
     On,
     Group,
     Order,
-    Diff,     // diff query operator
-    Vs,       // vs keyword for diff queries
-    Anomaly,  // anomaly detection stage
+    Diff,    // diff query operator
+    Vs,      // vs keyword for diff queries
+    Anomaly, // anomaly detection stage
 
     // External table functions
-    Csv,      // csv('file.csv') - read CSV file
-    Parquet,  // parquet('file.parquet') - read Parquet file
+    Csv,     // csv('file.csv') - read CSV file
+    Parquet, // parquet('file.parquet') - read Parquet file
 
     // JOIN keywords
     Join,
@@ -166,7 +166,7 @@ pub enum TokenKind {
 
     // Quantified comparisons
     Any,
-    Some,  // Alias for ANY
+    Some, // Alias for ANY
 
     // CTE keywords
     With,
@@ -200,28 +200,28 @@ pub enum TokenKind {
     DescendantOf,
 
     // Operators
-    Eq,       // =
-    Neq,      // != or <>
-    Lt,       // <
-    Lte,      // <=
-    Gt,       // >
-    Gte,      // >=
-    Plus,     // +
-    Minus,    // -
-    Star,     // *
-    Slash,    // /
-    Percent,  // %
-    Pipe,     // |
-    Dot,      // .
-    Comma,    // ,
-    Colon,    // :
-    LParen,   // (
-    RParen,   // )
-    LBracket, // [
-    RBracket, // ]
-    LBrace,   // {
-    RBrace,   // }
-    Arrow,    // ->
+    Eq,        // =
+    Neq,       // != or <>
+    Lt,        // <
+    Lte,       // <=
+    Gt,        // >
+    Gte,       // >=
+    Plus,      // +
+    Minus,     // -
+    Star,      // *
+    Slash,     // /
+    Percent,   // %
+    Pipe,      // |
+    Dot,       // .
+    Comma,     // ,
+    Colon,     // :
+    LParen,    // (
+    RParen,    // )
+    LBracket,  // [
+    RBracket,  // ]
+    LBrace,    // {
+    RBrace,    // }
+    Arrow,     // ->
     Semicolon, // ;
 
     // Literals

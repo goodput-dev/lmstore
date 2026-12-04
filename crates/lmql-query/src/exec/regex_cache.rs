@@ -18,8 +18,8 @@ pub fn get_or_compile_regex(pattern: &str) -> Result<Regex, String> {
             return result.clone();
         }
 
-        let result = Regex::new(pattern)
-            .map_err(|e| format!("invalid regex pattern '{}': {}", pattern, e));
+        let result =
+            Regex::new(pattern).map_err(|e| format!("invalid regex pattern '{}': {}", pattern, e));
 
         cache.insert(pattern.to_string(), result.clone());
         result

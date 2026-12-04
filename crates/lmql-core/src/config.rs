@@ -87,7 +87,6 @@ pub struct Config {
     pub auth: AuthConfig,
 }
 
-
 /// Server configuration
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ServerConfig {
@@ -227,8 +226,8 @@ impl Default for IndexConfig {
     fn default() -> Self {
         Self {
             time_bucket_granularity: Duration::from_secs(6 * 3600), // 6h
-            max_index_memory_bytes: 4 * 1024 * 1024 * 1024, // 4GB
-            use_bftree: false, // Start with HashMap fallback
+            max_index_memory_bytes: 4 * 1024 * 1024 * 1024,         // 4GB
+            use_bftree: false,                                      // Start with HashMap fallback
         }
     }
 }
@@ -269,7 +268,7 @@ impl Default for CompactionConfig {
             age_threshold: Duration::from_secs(3600), // 1 hour
             min_segments_to_merge: 4,
             target_segment_size_bytes: 128 * 1024 * 1024, // 128MB
-            check_interval: Duration::from_secs(60), // 1 minute
+            check_interval: Duration::from_secs(60),      // 1 minute
         }
     }
 }
@@ -364,9 +363,7 @@ mod humantime_serde {
         let s = String::deserialize(deserializer)?;
         // Handle 'ms' suffix for milliseconds
         if s.ends_with("ms") {
-            let num: u64 = s[..s.len() - 2]
-                .parse()
-                .map_err(serde::de::Error::custom)?;
+            let num: u64 = s[..s.len() - 2].parse().map_err(serde::de::Error::custom)?;
             return Ok(Duration::from_millis(num));
         }
         // Simple parsing: look for 's', 'm', 'h', 'd' suffix

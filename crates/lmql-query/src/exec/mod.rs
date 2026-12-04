@@ -10,16 +10,22 @@ pub mod subquery;
 pub use context::ExecutionContext;
 pub use diff::DiffExecutor;
 pub use eval::{reset_eval_cache, Evaluator};
-pub use operators::{compare_values, CTEContext, CTEScanOperator, CsvScanOperator, DistinctOperator, FilterOperator, HashAggregateOperator, HashJoinOperator, HavingFilterOperator, HotScanOperator, LimitOperator, NestedLoopJoinOperator, Operator, OperatorStats, ParquetScanOperator, PatternMatchOperator, ProjectOperator, SpanScanOperator, TableScanOperator, ToTracesOperator, TraceScanOperator, UnifiedScanOperator, WindowOperator};
+pub use operators::{
+    compare_values, CTEContext, CTEScanOperator, CsvScanOperator, DistinctOperator, FilterOperator,
+    HashAggregateOperator, HashJoinOperator, HavingFilterOperator, HotScanOperator, LimitOperator,
+    NestedLoopJoinOperator, Operator, OperatorStats, ParquetScanOperator, PatternMatchOperator,
+    ProjectOperator, SpanScanOperator, TableScanOperator, ToTracesOperator, TraceScanOperator,
+    UnifiedScanOperator, WindowOperator,
+};
 
+use crate::parser::{Parser, QueryOrDiff};
+use crate::plan::{LogicalPlan, PlanNode, Planner};
+use crate::types::TypeChecker;
 use lmql_core::{Result, Span, SpanStatus, TraceId};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use crate::parser::{Parser, QueryOrDiff};
-use crate::plan::{LogicalPlan, PlanNode, Planner};
-use crate::types::TypeChecker;
 
 /// Standard span field names as static strings to avoid repeated allocations.
 /// Using Cow<'static, str> allows zero-copy for these common fields.
@@ -381,7 +387,8 @@ impl QueryExecutor {
         let plan = Planner::plan(query);
 
         // Materialize CTEs before execution (skip inlined ones)
-        self.materialize_ctes(&query.ctes, &plan.inlined_ctes).await?;
+        self.materialize_ctes(&query.ctes, &plan.inlined_ctes)
+            .await?;
 
         // Pre-execute subqueries and cache results
         self.execute_subqueries(query).await?;
@@ -427,7 +434,8 @@ impl QueryExecutor {
 
             if cte.recursive {
                 // Handle recursive CTE
-                self.materialize_recursive_cte(&cte.name, &cte_query).await?;
+                self.materialize_recursive_cte(&cte.name, &cte_query)
+                    .await?;
             } else {
                 // Non-recursive CTE: execute once and store
                 let plan = Planner::plan(&cte_query);
@@ -455,22 +463,19 @@ impl QueryExecutor {
     ///    b. Execute recursive term -> new_rows
     ///    c. working_table = new_rows, result_table += new_rows
     /// 3. Store final result_table in CTE context
-    async fn materialize_recursive_cte(
-        &self,
-        name: &str,
-        query: &crate::ast::Query,
-    ) -> Result<()> {
+    async fn materialize_recursive_cte(&self, name: &str, query: &crate::ast::Query) -> Result<()> {
         const MAX_ITERATIONS: usize = 1000;
 
         // A recursive CTE should have a UNION ALL set operation
-        let set_op = query.set_operation.as_ref().ok_or_else(|| {
-            lmql_core::Error::Query {
+        let set_op = query
+            .set_operation
+            .as_ref()
+            .ok_or_else(|| lmql_core::Error::Query {
                 reason: format!(
                     "Recursive CTE '{}' must have UNION ALL between anchor and recursive terms",
                     name
                 ),
-            }
-        })?;
+            })?;
 
         // Currently only support UNION ALL for recursive CTEs
         if !set_op.all || !matches!(set_op.op_type, crate::ast::SetOperationType::Union) {
@@ -567,7 +572,10 @@ impl QueryExecutor {
 
     /// Pre-execute subqueries and cache results for later evaluation
     async fn execute_subqueries(&self, query: &crate::ast::Query) -> Result<()> {
-        use subquery::{SubqueryCollector, cache_scalar_result, cache_exists_result, cache_in_result, value_to_in_key};
+        use subquery::{
+            cache_exists_result, cache_in_result, cache_scalar_result, value_to_in_key,
+            SubqueryCollector,
+        };
 
         // Collect all subqueries from the query
         let mut collector = SubqueryCollector::new();
@@ -575,9 +583,11 @@ impl QueryExecutor {
 
         // Execute scalar subqueries
         for query_json in &collector.scalar_subqueries {
-            let subquery: crate::ast::Query = serde_json::from_value(query_json.clone())
-                .map_err(|e| lmql_core::Error::Query {
-                    reason: format!("failed to parse scalar subquery: {}", e),
+            let subquery: crate::ast::Query =
+                serde_json::from_value(query_json.clone()).map_err(|e| {
+                    lmql_core::Error::Query {
+                        reason: format!("failed to parse scalar subquery: {}", e),
+                    }
                 })?;
 
             let plan = Planner::plan(&subquery);
@@ -599,16 +609,20 @@ impl QueryExecutor {
 
         // Execute EXISTS subqueries
         for (query_json, _negated) in &collector.exists_subqueries {
-            let subquery: crate::ast::Query = serde_json::from_value(query_json.clone())
-                .map_err(|e| lmql_core::Error::Query {
-                    reason: format!("failed to parse EXISTS subquery: {}", e),
+            let subquery: crate::ast::Query =
+                serde_json::from_value(query_json.clone()).map_err(|e| {
+                    lmql_core::Error::Query {
+                        reason: format!("failed to parse EXISTS subquery: {}", e),
+                    }
                 })?;
 
             let plan = Planner::plan(&subquery);
             let mut operator = self.build_operator(&plan.root)?;
 
             // Check if any rows exist
-            let exists = operator.next_batch().await?
+            let exists = operator
+                .next_batch()
+                .await?
                 .map(|batch| !batch.is_empty())
                 .unwrap_or(false);
 
@@ -617,9 +631,11 @@ impl QueryExecutor {
 
         // Execute IN subqueries
         for (query_json, _negated) in &collector.in_subqueries {
-            let subquery: crate::ast::Query = serde_json::from_value(query_json.clone())
-                .map_err(|e| lmql_core::Error::Query {
-                    reason: format!("failed to parse IN subquery: {}", e),
+            let subquery: crate::ast::Query =
+                serde_json::from_value(query_json.clone()).map_err(|e| {
+                    lmql_core::Error::Query {
+                        reason: format!("failed to parse IN subquery: {}", e),
+                    }
                 })?;
 
             let plan = Planner::plan(&subquery);
@@ -645,9 +661,11 @@ impl QueryExecutor {
                 continue;
             }
 
-            let subquery: crate::ast::Query = serde_json::from_value(query_json.clone())
-                .map_err(|e| lmql_core::Error::Query {
-                    reason: format!("failed to parse quantified subquery: {}", e),
+            let subquery: crate::ast::Query =
+                serde_json::from_value(query_json.clone()).map_err(|e| {
+                    lmql_core::Error::Query {
+                        reason: format!("failed to parse quantified subquery: {}", e),
+                    }
                 })?;
 
             let plan = Planner::plan(&subquery);
@@ -728,7 +746,10 @@ impl QueryExecutor {
                 _ => {
                     // Other stages not supported for post-diff processing
                     return Err(lmql_core::Error::Query {
-                        reason: format!("Stage '{}' not supported in diff post-processing", stage.name()),
+                        reason: format!(
+                            "Stage '{}' not supported in diff post-processing",
+                            stage.name()
+                        ),
                     });
                 }
             }
@@ -759,10 +780,18 @@ impl QueryExecutor {
                 let left = self.evaluate_row_expr(row, &bin.left);
                 let right = self.evaluate_row_expr(row, &bin.right);
                 match bin.op {
-                    BinaryOp::Gt => Value::Bool(compare_values(&left, &right) == std::cmp::Ordering::Greater),
-                    BinaryOp::Gte => Value::Bool(compare_values(&left, &right) != std::cmp::Ordering::Less),
-                    BinaryOp::Lt => Value::Bool(compare_values(&left, &right) == std::cmp::Ordering::Less),
-                    BinaryOp::Lte => Value::Bool(compare_values(&left, &right) != std::cmp::Ordering::Greater),
+                    BinaryOp::Gt => {
+                        Value::Bool(compare_values(&left, &right) == std::cmp::Ordering::Greater)
+                    }
+                    BinaryOp::Gte => {
+                        Value::Bool(compare_values(&left, &right) != std::cmp::Ordering::Less)
+                    }
+                    BinaryOp::Lt => {
+                        Value::Bool(compare_values(&left, &right) == std::cmp::Ordering::Less)
+                    }
+                    BinaryOp::Lte => {
+                        Value::Bool(compare_values(&left, &right) != std::cmp::Ordering::Greater)
+                    }
                     BinaryOp::Eq => Value::Bool(left == right),
                     BinaryOp::Neq => Value::Bool(left != right),
                     BinaryOp::And => {
@@ -916,20 +945,23 @@ impl QueryExecutor {
     /// Build an operator tree from a plan node
     fn build_operator(&self, node: &PlanNode) -> Result<Box<dyn Operator>> {
         match node {
-            PlanNode::SpanScan { project, time_range } => {
+            PlanNode::SpanScan {
+                project,
+                time_range,
+            } => {
                 // If hot WAL is configured, use unified scan (hot + cold)
                 if let Some(ref hot_wal) = self.ctx.hot_wal {
-                    let hot_scan = HotScanOperator::new(
-                        hot_wal.clone(),
-                        project.clone(),
-                        time_range.clone(),
-                    );
+                    let hot_scan =
+                        HotScanOperator::new(hot_wal.clone(), project.clone(), time_range.clone());
                     let cold_scan = Box::new(SpanScanOperator::new(
                         self.ctx.clone(),
                         project.clone(),
                         time_range.clone(),
                     ));
-                    Ok(Box::new(UnifiedScanOperator::new(Some(hot_scan), cold_scan)))
+                    Ok(Box::new(UnifiedScanOperator::new(
+                        Some(hot_scan),
+                        cold_scan,
+                    )))
                 } else {
                     // Cold-only fallback (no hot WAL)
                     Ok(Box::new(SpanScanOperator::new(
@@ -939,19 +971,16 @@ impl QueryExecutor {
                     )))
                 }
             }
-            PlanNode::TraceScan { project, time_range } => {
-                Ok(Box::new(TraceScanOperator::new(
-                    self.ctx.clone(),
-                    project.clone(),
-                    time_range.clone(),
-                )))
-            }
-            PlanNode::CsvScan { path } => {
-                Ok(Box::new(CsvScanOperator::new(path.clone())))
-            }
-            PlanNode::ParquetScan { path } => {
-                Ok(Box::new(ParquetScanOperator::new(path.clone())))
-            }
+            PlanNode::TraceScan {
+                project,
+                time_range,
+            } => Ok(Box::new(TraceScanOperator::new(
+                self.ctx.clone(),
+                project.clone(),
+                time_range.clone(),
+            ))),
+            PlanNode::CsvScan { path } => Ok(Box::new(CsvScanOperator::new(path.clone()))),
+            PlanNode::ParquetScan { path } => Ok(Box::new(ParquetScanOperator::new(path.clone()))),
             PlanNode::TableScan { name } => {
                 // TableScan requires the table registry
                 Ok(Box::new(TableScanOperator::new(
@@ -978,7 +1007,9 @@ impl QueryExecutor {
                 // - USING joins
                 let use_nested_loop = match condition {
                     None => true, // CROSS JOIN
-                    Some(crate::ast::JoinCondition::On(expr)) => !Self::is_equi_join_condition(expr),
+                    Some(crate::ast::JoinCondition::On(expr)) => {
+                        !Self::is_equi_join_condition(expr)
+                    }
                     Some(crate::ast::JoinCondition::Using(_)) => false,
                     Some(crate::ast::JoinCondition::Natural) => false,
                 };
@@ -990,10 +1021,7 @@ impl QueryExecutor {
                         _ => None,
                     };
                     Ok(Box::new(NestedLoopJoinOperator::new(
-                        left_op,
-                        right_op,
-                        *join_type,
-                        on_expr,
+                        left_op, right_op, *join_type, on_expr,
                     )))
                 } else {
                     Ok(Box::new(HashJoinOperator::new(
@@ -1010,7 +1038,10 @@ impl QueryExecutor {
             }
             PlanNode::Project { input, projections } => {
                 let input_op = self.build_operator(input)?;
-                Ok(Box::new(ProjectOperator::new(input_op, projections.clone())))
+                Ok(Box::new(ProjectOperator::new(
+                    input_op,
+                    projections.clone(),
+                )))
             }
             PlanNode::Limit { input, count } => {
                 let input_op = self.build_operator(input)?;
@@ -1019,7 +1050,10 @@ impl QueryExecutor {
             PlanNode::Sort { input, keys } => {
                 // For Phase 1, we do a simple in-memory sort
                 let input_op = self.build_operator(input)?;
-                Ok(Box::new(operators::SortOperator::new(input_op, keys.clone())))
+                Ok(Box::new(operators::SortOperator::new(
+                    input_op,
+                    keys.clone(),
+                )))
             }
             PlanNode::Aggregate {
                 input,
@@ -1043,11 +1077,17 @@ impl QueryExecutor {
             }
             PlanNode::HavingFilter { input, predicate } => {
                 let input_op = self.build_operator(input)?;
-                Ok(Box::new(HavingFilterOperator::new(input_op, predicate.clone())))
+                Ok(Box::new(HavingFilterOperator::new(
+                    input_op,
+                    predicate.clone(),
+                )))
             }
             PlanNode::PatternMatch { input, pattern } => {
                 let input_op = self.build_operator(input)?;
-                Ok(Box::new(operators::PatternMatchOperator::new(input_op, pattern.clone())))
+                Ok(Box::new(operators::PatternMatchOperator::new(
+                    input_op,
+                    pattern.clone(),
+                )))
             }
             PlanNode::Window {
                 input,
@@ -1080,24 +1120,28 @@ impl QueryExecutor {
             PlanNode::Union { left, right, all } => {
                 let left_op = self.build_operator(left)?;
                 let right_op = self.build_operator(right)?;
-                Ok(Box::new(operators::UnionOperator::new(left_op, right_op, *all)))
+                Ok(Box::new(operators::UnionOperator::new(
+                    left_op, right_op, *all,
+                )))
             }
             PlanNode::Intersect { left, right, all } => {
                 let left_op = self.build_operator(left)?;
                 let right_op = self.build_operator(right)?;
-                Ok(Box::new(operators::IntersectOperator::new(left_op, right_op, *all)))
+                Ok(Box::new(operators::IntersectOperator::new(
+                    left_op, right_op, *all,
+                )))
             }
             PlanNode::Except { left, right, all } => {
                 let left_op = self.build_operator(left)?;
                 let right_op = self.build_operator(right)?;
-                Ok(Box::new(operators::ExceptOperator::new(left_op, right_op, *all)))
-            }
-            PlanNode::CTEScan { name } => {
-                Ok(Box::new(CTEScanOperator::new(
-                    name.clone(),
-                    self.cte_context.clone(),
+                Ok(Box::new(operators::ExceptOperator::new(
+                    left_op, right_op, *all,
                 )))
             }
+            PlanNode::CTEScan { name } => Ok(Box::new(CTEScanOperator::new(
+                name.clone(),
+                self.cte_context.clone(),
+            ))),
             PlanNode::WindowFunction { input, projections } => {
                 let input_op = self.build_operator(input)?;
                 Ok(Box::new(operators::WindowFunctionOperator::new(
@@ -1126,8 +1170,10 @@ impl QueryExecutor {
                 match bin.op {
                     // Simple equality with field refs on both sides
                     BinaryOp::Eq => {
-                        matches!((&bin.left, &bin.right),
-                            (Expr::FieldRef(_), Expr::FieldRef(_)))
+                        matches!(
+                            (&bin.left, &bin.right),
+                            (Expr::FieldRef(_), Expr::FieldRef(_))
+                        )
                     }
                     // AND of conditions - all must be equi-join
                     BinaryOp::And => {

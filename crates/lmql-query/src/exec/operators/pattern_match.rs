@@ -5,7 +5,7 @@ use lmql_core::{Result, Span as DataSpan};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use crate::ast::{SpanPattern, SequenceOp, StructuralPattern};
+use crate::ast::{SequenceOp, SpanPattern, StructuralPattern};
 use crate::exec::eval::Evaluator;
 use crate::exec::operators::Operator;
 use crate::exec::{Row, Trace, Value};
@@ -261,7 +261,10 @@ mod tests {
     }
 
     fn make_trace(spans: Vec<DataSpan>) -> Trace {
-        let trace_id = spans.first().map(|s| s.trace_id()).unwrap_or_else(TraceId::new);
+        let trace_id = spans
+            .first()
+            .map(|s| s.trace_id())
+            .unwrap_or_else(TraceId::new);
         Trace::new(trace_id, spans)
     }
 
@@ -296,8 +299,7 @@ mod tests {
         // Pattern: span() -> span() (any span followed by any span)
         let left = StructuralPattern::Single(SpanPattern::new(None, LexerSpan::default()));
         let right = StructuralPattern::Single(SpanPattern::new(None, LexerSpan::default()));
-        let pattern =
-            StructuralPattern::sequence(left, right, None, LexerSpan::default());
+        let pattern = StructuralPattern::sequence(left, right, None, LexerSpan::default());
 
         let op = PatternMatchOperator {
             input: Box::new(EmptyOperator),
@@ -364,7 +366,12 @@ mod tests {
         }
     }
 
-    fn make_span_with_parent(name: &str, start_ms: i64, end_ms: i64, parent_id: Option<lmql_core::SpanId>) -> DataSpan {
+    fn make_span_with_parent(
+        name: &str,
+        start_ms: i64,
+        end_ms: i64,
+        parent_id: Option<lmql_core::SpanId>,
+    ) -> DataSpan {
         let now = Utc::now();
         let mut span = DataSpan::new(name, "test_project");
         span.start_time = now + chrono::Duration::milliseconds(start_ms);

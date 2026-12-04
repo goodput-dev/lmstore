@@ -267,10 +267,7 @@ impl ClusterManagerBuilder {
         self
     }
 
-    pub async fn build(
-        self,
-        coordinator: Arc<dyn WalCoordinatorTrait>,
-    ) -> Result<ClusterManager> {
+    pub async fn build(self, coordinator: Arc<dyn WalCoordinatorTrait>) -> Result<ClusterManager> {
         let node_id = self.node_id.unwrap_or_else(|| {
             let hostname = hostname::get()
                 .map(|h| h.to_string_lossy().to_string())

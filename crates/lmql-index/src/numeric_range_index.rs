@@ -25,7 +25,12 @@ pub struct NumericIndexEntry {
 
 impl NumericIndexEntry {
     /// Create a new entry
-    pub fn new(segment_id: impl Into<String>, min_value: i64, max_value: i64, count: usize) -> Self {
+    pub fn new(
+        segment_id: impl Into<String>,
+        min_value: i64,
+        max_value: i64,
+        count: usize,
+    ) -> Self {
         Self {
             segment_id: segment_id.into(),
             min_value,

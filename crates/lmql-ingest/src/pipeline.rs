@@ -235,7 +235,9 @@ impl IngestPipeline {
 
         // Update duration index if configured
         if let Some(duration_index) = &self.duration_index {
-            if let (Some(min_ns), Some(max_ns)) = (segment.stats.duration_min_ns, segment.stats.duration_max_ns) {
+            if let (Some(min_ns), Some(max_ns)) =
+                (segment.stats.duration_min_ns, segment.stats.duration_max_ns)
+            {
                 duration_index.insert(&segment_id, min_ns, max_ns, segment.spans.len())?;
             }
         }
@@ -338,10 +340,7 @@ mod tests {
     async fn test_ingest_small_batch() {
         let (mut pipeline, _temp) = test_pipeline().await;
 
-        let spans = vec![
-            Span::new("op1", "project"),
-            Span::new("op2", "project"),
-        ];
+        let spans = vec![Span::new("op1", "project"), Span::new("op2", "project")];
 
         let result = pipeline.ingest(spans).await.unwrap();
 
@@ -392,14 +391,9 @@ mod tests {
         let mut config = Config::default();
         config.ingest.max_batch_size = 1; // Flush every span
 
-        let mut pipeline = IngestPipeline::new(
-            wal,
-            storage,
-            trace_index.clone(),
-            Arc::new(config),
-        )
-        .await
-        .unwrap();
+        let mut pipeline = IngestPipeline::new(wal, storage, trace_index.clone(), Arc::new(config))
+            .await
+            .unwrap();
 
         let span = Span::new("op1", "project");
         let trace_id = span.trace_id();
@@ -446,14 +440,9 @@ mod tests {
         let mut config = Config::default();
         config.ingest.max_batch_size = 100;
 
-        let mut pipeline = IngestPipeline::new(
-            wal,
-            storage,
-            trace_index.clone(),
-            Arc::new(config),
-        )
-        .await
-        .unwrap();
+        let mut pipeline = IngestPipeline::new(wal, storage, trace_index.clone(), Arc::new(config))
+            .await
+            .unwrap();
 
         let result = pipeline.recover().await.unwrap();
 

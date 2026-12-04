@@ -99,7 +99,13 @@ pub trait WalCoordinatorTrait: Send + Sync {
     async fn promote_replica(&self, shard_id: u32, replica_id: &str) -> Result<()>;
 
     /// Update replica sync status
-    async fn update_replica_sync(&self, shard_id: u32, replica_id: &str, last_sync_ms: i64, lag_ms: i64) -> Result<()>;
+    async fn update_replica_sync(
+        &self,
+        shard_id: u32,
+        replica_id: &str,
+        last_sync_ms: i64,
+        lag_ms: i64,
+    ) -> Result<()>;
 }
 
 /// Redis-based WAL coordinator
@@ -115,16 +121,13 @@ impl WalCoordinator {
     /// Create a new coordinator connected to Redis
     #[instrument(skip_all, fields(redis_url))]
     pub async fn new(redis_url: &str) -> Result<Self> {
-        let client = redis::Client::open(redis_url).map_err(|e| {
-            Error::Internal(format!("Failed to create Redis client: {}", e))
-        })?;
+        let client = redis::Client::open(redis_url)
+            .map_err(|e| Error::Internal(format!("Failed to create Redis client: {}", e)))?;
 
         let conn = client
             .get_multiplexed_async_connection()
             .await
-            .map_err(|e| {
-                Error::Internal(format!("Failed to connect to Redis: {}", e))
-            })?;
+            .map_err(|e| Error::Internal(format!("Failed to connect to Redis: {}", e)))?;
 
         info!("Connected to Redis for WAL coordination");
 
@@ -135,10 +138,7 @@ impl WalCoordinator {
     }
 
     /// Start background heartbeat task for a node
-    pub fn start_heartbeat_task(
-        self: Arc<Self>,
-        node_id: String,
-    ) -> tokio::task::JoinHandle<()> {
+    pub fn start_heartbeat_task(self: Arc<Self>, node_id: String) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(self.heartbeat_interval);
             loop {
@@ -155,9 +155,10 @@ impl WalCoordinator {
         let meta_key = format!("{}:{}", FILE_META_PREFIX, key);
         let mut conn = self.conn.write().await;
 
-        let data: Option<HashMap<String, String>> = conn.hgetall(&meta_key).await.map_err(|e| {
-            Error::Internal(format!("Redis HGETALL failed: {}", e))
-        })?;
+        let data: Option<HashMap<String, String>> = conn
+            .hgetall(&meta_key)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis HGETALL failed: {}", e)))?;
 
         match data {
             Some(map) if !map.is_empty() => {
@@ -192,16 +193,18 @@ impl WalCoordinatorTrait for WalCoordinator {
         let mut conn = self.conn.write().await;
 
         // Add to nodes set
-        let _: () = conn.sadd(NODES_SET, node_id).await.map_err(|e| {
-            Error::Internal(format!("Redis SADD failed: {}", e))
-        })?;
+        let _: () = conn
+            .sadd(NODES_SET, node_id)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis SADD failed: {}", e)))?;
 
         // Set initial heartbeat
         let heartbeat_key = format!("{}:{}", NODE_HEARTBEAT_PREFIX, node_id);
         let now = Utc::now().timestamp_millis();
-        let _: () = conn.set(&heartbeat_key, now).await.map_err(|e| {
-            Error::Internal(format!("Redis SET failed: {}", e))
-        })?;
+        let _: () = conn
+            .set(&heartbeat_key, now)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis SET failed: {}", e)))?;
 
         info!(node_id = %node_id, "Node registered with coordinator");
         Ok(())
@@ -212,15 +215,17 @@ impl WalCoordinatorTrait for WalCoordinator {
         let mut conn = self.conn.write().await;
 
         // Remove from nodes set
-        let _: () = conn.srem(NODES_SET, node_id).await.map_err(|e| {
-            Error::Internal(format!("Redis SREM failed: {}", e))
-        })?;
+        let _: () = conn
+            .srem(NODES_SET, node_id)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis SREM failed: {}", e)))?;
 
         // Remove heartbeat
         let heartbeat_key = format!("{}:{}", NODE_HEARTBEAT_PREFIX, node_id);
-        let _: () = conn.del(&heartbeat_key).await.map_err(|e| {
-            Error::Internal(format!("Redis DEL failed: {}", e))
-        })?;
+        let _: () = conn
+            .del(&heartbeat_key)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis DEL failed: {}", e)))?;
 
         info!(node_id = %node_id, "Node unregistered from coordinator");
         Ok(())
@@ -231,9 +236,10 @@ impl WalCoordinatorTrait for WalCoordinator {
         let mut conn = self.conn.write().await;
         let seq_key = format!("{}:{}", NODE_SEQ_PREFIX, node_id);
 
-        let seq: Option<u64> = conn.get(&seq_key).await.map_err(|e| {
-            Error::Internal(format!("Redis GET failed: {}", e))
-        })?;
+        let seq: Option<u64> = conn
+            .get(&seq_key)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis GET failed: {}", e)))?;
 
         Ok(seq)
     }
@@ -247,9 +253,7 @@ impl WalCoordinatorTrait for WalCoordinator {
         let _: () = conn
             .zadd(FILES_ZSET, &meta.key, score)
             .await
-            .map_err(|e| {
-                Error::Internal(format!("Redis ZADD failed: {}", e))
-            })?;
+            .map_err(|e| Error::Internal(format!("Redis ZADD failed: {}", e)))?;
 
         // Store metadata
         let meta_key = format!("{}:{}", FILE_META_PREFIX, meta.key);
@@ -259,21 +263,23 @@ impl WalCoordinatorTrait for WalCoordinator {
                 &[
                     ("node_id", meta.node_id.as_str()),
                     ("key", meta.key.as_str()),
-                    ("created_at", &meta.created_at.timestamp_millis().to_string()),
+                    (
+                        "created_at",
+                        &meta.created_at.timestamp_millis().to_string(),
+                    ),
                     ("span_count", &meta.span_count.to_string()),
                     ("size_bytes", &meta.size_bytes.to_string()),
                 ],
             )
             .await
-            .map_err(|e| {
-                Error::Internal(format!("Redis HSET failed: {}", e))
-            })?;
+            .map_err(|e| Error::Internal(format!("Redis HSET failed: {}", e)))?;
 
         // Update node sequence
         let seq_key = format!("{}:{}", NODE_SEQ_PREFIX, meta.node_id);
-        let _: () = conn.incr(&seq_key, 1u64).await.map_err(|e| {
-            Error::Internal(format!("Redis INCR failed: {}", e))
-        })?;
+        let _: () = conn
+            .incr(&seq_key, 1u64)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis INCR failed: {}", e)))?;
 
         debug!(key = %meta.key, "WAL file registered");
         Ok(())
@@ -284,15 +290,17 @@ impl WalCoordinatorTrait for WalCoordinator {
         let mut conn = self.conn.write().await;
 
         // Remove from sorted set
-        let _: () = conn.zrem(FILES_ZSET, key).await.map_err(|e| {
-            Error::Internal(format!("Redis ZREM failed: {}", e))
-        })?;
+        let _: () = conn
+            .zrem(FILES_ZSET, key)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis ZREM failed: {}", e)))?;
 
         // Remove metadata
         let meta_key = format!("{}:{}", FILE_META_PREFIX, key);
-        let _: () = conn.del(&meta_key).await.map_err(|e| {
-            Error::Internal(format!("Redis DEL failed: {}", e))
-        })?;
+        let _: () = conn
+            .del(&meta_key)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis DEL failed: {}", e)))?;
 
         debug!(key = %key, "WAL file removed from coordinator");
         Ok(())
@@ -306,9 +314,7 @@ impl WalCoordinatorTrait for WalCoordinator {
         let keys: Vec<String> = conn
             .zrange(FILES_ZSET, 0, -1)
             .await
-            .map_err(|e| {
-                Error::Internal(format!("Redis ZRANGE failed: {}", e))
-            })?;
+            .map_err(|e| Error::Internal(format!("Redis ZRANGE failed: {}", e)))?;
 
         drop(conn); // Release lock for parallel metadata fetches
 
@@ -331,9 +337,7 @@ impl WalCoordinatorTrait for WalCoordinator {
         let keys: Vec<String> = conn
             .zrangebyscore(FILES_ZSET, 0f64, cutoff_score)
             .await
-            .map_err(|e| {
-                Error::Internal(format!("Redis ZRANGEBYSCORE failed: {}", e))
-            })?;
+            .map_err(|e| Error::Internal(format!("Redis ZRANGEBYSCORE failed: {}", e)))?;
 
         drop(conn);
 
@@ -353,9 +357,10 @@ impl WalCoordinatorTrait for WalCoordinator {
 
         let heartbeat_key = format!("{}:{}", NODE_HEARTBEAT_PREFIX, node_id);
         let now = Utc::now().timestamp_millis();
-        let _: () = conn.set(&heartbeat_key, now).await.map_err(|e| {
-            Error::Internal(format!("Redis SET failed: {}", e))
-        })?;
+        let _: () = conn
+            .set(&heartbeat_key, now)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis SET failed: {}", e)))?;
 
         Ok(())
     }
@@ -364,9 +369,10 @@ impl WalCoordinatorTrait for WalCoordinator {
     async fn list_active_nodes(&self) -> Result<Vec<String>> {
         let mut conn = self.conn.write().await;
 
-        let nodes: Vec<String> = conn.smembers(NODES_SET).await.map_err(|e| {
-            Error::Internal(format!("Redis SMEMBERS failed: {}", e))
-        })?;
+        let nodes: Vec<String> = conn
+            .smembers(NODES_SET)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis SMEMBERS failed: {}", e)))?;
 
         let now = Utc::now().timestamp_millis();
         let timeout_ms = NODE_TIMEOUT.as_millis() as i64;
@@ -374,10 +380,10 @@ impl WalCoordinatorTrait for WalCoordinator {
         let mut active = Vec::new();
         for node_id in nodes {
             let heartbeat_key = format!("{}:{}", NODE_HEARTBEAT_PREFIX, node_id);
-            let last_heartbeat: Option<i64> =
-                conn.get(&heartbeat_key).await.map_err(|e| {
-                    Error::Internal(format!("Redis GET failed: {}", e))
-                })?;
+            let last_heartbeat: Option<i64> = conn
+                .get(&heartbeat_key)
+                .await
+                .map_err(|e| Error::Internal(format!("Redis GET failed: {}", e)))?;
 
             if let Some(ts) = last_heartbeat {
                 if now - ts < timeout_ms {
@@ -399,14 +405,22 @@ impl WalCoordinatorTrait for WalCoordinator {
 
         // Add to shard's replicas set
         let replicas_key = format!("{}:{}", SHARD_REPLICAS_PREFIX, info.shard_id);
-        let _: () = conn.sadd(&replicas_key, &info.replica_id).await.map_err(|e| {
-            Error::Internal(format!("Redis SADD failed: {}", e))
-        })?;
+        let _: () = conn
+            .sadd(&replicas_key, &info.replica_id)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis SADD failed: {}", e)))?;
 
         // Store replica metadata
-        let meta_key = format!("{}:{}:{}", REPLICA_META_PREFIX, info.shard_id, info.replica_id);
+        let meta_key = format!(
+            "{}:{}:{}",
+            REPLICA_META_PREFIX, info.shard_id, info.replica_id
+        );
         let shard_id_str = info.shard_id.to_string();
-        let is_primary_str = if info.is_primary { "1".to_string() } else { "0".to_string() };
+        let is_primary_str = if info.is_primary {
+            "1".to_string()
+        } else {
+            "0".to_string()
+        };
         let last_sync_str = info.last_sync_ms.to_string();
         let lag_str = info.lag_ms.to_string();
         let _: () = conn
@@ -422,9 +436,7 @@ impl WalCoordinatorTrait for WalCoordinator {
                 ],
             )
             .await
-            .map_err(|e| {
-                Error::Internal(format!("Redis HSET failed: {}", e))
-            })?;
+            .map_err(|e| Error::Internal(format!("Redis HSET failed: {}", e)))?;
 
         info!(
             shard_id = info.shard_id,
@@ -441,15 +453,17 @@ impl WalCoordinatorTrait for WalCoordinator {
 
         // Remove from shard's replicas set
         let replicas_key = format!("{}:{}", SHARD_REPLICAS_PREFIX, shard_id);
-        let _: () = conn.srem(&replicas_key, replica_id).await.map_err(|e| {
-            Error::Internal(format!("Redis SREM failed: {}", e))
-        })?;
+        let _: () = conn
+            .srem(&replicas_key, replica_id)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis SREM failed: {}", e)))?;
 
         // Remove metadata
         let meta_key = format!("{}:{}:{}", REPLICA_META_PREFIX, shard_id, replica_id);
-        let _: () = conn.del(&meta_key).await.map_err(|e| {
-            Error::Internal(format!("Redis DEL failed: {}", e))
-        })?;
+        let _: () = conn
+            .del(&meta_key)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis DEL failed: {}", e)))?;
 
         info!(shard_id = shard_id, replica_id = %replica_id, "Unregistered shard replica");
         Ok(())
@@ -460,16 +474,18 @@ impl WalCoordinatorTrait for WalCoordinator {
         let mut conn = self.conn.write().await;
 
         let replicas_key = format!("{}:{}", SHARD_REPLICAS_PREFIX, shard_id);
-        let replica_ids: Vec<String> = conn.smembers(&replicas_key).await.map_err(|e| {
-            Error::Internal(format!("Redis SMEMBERS failed: {}", e))
-        })?;
+        let replica_ids: Vec<String> = conn
+            .smembers(&replicas_key)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis SMEMBERS failed: {}", e)))?;
 
         let mut replicas = Vec::with_capacity(replica_ids.len());
         for replica_id in replica_ids {
             let meta_key = format!("{}:{}:{}", REPLICA_META_PREFIX, shard_id, replica_id);
-            let data: Option<HashMap<String, String>> = conn.hgetall(&meta_key).await.map_err(|e| {
-                Error::Internal(format!("Redis HGETALL failed: {}", e))
-            })?;
+            let data: Option<HashMap<String, String>> = conn
+                .hgetall(&meta_key)
+                .await
+                .map_err(|e| Error::Internal(format!("Redis HGETALL failed: {}", e)))?;
 
             if let Some(map) = data {
                 if !map.is_empty() {
@@ -478,7 +494,10 @@ impl WalCoordinatorTrait for WalCoordinator {
                         replica_id: map.get("replica_id").cloned().unwrap_or_default(),
                         node_id: map.get("node_id").cloned().unwrap_or_default(),
                         is_primary: map.get("is_primary").map(|s| s == "1").unwrap_or(false),
-                        last_sync_ms: map.get("last_sync_ms").and_then(|s| s.parse().ok()).unwrap_or(0),
+                        last_sync_ms: map
+                            .get("last_sync_ms")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
                         lag_ms: map.get("lag_ms").and_then(|s| s.parse().ok()).unwrap_or(0),
                     };
                     replicas.push(info);
@@ -495,17 +514,19 @@ impl WalCoordinatorTrait for WalCoordinator {
 
         // Get all replicas for this shard
         let replicas_key = format!("{}:{}", SHARD_REPLICAS_PREFIX, shard_id);
-        let replica_ids: Vec<String> = conn.smembers(&replicas_key).await.map_err(|e| {
-            Error::Internal(format!("Redis SMEMBERS failed: {}", e))
-        })?;
+        let replica_ids: Vec<String> = conn
+            .smembers(&replicas_key)
+            .await
+            .map_err(|e| Error::Internal(format!("Redis SMEMBERS failed: {}", e)))?;
 
         // Demote current primary(s) and promote the specified replica
         for rid in &replica_ids {
             let meta_key = format!("{}:{}:{}", REPLICA_META_PREFIX, shard_id, rid);
             let is_primary = if rid == replica_id { "1" } else { "0" };
-            let _: () = conn.hset(&meta_key, "is_primary", is_primary).await.map_err(|e| {
-                Error::Internal(format!("Redis HSET failed: {}", e))
-            })?;
+            let _: () = conn
+                .hset(&meta_key, "is_primary", is_primary)
+                .await
+                .map_err(|e| Error::Internal(format!("Redis HSET failed: {}", e)))?;
         }
 
         info!(shard_id = shard_id, replica_id = %replica_id, "Promoted replica to primary");
@@ -513,7 +534,13 @@ impl WalCoordinatorTrait for WalCoordinator {
     }
 
     #[instrument(skip(self))]
-    async fn update_replica_sync(&self, shard_id: u32, replica_id: &str, last_sync_ms: i64, lag_ms: i64) -> Result<()> {
+    async fn update_replica_sync(
+        &self,
+        shard_id: u32,
+        replica_id: &str,
+        last_sync_ms: i64,
+        lag_ms: i64,
+    ) -> Result<()> {
         let mut conn = self.conn.write().await;
 
         let meta_key = format!("{}:{}:{}", REPLICA_META_PREFIX, shard_id, replica_id);
@@ -526,9 +553,7 @@ impl WalCoordinatorTrait for WalCoordinator {
                 ],
             )
             .await
-            .map_err(|e| {
-                Error::Internal(format!("Redis HSET failed: {}", e))
-            })?;
+            .map_err(|e| Error::Internal(format!("Redis HSET failed: {}", e)))?;
 
         debug!(shard_id = shard_id, replica_id = %replica_id, lag_ms = lag_ms, "Updated replica sync status");
         Ok(())
@@ -602,7 +627,11 @@ impl WalCoordinatorTrait for MockWalCoordinator {
 
     async fn list_expired_files(&self, cutoff: DateTime<Utc>) -> Result<Vec<WalFileMeta>> {
         let files = self.files.read().await;
-        Ok(files.iter().filter(|f| f.created_at < cutoff).cloned().collect())
+        Ok(files
+            .iter()
+            .filter(|f| f.created_at < cutoff)
+            .cloned()
+            .collect())
     }
 
     async fn heartbeat(&self, node_id: &str) -> Result<()> {
@@ -654,10 +683,19 @@ impl WalCoordinatorTrait for MockWalCoordinator {
         Ok(())
     }
 
-    async fn update_replica_sync(&self, shard_id: u32, replica_id: &str, last_sync_ms: i64, lag_ms: i64) -> Result<()> {
+    async fn update_replica_sync(
+        &self,
+        shard_id: u32,
+        replica_id: &str,
+        last_sync_ms: i64,
+        lag_ms: i64,
+    ) -> Result<()> {
         let mut replicas = self.replicas.write().await;
         if let Some(shard_replicas) = replicas.get_mut(&shard_id) {
-            if let Some(replica) = shard_replicas.iter_mut().find(|r| r.replica_id == replica_id) {
+            if let Some(replica) = shard_replicas
+                .iter_mut()
+                .find(|r| r.replica_id == replica_id)
+            {
                 replica.last_sync_ms = last_sync_ms;
                 replica.lag_ms = lag_ms;
             }

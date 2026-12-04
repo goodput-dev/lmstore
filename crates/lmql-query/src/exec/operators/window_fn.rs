@@ -16,7 +16,10 @@ use std::collections::{HashMap, HashSet};
 use async_trait::async_trait;
 use lmql_core::Result;
 
-use crate::ast::{AggregateKind, Expr, FrameBound, Projection, SortKey, SortOrder, WindowFrame, WindowFunctionExpr, WindowFunctionKind};
+use crate::ast::{
+    AggregateKind, Expr, FrameBound, Projection, SortKey, SortOrder, WindowFrame,
+    WindowFunctionExpr, WindowFunctionKind,
+};
 use crate::exec::eval::Evaluator;
 use crate::exec::operators::{compare_values, Operator, OperatorStats, OperatorTimer};
 use crate::exec::{Row, Value};
@@ -70,7 +73,8 @@ impl WindowFunctionOperator {
         self.timer.start();
 
         // Find all window function expressions in projections
-        let window_exprs: Vec<(usize, &WindowFunctionExpr)> = self.projections
+        let window_exprs: Vec<(usize, &WindowFunctionExpr)> = self
+            .projections
             .iter()
             .enumerate()
             .filter_map(|(idx, proj)| {
@@ -128,20 +132,25 @@ impl WindowFunctionOperator {
         }
 
         // Now evaluate non-window projections
-        let final_rows: Vec<Row> = output_rows.iter().map(|row| {
-            let mut new_row = Row::new();
-            for proj in &self.projections {
-                let value = if let Expr::WindowFunction(_) = &proj.expr {
-                    // Already computed
-                    row.get(&Cow::Owned(proj.output_name())).cloned().unwrap_or(Value::Null)
-                } else {
-                    // Evaluate non-window expression
-                    self.evaluate_projection_row(&proj.expr, row)
-                };
-                new_row.insert(Cow::Owned(proj.output_name()), value);
-            }
-            new_row
-        }).collect();
+        let final_rows: Vec<Row> = output_rows
+            .iter()
+            .map(|row| {
+                let mut new_row = Row::new();
+                for proj in &self.projections {
+                    let value = if let Expr::WindowFunction(_) = &proj.expr {
+                        // Already computed
+                        row.get(&Cow::Owned(proj.output_name()))
+                            .cloned()
+                            .unwrap_or(Value::Null)
+                    } else {
+                        // Evaluate non-window expression
+                        self.evaluate_projection_row(&proj.expr, row)
+                    };
+                    new_row.insert(Cow::Owned(proj.output_name()), value);
+                }
+                new_row
+            })
+            .collect();
 
         self.output_rows = Some(final_rows);
         self.timer.stop();
@@ -180,8 +189,8 @@ impl WindowFunctionOperator {
         let mut sorted = indices.to_vec();
 
         // Parse ORDER BY from JSON
-        let order_by: Vec<SortKey> = serde_json::from_value(wf_expr.order_by_json.clone())
-            .unwrap_or_default();
+        let order_by: Vec<SortKey> =
+            serde_json::from_value(wf_expr.order_by_json.clone()).unwrap_or_default();
 
         if order_by.is_empty() {
             return sorted;
@@ -216,9 +225,7 @@ impl WindowFunctionOperator {
         let partition_size = sorted_partition.len();
 
         match &wf_expr.function {
-            WindowFunctionKind::RowNumber => {
-                Value::Int((pos + 1) as i64)
-            }
+            WindowFunctionKind::RowNumber => Value::Int((pos + 1) as i64),
 
             WindowFunctionKind::Rank => {
                 // Rank = 1 + number of rows strictly preceding
@@ -226,7 +233,8 @@ impl WindowFunctionOperator {
                 let rank = sorted_partition[..pos]
                     .iter()
                     .filter(|&&idx| self.get_order_key(wf_expr, idx) != current_order)
-                    .count() + 1;
+                    .count()
+                    + 1;
                 Value::Int(rank as i64)
             }
 
@@ -244,7 +252,8 @@ impl WindowFunctionOperator {
             }
 
             WindowFunctionKind::Ntile(n) => {
-                let bucket = ((pos as f64 / partition_size as f64) * (*n as f64)).floor() as i64 + 1;
+                let bucket =
+                    ((pos as f64 / partition_size as f64) * (*n as f64)).floor() as i64 + 1;
                 Value::Int(bucket.min(*n as i64))
             }
 
@@ -305,8 +314,8 @@ impl WindowFunctionOperator {
 
     /// Get ORDER BY key for a row
     fn get_order_key(&self, wf_expr: &WindowFunctionExpr, row_idx: usize) -> String {
-        let order_by: Vec<SortKey> = serde_json::from_value(wf_expr.order_by_json.clone())
-            .unwrap_or_default();
+        let order_by: Vec<SortKey> =
+            serde_json::from_value(wf_expr.order_by_json.clone()).unwrap_or_default();
 
         order_by
             .iter()
@@ -449,20 +458,18 @@ impl WindowFunctionOperator {
                     Value::Null
                 }
             }
-            AggregateKind::Min => {
-                values.iter()
-                    .filter(|v| !matches!(v, Value::Null))
-                    .min_by(|a, b| compare_values(a, b))
-                    .cloned()
-                    .unwrap_or(Value::Null)
-            }
-            AggregateKind::Max => {
-                values.iter()
-                    .filter(|v| !matches!(v, Value::Null))
-                    .max_by(|a, b| compare_values(a, b))
-                    .cloned()
-                    .unwrap_or(Value::Null)
-            }
+            AggregateKind::Min => values
+                .iter()
+                .filter(|v| !matches!(v, Value::Null))
+                .min_by(|a, b| compare_values(a, b))
+                .cloned()
+                .unwrap_or(Value::Null),
+            AggregateKind::Max => values
+                .iter()
+                .filter(|v| !matches!(v, Value::Null))
+                .max_by(|a, b| compare_values(a, b))
+                .cloned()
+                .unwrap_or(Value::Null),
             _ => Value::Null, // Other aggregates not commonly used with window frames
         }
     }
@@ -470,16 +477,14 @@ impl WindowFunctionOperator {
     /// Evaluate an expression against a row (simplified evaluator for projections)
     fn evaluate_projection_row(&self, expr: &Expr, row: &Row) -> Value {
         match expr {
-            Expr::Literal(lit) => {
-                match &lit.kind {
-                    crate::ast::LiteralKind::Null => Value::Null,
-                    crate::ast::LiteralKind::Bool(b) => Value::Bool(*b),
-                    crate::ast::LiteralKind::Int(n) => Value::Int(*n),
-                    crate::ast::LiteralKind::Float(f) => Value::Float(*f),
-                    crate::ast::LiteralKind::String(s) => Value::String(s.clone()),
-                    crate::ast::LiteralKind::Duration(d) => Value::Duration(*d),
-                }
-            }
+            Expr::Literal(lit) => match &lit.kind {
+                crate::ast::LiteralKind::Null => Value::Null,
+                crate::ast::LiteralKind::Bool(b) => Value::Bool(*b),
+                crate::ast::LiteralKind::Int(n) => Value::Int(*n),
+                crate::ast::LiteralKind::Float(f) => Value::Float(*f),
+                crate::ast::LiteralKind::String(s) => Value::String(s.clone()),
+                crate::ast::LiteralKind::Duration(d) => Value::Duration(*d),
+            },
             Expr::FieldRef(field) => {
                 // Look up in row
                 let field_name = field.parts.join(".");
@@ -537,8 +542,10 @@ impl Operator for WindowFunctionOperator {
             rows_in: self.rows_in,
             rows_out: self.rows_out,
             elapsed: self.timer.elapsed(),
-            details: Some(format!("{} window functions",
-                self.projections.iter()
+            details: Some(format!(
+                "{} window functions",
+                self.projections
+                    .iter()
                     .filter(|p| matches!(p.expr, Expr::WindowFunction(_)))
                     .count()
             )),
@@ -578,7 +585,10 @@ mod tests {
 
     impl MockOperator {
         fn new(batches: Vec<Vec<Row>>) -> Self {
-            Self { batches, position: 0 }
+            Self {
+                batches,
+                position: 0,
+            }
         }
     }
 
@@ -597,9 +607,18 @@ mod tests {
     #[tokio::test]
     async fn test_row_number() {
         let rows = vec![
-            make_row(vec![("name", Value::String("a".into())), ("val", Value::Int(1))]),
-            make_row(vec![("name", Value::String("a".into())), ("val", Value::Int(2))]),
-            make_row(vec![("name", Value::String("b".into())), ("val", Value::Int(3))]),
+            make_row(vec![
+                ("name", Value::String("a".into())),
+                ("val", Value::Int(1)),
+            ]),
+            make_row(vec![
+                ("name", Value::String("a".into())),
+                ("val", Value::Int(2)),
+            ]),
+            make_row(vec![
+                ("name", Value::String("b".into())),
+                ("val", Value::Int(3)),
+            ]),
         ];
 
         let input = Box::new(MockOperator::new(vec![rows]));
@@ -608,11 +627,15 @@ mod tests {
         let wf = WindowFunctionExpr::new(
             WindowFunctionKind::RowNumber,
             vec![],
-            vec![Expr::FieldRef(FieldRef::new(vec!["name".to_string()], Span::default()))],
+            vec![Expr::FieldRef(FieldRef::new(
+                vec!["name".to_string()],
+                Span::default(),
+            ))],
             serde_json::to_value(vec![SortKey {
                 expr: Expr::FieldRef(FieldRef::new(vec!["val".to_string()], Span::default())),
                 order: SortOrder::Ascending,
-            }]).unwrap(),
+            }])
+            .unwrap(),
             None,
             Span::default(),
         );

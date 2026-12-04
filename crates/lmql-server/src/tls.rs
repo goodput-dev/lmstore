@@ -51,8 +51,8 @@ pub type TlsResult<T> = Result<T, TlsError>;
 fn load_certs(path: &Path) -> TlsResult<Vec<CertificateDer<'static>>> {
     let file = File::open(path)?;
     let mut reader = BufReader::new(file);
-    let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut reader)
-        .collect::<Result<Vec<_>, _>>()?;
+    let certs: Vec<CertificateDer<'static>> =
+        rustls_pemfile::certs(&mut reader).collect::<Result<Vec<_>, _>>()?;
 
     if certs.is_empty() {
         return Err(TlsError::NoCertificates);
@@ -120,10 +120,9 @@ pub fn build_server_config(config: &TlsConfig) -> TlsResult<ServerConfig> {
             root_store.add(cert)?;
         }
 
-        let client_verifier =
-            rustls::server::WebPkiClientVerifier::builder(Arc::new(root_store))
-                .build()
-                .map_err(|e| TlsError::VerifierBuilder(e.to_string()))?;
+        let client_verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(root_store))
+            .build()
+            .map_err(|e| TlsError::VerifierBuilder(e.to_string()))?;
 
         ServerConfig::builder()
             .with_client_cert_verifier(client_verifier)

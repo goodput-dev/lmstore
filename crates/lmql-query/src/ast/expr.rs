@@ -117,7 +117,13 @@ impl Expr {
 
     /// Check if this is a literal null
     pub fn is_null_literal(&self) -> bool {
-        matches!(self, Expr::Literal(Literal { kind: LiteralKind::Null, .. }))
+        matches!(
+            self,
+            Expr::Literal(Literal {
+                kind: LiteralKind::Null,
+                ..
+            })
+        )
     }
 
     /// Create an exists expression

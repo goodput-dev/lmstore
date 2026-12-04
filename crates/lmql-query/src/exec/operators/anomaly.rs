@@ -107,11 +107,8 @@ impl AnomalyOperator {
         self.mean = sum / values.len() as f64;
 
         // Compute standard deviation
-        let variance: f64 = values
-            .iter()
-            .map(|v| (v - self.mean).powi(2))
-            .sum::<f64>()
-            / values.len() as f64;
+        let variance: f64 =
+            values.iter().map(|v| (v - self.mean).powi(2)).sum::<f64>() / values.len() as f64;
         self.stddev = variance.sqrt();
 
         // Avoid division by zero

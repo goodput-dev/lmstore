@@ -148,12 +148,12 @@ impl SpanGenerator {
     /// Generate a single trace with proper parent-child relationships
     pub fn generate_trace(&mut self) -> Vec<Span> {
         let trace_id = self.random_trace_id();
-        let span_count = self.rng.gen_range(
-            self.config.spans_per_trace_range.0..=self.config.spans_per_trace_range.1,
-        );
-        let max_depth = self.rng.gen_range(
-            self.config.trace_depth_range.0..=self.config.trace_depth_range.1,
-        );
+        let span_count = self
+            .rng
+            .gen_range(self.config.spans_per_trace_range.0..=self.config.spans_per_trace_range.1);
+        let max_depth = self
+            .rng
+            .gen_range(self.config.trace_depth_range.0..=self.config.trace_depth_range.1);
 
         let base_time = Utc::now() - Duration::hours(self.rng.gen_range(0..24));
         let mut spans = Vec::with_capacity(span_count);
@@ -267,9 +267,9 @@ impl SpanGenerator {
     }
 
     fn generate_attributes(&mut self) -> HashMap<String, AttributeValue> {
-        let count = self.rng.gen_range(
-            self.config.attribute_count_range.0..=self.config.attribute_count_range.1,
-        );
+        let count = self
+            .rng
+            .gen_range(self.config.attribute_count_range.0..=self.config.attribute_count_range.1);
         let mut attrs = HashMap::new();
 
         for i in 0..count {
@@ -324,7 +324,9 @@ impl SpanGenerator {
             ];
             attrs.insert(
                 "error_message".to_string(),
-                AttributeValue::String(error_messages[self.rng.gen_range(0..error_messages.len())].to_string()),
+                AttributeValue::String(
+                    error_messages[self.rng.gen_range(0..error_messages.len())].to_string(),
+                ),
             );
         }
 

@@ -274,8 +274,7 @@ impl Manifest {
 
     /// Deserialize manifest from rkyv bytes
     pub fn deserialize(data: &[u8]) -> Result<Self> {
-        let wire = WireManifest::from_bytes(data)
-            .map_err(|e| Error::Serialization(e))?;
+        let wire = WireManifest::from_bytes(data).map_err(|e| Error::Serialization(e))?;
 
         if wire.format_version != MANIFEST_FORMAT_VERSION {
             return Err(Error::Serialization(format!(
@@ -288,7 +287,9 @@ impl Manifest {
             .segments
             .into_iter()
             .map(|ws| {
-                let id = ws.id.parse::<uuid::Uuid>()
+                let id = ws
+                    .id
+                    .parse::<uuid::Uuid>()
                     .map(SegmentId::from_uuid)
                     .unwrap_or_else(|_| SegmentId::new());
 
@@ -683,8 +684,10 @@ mod tests {
 
         // Verify persistence
         let current_data = storage.get(&Manifest::current_key()).await.unwrap();
-        let current_version: u64 =
-            String::from_utf8(current_data.to_vec()).unwrap().parse().unwrap();
+        let current_version: u64 = String::from_utf8(current_data.to_vec())
+            .unwrap()
+            .parse()
+            .unwrap();
         assert_eq!(current_version, 1);
     }
 
@@ -721,8 +724,14 @@ mod tests {
         let id1 = SegmentId::new();
         let id2 = SegmentId::new();
 
-        manager.commit_segment(create_test_entry(id1)).await.unwrap();
-        manager.commit_segment(create_test_entry(id2)).await.unwrap();
+        manager
+            .commit_segment(create_test_entry(id1))
+            .await
+            .unwrap();
+        manager
+            .commit_segment(create_test_entry(id2))
+            .await
+            .unwrap();
 
         assert_eq!(manager.current().await.segment_count(), 2);
 

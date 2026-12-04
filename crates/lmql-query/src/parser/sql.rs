@@ -126,9 +126,7 @@ impl SqlParser {
         if has_aggregates || !group_by.is_empty() {
             let agg_projections: Vec<AggregateProjection> = aggregates
                 .into_iter()
-                .map(|(alias, expr)| {
-                    AggregateProjection::new(expr, alias, Span::default())
-                })
+                .map(|(alias, expr)| AggregateProjection::new(expr, alias, Span::default()))
                 .collect();
 
             if !agg_projections.is_empty() || !group_by.is_empty() {
@@ -173,9 +171,10 @@ impl SqlParser {
             // Insert select at the appropriate position
             // If we have summarize, select goes after it (to project the results)
             // Otherwise, it can be anywhere (but we'll put it last before sort/limit)
-            let insert_pos = stages.iter().position(|s| {
-                matches!(s, Stage::Sort(_) | Stage::Limit(_))
-            }).unwrap_or(stages.len());
+            let insert_pos = stages
+                .iter()
+                .position(|s| matches!(s, Stage::Sort(_) | Stage::Limit(_)))
+                .unwrap_or(stages.len());
             stages.insert(insert_pos, Stage::Select(select));
         }
 
@@ -237,7 +236,12 @@ impl SqlParser {
         let right_query_json = serde_json::to_value(&right_query)
             .map_err(|e| self.error(format!("failed to serialize set operation query: {}", e)))?;
 
-        Ok(Some(SetOperation::new(op_type, all, right_query_json, span)))
+        Ok(Some(SetOperation::new(
+            op_type,
+            all,
+            right_query_json,
+            span,
+        )))
     }
 
     /// Parse WITH clause (Common Table Expressions)
@@ -315,7 +319,9 @@ impl SqlParser {
     }
 
     /// Parse select list, separating regular projections from aggregates
-    fn parse_select_list(&mut self) -> Result<(Vec<Projection>, Vec<(String, AggregateExpr)>, bool), ParseError> {
+    fn parse_select_list(
+        &mut self,
+    ) -> Result<(Vec<Projection>, Vec<(String, AggregateExpr)>, bool), ParseError> {
         let mut projections = Vec::new();
         let mut aggregates = Vec::new();
         let mut has_aggregates = false;
@@ -481,12 +487,15 @@ impl SqlParser {
                     "count_distinct".to_string()
                 };
 
-                return Ok((alias, AggregateExpr {
-                    kind: AggregateKind::CountDistinct,
-                    arg: Some(Box::new(expr)),
-                    distinct: true,
-                    span: Span::merge(start, self.previous_span()),
-                }));
+                return Ok((
+                    alias,
+                    AggregateExpr {
+                        kind: AggregateKind::CountDistinct,
+                        arg: Some(Box::new(expr)),
+                        distinct: true,
+                        span: Span::merge(start, self.previous_span()),
+                    },
+                ));
             }
 
             Some(Box::new(expr))
@@ -512,12 +521,15 @@ impl SqlParser {
             }
         };
 
-        Ok((alias, AggregateExpr {
-            kind,
-            arg,
-            distinct: false,
-            span: Span::merge(start, self.previous_span()),
-        }))
+        Ok((
+            alias,
+            AggregateExpr {
+                kind,
+                arg,
+                distinct: false,
+                span: Span::merge(start, self.previous_span()),
+            },
+        ))
     }
 
     /// Parse source (spans, traces, csv, parquet, or named table)
@@ -591,7 +603,9 @@ impl SqlParser {
 
     /// Parse a table reference with optional alias and JOINs
     /// Returns (source, alias, joins)
-    fn parse_table_ref_with_joins(&mut self) -> Result<(Source, Option<String>, Vec<JoinClause>), ParseError> {
+    fn parse_table_ref_with_joins(
+        &mut self,
+    ) -> Result<(Source, Option<String>, Vec<JoinClause>), ParseError> {
         // Parse the initial source
         let source = self.parse_source()?;
 
@@ -631,9 +645,23 @@ impl SqlParser {
     fn is_clause_keyword(&self, name: &str) -> bool {
         matches!(
             name,
-            "where" | "group" | "having" | "order" | "limit" | "join" | "inner"
-            | "left" | "right" | "full" | "cross" | "natural" | "on" | "using"
-            | "union" | "intersect" | "except"
+            "where"
+                | "group"
+                | "having"
+                | "order"
+                | "limit"
+                | "join"
+                | "inner"
+                | "left"
+                | "right"
+                | "full"
+                | "cross"
+                | "natural"
+                | "on"
+                | "using"
+                | "union"
+                | "intersect"
+                | "except"
         )
     }
 
@@ -698,7 +726,12 @@ impl SqlParser {
         };
 
         let end = self.previous_span();
-        Ok(JoinClause::new(join_type, right, condition, Span::merge(start, end)))
+        Ok(JoinClause::new(
+            join_type,
+            right,
+            condition,
+            Span::merge(start, end),
+        ))
     }
 
     /// Parse the join type (INNER, LEFT, RIGHT, FULL, CROSS)
@@ -1026,11 +1059,7 @@ impl SqlParser {
             };
             self.expect(&TokenKind::Null)?;
             let span = Span::merge(start, self.previous_span());
-            Ok(Expr::IsNull(Box::new(IsNullExpr::new(
-                left,
-                negated,
-                span,
-            ))))
+            Ok(Expr::IsNull(Box::new(IsNullExpr::new(left, negated, span))))
         } else {
             Ok(left)
         }
@@ -1062,7 +1091,10 @@ impl SqlParser {
     fn parse_multiplicative(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_unary()?;
 
-        while self.check(&TokenKind::Star) || self.check(&TokenKind::Slash) || self.check(&TokenKind::Percent) {
+        while self.check(&TokenKind::Star)
+            || self.check(&TokenKind::Slash)
+            || self.check(&TokenKind::Percent)
+        {
             let op = if self.check(&TokenKind::Star) {
                 BinaryOp::Mul
             } else if self.check(&TokenKind::Slash) {
@@ -1264,7 +1296,10 @@ impl SqlParser {
         }
 
         let end = self.previous_span();
-        Ok(Expr::FieldRef(FieldRef::new(parts, Span::merge(start, end))))
+        Ok(Expr::FieldRef(FieldRef::new(
+            parts,
+            Span::merge(start, end),
+        )))
     }
 
     fn parse_function_call(&mut self, name: String, start: Span) -> Result<Expr, ParseError> {
@@ -1497,9 +1532,9 @@ impl SqlParser {
     // ==================== Helper Methods ====================
 
     fn current(&self) -> &Token {
-        self.tokens.get(self.pos).unwrap_or_else(|| {
-            self.tokens.last().expect("empty token stream")
-        })
+        self.tokens
+            .get(self.pos)
+            .unwrap_or_else(|| self.tokens.last().expect("empty token stream"))
     }
 
     fn current_span(&self) -> Span {
@@ -1533,7 +1568,11 @@ impl SqlParser {
             self.advance();
             Ok(())
         } else {
-            Err(self.error(format!("expected '{}', found '{}'", kind, self.current().kind)))
+            Err(self.error(format!(
+                "expected '{}', found '{}'",
+                kind,
+                self.current().kind
+            )))
         }
     }
 
@@ -1586,9 +1625,8 @@ mod tests {
 
     #[test]
     fn test_parse_select_where() {
-        let query = SqlParser::parse(
-            "SELECT span.name FROM spans WHERE span.duration_ms > 100"
-        ).unwrap();
+        let query =
+            SqlParser::parse("SELECT span.name FROM spans WHERE span.duration_ms > 100").unwrap();
         assert_eq!(query.stages.len(), 2);
         assert!(matches!(query.stages[0], Stage::Where(_)));
         assert!(matches!(query.stages[1], Stage::Select(_)));
@@ -1596,20 +1634,25 @@ mod tests {
 
     #[test]
     fn test_parse_select_with_aggregates() {
-        let query = SqlParser::parse(
-            "SELECT COUNT(*) as cnt FROM spans"
-        ).unwrap();
+        let query = SqlParser::parse("SELECT COUNT(*) as cnt FROM spans").unwrap();
         // Should have Summarize and Select stages
-        let has_summarize = query.stages.iter().any(|s| matches!(s, Stage::Summarize(_)));
+        let has_summarize = query
+            .stages
+            .iter()
+            .any(|s| matches!(s, Stage::Summarize(_)));
         assert!(has_summarize);
     }
 
     #[test]
     fn test_parse_select_group_by() {
         let query = SqlParser::parse(
-            "SELECT span.service, COUNT(*) as cnt FROM spans GROUP BY span.service"
-        ).unwrap();
-        let summarize = query.stages.iter().find(|s| matches!(s, Stage::Summarize(_)));
+            "SELECT span.service, COUNT(*) as cnt FROM spans GROUP BY span.service",
+        )
+        .unwrap();
+        let summarize = query
+            .stages
+            .iter()
+            .find(|s| matches!(s, Stage::Summarize(_)));
         assert!(summarize.is_some());
         if let Some(Stage::Summarize(s)) = summarize {
             assert_eq!(s.group_by.len(), 1);
@@ -1620,17 +1663,17 @@ mod tests {
     #[test]
     fn test_parse_select_having() {
         let query = SqlParser::parse(
-            "SELECT span.service, COUNT(*) as cnt FROM spans GROUP BY span.service HAVING cnt > 10"
-        ).unwrap();
+            "SELECT span.service, COUNT(*) as cnt FROM spans GROUP BY span.service HAVING cnt > 10",
+        )
+        .unwrap();
         let has_having = query.stages.iter().any(|s| matches!(s, Stage::Having(_)));
         assert!(has_having);
     }
 
     #[test]
     fn test_parse_select_order_by() {
-        let query = SqlParser::parse(
-            "SELECT span.name FROM spans ORDER BY span.duration_ms DESC"
-        ).unwrap();
+        let query =
+            SqlParser::parse("SELECT span.name FROM spans ORDER BY span.duration_ms DESC").unwrap();
         let sort = query.stages.iter().find(|s| matches!(s, Stage::Sort(_)));
         assert!(sort.is_some());
         if let Some(Stage::Sort(s)) = sort {
@@ -1641,9 +1684,7 @@ mod tests {
 
     #[test]
     fn test_parse_select_limit() {
-        let query = SqlParser::parse(
-            "SELECT span.name FROM spans LIMIT 10"
-        ).unwrap();
+        let query = SqlParser::parse("SELECT span.name FROM spans LIMIT 10").unwrap();
         let limit = query.stages.iter().find(|s| matches!(s, Stage::Limit(_)));
         assert!(limit.is_some());
         if let Some(Stage::Limit(l)) = limit {
@@ -1660,13 +1701,17 @@ mod tests {
              GROUP BY span.service \
              HAVING cnt > 5 \
              ORDER BY cnt DESC \
-             LIMIT 10"
-        ).unwrap();
+             LIMIT 10",
+        )
+        .unwrap();
 
         assert!(matches!(query.source.kind, SourceKind::Spans));
 
         let has_where = query.stages.iter().any(|s| matches!(s, Stage::Where(_)));
-        let has_summarize = query.stages.iter().any(|s| matches!(s, Stage::Summarize(_)));
+        let has_summarize = query
+            .stages
+            .iter()
+            .any(|s| matches!(s, Stage::Summarize(_)));
         let has_having = query.stages.iter().any(|s| matches!(s, Stage::Having(_)));
         let has_sort = query.stages.iter().any(|s| matches!(s, Stage::Sort(_)));
         let has_limit = query.stages.iter().any(|s| matches!(s, Stage::Limit(_)));
@@ -1723,9 +1768,9 @@ mod tests {
 
     #[test]
     fn test_parse_csv_with_where() {
-        let query = SqlParser::parse(
-            "SELECT id, name FROM csv('/data/users.csv') WHERE active = true"
-        ).unwrap();
+        let query =
+            SqlParser::parse("SELECT id, name FROM csv('/data/users.csv') WHERE active = true")
+                .unwrap();
         match &query.source.kind {
             SourceKind::CsvFile { path } => assert_eq!(path, "/data/users.csv"),
             _ => panic!("expected CsvFile source"),
@@ -1742,14 +1787,18 @@ mod tests {
         ).unwrap();
         assert_eq!(query.joins.len(), 1);
         assert_eq!(query.joins[0].join_type, JoinType::Inner);
-        assert!(matches!(&query.joins[0].condition, Some(JoinCondition::On(_))));
+        assert!(matches!(
+            &query.joins[0].condition,
+            Some(JoinCondition::On(_))
+        ));
     }
 
     #[test]
     fn test_parse_left_join() {
         let query = SqlParser::parse(
-            "SELECT * FROM spans LEFT JOIN csv('metadata.csv') ON spans.id = metadata.span_id"
-        ).unwrap();
+            "SELECT * FROM spans LEFT JOIN csv('metadata.csv') ON spans.id = metadata.span_id",
+        )
+        .unwrap();
         assert_eq!(query.joins.len(), 1);
         assert_eq!(query.joins[0].join_type, JoinType::LeftOuter);
     }
@@ -1757,26 +1806,25 @@ mod tests {
     #[test]
     fn test_parse_right_outer_join() {
         let query = SqlParser::parse(
-            "SELECT * FROM spans RIGHT OUTER JOIN users ON spans.user_id = users.id"
-        ).unwrap();
+            "SELECT * FROM spans RIGHT OUTER JOIN users ON spans.user_id = users.id",
+        )
+        .unwrap();
         assert_eq!(query.joins.len(), 1);
         assert_eq!(query.joins[0].join_type, JoinType::RightOuter);
     }
 
     #[test]
     fn test_parse_full_join() {
-        let query = SqlParser::parse(
-            "SELECT * FROM spans FULL JOIN traces ON spans.trace_id = traces.id"
-        ).unwrap();
+        let query =
+            SqlParser::parse("SELECT * FROM spans FULL JOIN traces ON spans.trace_id = traces.id")
+                .unwrap();
         assert_eq!(query.joins.len(), 1);
         assert_eq!(query.joins[0].join_type, JoinType::FullOuter);
     }
 
     #[test]
     fn test_parse_cross_join() {
-        let query = SqlParser::parse(
-            "SELECT * FROM spans CROSS JOIN csv('tags.csv')"
-        ).unwrap();
+        let query = SqlParser::parse("SELECT * FROM spans CROSS JOIN csv('tags.csv')").unwrap();
         assert_eq!(query.joins.len(), 1);
         assert_eq!(query.joins[0].join_type, JoinType::Cross);
         assert!(query.joins[0].condition.is_none());
@@ -1784,9 +1832,7 @@ mod tests {
 
     #[test]
     fn test_parse_join_using() {
-        let query = SqlParser::parse(
-            "SELECT * FROM spans JOIN users USING (user_id)"
-        ).unwrap();
+        let query = SqlParser::parse("SELECT * FROM spans JOIN users USING (user_id)").unwrap();
         assert_eq!(query.joins.len(), 1);
         if let Some(JoinCondition::Using(cols)) = &query.joins[0].condition {
             assert_eq!(cols.len(), 1);
@@ -1798,9 +1844,8 @@ mod tests {
 
     #[test]
     fn test_parse_join_using_multiple_columns() {
-        let query = SqlParser::parse(
-            "SELECT * FROM spans JOIN users USING (user_id, project_id)"
-        ).unwrap();
+        let query =
+            SqlParser::parse("SELECT * FROM spans JOIN users USING (user_id, project_id)").unwrap();
         if let Some(JoinCondition::Using(cols)) = &query.joins[0].condition {
             assert_eq!(cols.len(), 2);
             assert_eq!(cols[0], "user_id");
@@ -1815,8 +1860,9 @@ mod tests {
         let query = SqlParser::parse(
             "SELECT * FROM spans s \
              JOIN csv('users.csv') u ON s.user_id = u.id \
-             LEFT JOIN csv('projects.csv') p ON s.project_id = p.id"
-        ).unwrap();
+             LEFT JOIN csv('projects.csv') p ON s.project_id = p.id",
+        )
+        .unwrap();
         assert_eq!(query.joins.len(), 2);
         assert_eq!(query.joins[0].join_type, JoinType::Inner);
         assert_eq!(query.joins[1].join_type, JoinType::LeftOuter);
@@ -1825,8 +1871,9 @@ mod tests {
     #[test]
     fn test_parse_join_with_alias() {
         let query = SqlParser::parse(
-            "SELECT s.name FROM spans s JOIN csv('users.csv') u ON s.user_id = u.id"
-        ).unwrap();
+            "SELECT s.name FROM spans s JOIN csv('users.csv') u ON s.user_id = u.id",
+        )
+        .unwrap();
         assert_eq!(query.source_alias, Some("s".to_string()));
         assert_eq!(query.joins[0].right.alias, Some("u".to_string()));
     }
@@ -1836,8 +1883,9 @@ mod tests {
         let query = SqlParser::parse(
             "SELECT * FROM spans s \
              JOIN csv('users.csv') u ON s.user_id = u.id \
-             WHERE s.status = 'error'"
-        ).unwrap();
+             WHERE s.status = 'error'",
+        )
+        .unwrap();
         assert_eq!(query.joins.len(), 1);
         assert!(query.stages.iter().any(|s| matches!(s, Stage::Where(_))));
     }
@@ -1850,8 +1898,9 @@ mod tests {
     fn test_parse_in_subquery() {
         let query = SqlParser::parse(
             "SELECT * FROM spans \
-             WHERE trace_id IN (SELECT trace_id FROM spans WHERE status = 'error')"
-        ).unwrap();
+             WHERE trace_id IN (SELECT trace_id FROM spans WHERE status = 'error')",
+        )
+        .unwrap();
         // Should parse successfully and have a WHERE stage
         assert!(query.stages.iter().any(|s| matches!(s, Stage::Where(_))));
         // Extract the WHERE stage and check it contains an InSubquery
@@ -1866,8 +1915,9 @@ mod tests {
     fn test_parse_exists_subquery() {
         let query = SqlParser::parse(
             "SELECT * FROM spans \
-             WHERE EXISTS (SELECT 1 FROM spans WHERE status = 'error')"
-        ).unwrap();
+             WHERE EXISTS (SELECT 1 FROM spans WHERE status = 'error')",
+        )
+        .unwrap();
         // Should parse successfully and have a WHERE stage with ExistsSubquery
         if let Some(Stage::Where(WhereStage { predicate, .. })) = query.stages.first() {
             assert!(matches!(predicate, Expr::ExistsSubquery(_)));
@@ -1880,8 +1930,9 @@ mod tests {
     fn test_parse_scalar_subquery() {
         let query = SqlParser::parse(
             "SELECT * FROM spans \
-             WHERE duration_ms > (SELECT AVG(duration_ms) FROM spans)"
-        ).unwrap();
+             WHERE duration_ms > (SELECT AVG(duration_ms) FROM spans)",
+        )
+        .unwrap();
         // Should parse successfully and have a WHERE stage
         if let Some(Stage::Where(WhereStage { predicate, .. })) = query.stages.first() {
             // The right side of the comparison should be a scalar subquery
@@ -1900,8 +1951,9 @@ mod tests {
         let query = SqlParser::parse(
             "SELECT * FROM spans \
              WHERE trace_id IN (SELECT trace_id FROM spans WHERE duration_ms > \
-                 (SELECT AVG(duration_ms) FROM spans))"
-        ).unwrap();
+                 (SELECT AVG(duration_ms) FROM spans))",
+        )
+        .unwrap();
         // Should parse the nested subquery structure
         assert!(query.stages.iter().any(|s| matches!(s, Stage::Where(_))));
     }
@@ -1910,8 +1962,9 @@ mod tests {
     fn test_parse_subquery_with_limit() {
         let query = SqlParser::parse(
             "SELECT * FROM spans \
-             WHERE trace_id IN (SELECT trace_id FROM spans LIMIT 10)"
-        ).unwrap();
+             WHERE trace_id IN (SELECT trace_id FROM spans LIMIT 10)",
+        )
+        .unwrap();
         assert!(query.stages.iter().any(|s| matches!(s, Stage::Where(_))));
     }
 
@@ -1923,8 +1976,9 @@ mod tests {
     fn test_parse_simple_cte() {
         let query = SqlParser::parse(
             "WITH error_traces AS (SELECT trace_id FROM spans WHERE status = 'error') \
-             SELECT * FROM spans WHERE trace_id IN (SELECT trace_id FROM error_traces)"
-        ).unwrap();
+             SELECT * FROM spans WHERE trace_id IN (SELECT trace_id FROM error_traces)",
+        )
+        .unwrap();
         // Should have one CTE
         assert_eq!(query.ctes.len(), 1);
         assert_eq!(query.ctes[0].name, "error_traces");
@@ -1940,7 +1994,10 @@ mod tests {
         ).unwrap();
         assert_eq!(query.ctes.len(), 1);
         assert_eq!(query.ctes[0].name, "slow_spans");
-        assert_eq!(query.ctes[0].columns, Some(vec!["id".to_string(), "duration".to_string()]));
+        assert_eq!(
+            query.ctes[0].columns,
+            Some(vec!["id".to_string(), "duration".to_string()])
+        );
     }
 
     #[test]
@@ -1949,8 +2006,9 @@ mod tests {
             "WITH \
                error_spans AS (SELECT * FROM spans WHERE status = 'error'), \
                slow_spans AS (SELECT * FROM spans WHERE duration_ms > 1000) \
-             SELECT * FROM spans WHERE trace_id IN (SELECT trace_id FROM error_spans)"
-        ).unwrap();
+             SELECT * FROM spans WHERE trace_id IN (SELECT trace_id FROM error_spans)",
+        )
+        .unwrap();
         assert_eq!(query.ctes.len(), 2);
         assert_eq!(query.ctes[0].name, "error_spans");
         assert_eq!(query.ctes[1].name, "slow_spans");
@@ -1960,8 +2018,9 @@ mod tests {
     fn test_parse_recursive_cte() {
         let query = SqlParser::parse(
             "WITH RECURSIVE nested AS (SELECT * FROM spans WHERE parent_id IS NULL) \
-             SELECT * FROM nested"
-        ).unwrap();
+             SELECT * FROM nested",
+        )
+        .unwrap();
         assert_eq!(query.ctes.len(), 1);
         assert_eq!(query.ctes[0].name, "nested");
         assert!(query.ctes[0].recursive);
@@ -1973,8 +2032,9 @@ mod tests {
             "WITH user_spans AS (SELECT * FROM spans WHERE user_id IS NOT NULL) \
              SELECT s.name, u.name FROM spans s \
              JOIN csv('users.csv') u ON s.user_id = u.id \
-             WHERE s.trace_id IN (SELECT trace_id FROM user_spans)"
-        ).unwrap();
+             WHERE s.trace_id IN (SELECT trace_id FROM user_spans)",
+        )
+        .unwrap();
         assert_eq!(query.ctes.len(), 1);
         assert_eq!(query.joins.len(), 1);
     }
@@ -1988,8 +2048,9 @@ mod tests {
         let query = SqlParser::parse(
             "SELECT * FROM spans WHERE status = 'error' \
              UNION \
-             SELECT * FROM spans WHERE duration_ms > 1000"
-        ).unwrap();
+             SELECT * FROM spans WHERE duration_ms > 1000",
+        )
+        .unwrap();
         assert!(query.set_operation.is_some());
         let set_op = query.set_operation.as_ref().unwrap();
         assert_eq!(set_op.op_type, crate::ast::SetOperationType::Union);
@@ -2001,8 +2062,9 @@ mod tests {
         let query = SqlParser::parse(
             "SELECT trace_id FROM spans WHERE status = 'error' \
              UNION ALL \
-             SELECT trace_id FROM spans WHERE duration_ms > 1000"
-        ).unwrap();
+             SELECT trace_id FROM spans WHERE duration_ms > 1000",
+        )
+        .unwrap();
         assert!(query.set_operation.is_some());
         let set_op = query.set_operation.as_ref().unwrap();
         assert_eq!(set_op.op_type, crate::ast::SetOperationType::Union);
@@ -2014,8 +2076,9 @@ mod tests {
         let query = SqlParser::parse(
             "SELECT trace_id FROM spans WHERE status = 'error' \
              INTERSECT \
-             SELECT trace_id FROM spans WHERE duration_ms > 1000"
-        ).unwrap();
+             SELECT trace_id FROM spans WHERE duration_ms > 1000",
+        )
+        .unwrap();
         assert!(query.set_operation.is_some());
         let set_op = query.set_operation.as_ref().unwrap();
         assert_eq!(set_op.op_type, crate::ast::SetOperationType::Intersect);
@@ -2026,8 +2089,9 @@ mod tests {
         let query = SqlParser::parse(
             "SELECT trace_id FROM spans WHERE status = 'error' \
              EXCEPT \
-             SELECT trace_id FROM spans WHERE duration_ms > 1000"
-        ).unwrap();
+             SELECT trace_id FROM spans WHERE duration_ms > 1000",
+        )
+        .unwrap();
         assert!(query.set_operation.is_some());
         let set_op = query.set_operation.as_ref().unwrap();
         assert_eq!(set_op.op_type, crate::ast::SetOperationType::Except);
@@ -2039,8 +2103,9 @@ mod tests {
             "SELECT name, duration_ms FROM spans WHERE status = 'error' \
              UNION \
              SELECT name, duration_ms FROM spans WHERE duration_ms > 1000 \
-             ORDER BY duration_ms DESC"
-        ).unwrap();
+             ORDER BY duration_ms DESC",
+        )
+        .unwrap();
         // The outer query should have the set operation
         assert!(query.set_operation.is_some());
         // The right query (in set_operation) should have the ORDER BY
@@ -2054,8 +2119,9 @@ mod tests {
              UNION \
              SELECT * FROM spans WHERE status = 'warning' \
              UNION \
-             SELECT * FROM spans WHERE duration_ms > 1000"
-        ).unwrap();
+             SELECT * FROM spans WHERE duration_ms > 1000",
+        )
+        .unwrap();
         // First UNION
         assert!(query.set_operation.is_some());
         // The right side should also have a UNION (chained)
@@ -2068,8 +2134,9 @@ mod tests {
             "WITH errors AS (SELECT * FROM spans WHERE status = 'error') \
              SELECT * FROM errors \
              UNION \
-             SELECT * FROM spans WHERE duration_ms > 1000"
-        ).unwrap();
+             SELECT * FROM spans WHERE duration_ms > 1000",
+        )
+        .unwrap();
         assert_eq!(query.ctes.len(), 1);
         assert!(query.set_operation.is_some());
     }
@@ -2084,9 +2151,10 @@ mod tests {
         // Check that we have a select stage with window function
         if let Stage::Select(select) = &query.stages[0] {
             // Find the window function in projections
-            let has_window_fn = select.projections.iter().any(|p| {
-                matches!(p.expr, Expr::WindowFunction(_))
-            });
+            let has_window_fn = select
+                .projections
+                .iter()
+                .any(|p| matches!(p.expr, Expr::WindowFunction(_)));
             assert!(has_window_fn, "Expected window function in projections");
         } else {
             panic!("expected select stage");
@@ -2096,12 +2164,14 @@ mod tests {
     #[test]
     fn test_parse_rank_window_function() {
         let query = SqlParser::parse(
-            "SELECT name, RANK() OVER (ORDER BY duration_ms DESC) as rnk FROM spans"
-        ).unwrap();
+            "SELECT name, RANK() OVER (ORDER BY duration_ms DESC) as rnk FROM spans",
+        )
+        .unwrap();
         if let Stage::Select(select) = &query.stages[0] {
-            let has_window_fn = select.projections.iter().any(|p| {
-                matches!(p.expr, Expr::WindowFunction(_))
-            });
+            let has_window_fn = select
+                .projections
+                .iter()
+                .any(|p| matches!(p.expr, Expr::WindowFunction(_)));
             assert!(has_window_fn, "Expected window function in projections");
         } else {
             panic!("expected select stage");
@@ -2130,8 +2200,9 @@ mod tests {
     #[test]
     fn test_parse_aggregate_as_window_function() {
         let query = SqlParser::parse(
-            "SELECT name, SUM(duration_ms) OVER (PARTITION BY service) as total FROM spans"
-        ).unwrap();
+            "SELECT name, SUM(duration_ms) OVER (PARTITION BY service) as total FROM spans",
+        )
+        .unwrap();
         if let Stage::Select(select) = &query.stages[0] {
             let has_window_fn = select.projections.iter().any(|p| {
                 if let Expr::WindowFunction(wf) = &p.expr {
@@ -2187,8 +2258,9 @@ mod tests {
     #[test]
     fn test_parse_lead_window_function() {
         let query = SqlParser::parse(
-            "SELECT name, LEAD(duration_ms) OVER (ORDER BY ts) as next_duration FROM spans"
-        ).unwrap();
+            "SELECT name, LEAD(duration_ms) OVER (ORDER BY ts) as next_duration FROM spans",
+        )
+        .unwrap();
         if let Stage::Select(select) = &query.stages[0] {
             let has_lead = select.projections.iter().any(|p| {
                 if let Expr::WindowFunction(wf) = &p.expr {
@@ -2221,7 +2293,10 @@ mod tests {
                     false
                 }
             });
-            assert!(has_unbounded_frame, "Expected window with UNBOUNDED PRECEDING frame");
+            assert!(
+                has_unbounded_frame,
+                "Expected window with UNBOUNDED PRECEDING frame"
+            );
         } else {
             panic!("expected select stage");
         }

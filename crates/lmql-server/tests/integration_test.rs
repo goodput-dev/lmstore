@@ -32,7 +32,11 @@ fn test_router(state: Arc<RwLock<ServerState>>) -> axum::Router {
         enabled: false,
         ..Default::default()
     };
-    api::router_with_config(state, lmql_server::middleware::RateLimitConfig::default(), auth)
+    api::router_with_config(
+        state,
+        lmql_server::middleware::RateLimitConfig::default(),
+        auth,
+    )
 }
 
 /// Ingest test spans into the server
@@ -63,7 +67,12 @@ async fn test_health_endpoint() {
     let app = test_router(state);
 
     let response = app
-        .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
 

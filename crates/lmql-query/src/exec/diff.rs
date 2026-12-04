@@ -39,18 +39,17 @@ impl DiffExecutor {
         let join_keys = self.find_join_keys(&baseline_result.rows, &comparison_result.rows);
 
         // Join the results
-        let joined_rows = self.join_results(
-            &baseline_result.rows,
-            &comparison_result.rows,
-            &join_keys,
-        );
+        let joined_rows =
+            self.join_results(&baseline_result.rows, &comparison_result.rows, &join_keys);
 
         // Apply post-diff pipeline stages
         let final_rows = if diff.stages.is_empty() {
             joined_rows
         } else {
             // Execute post-diff stages on the joined results
-            executor.execute_stages_on_rows(joined_rows, &diff.stages).await?
+            executor
+                .execute_stages_on_rows(joined_rows, &diff.stages)
+                .await?
         };
 
         Ok(QueryResult {
@@ -95,12 +94,7 @@ impl DiffExecutor {
     }
 
     /// Join baseline and comparison results, computing delta columns
-    fn join_results(
-        &self,
-        baseline: &[Row],
-        comparison: &[Row],
-        join_keys: &[String],
-    ) -> Vec<Row> {
+    fn join_results(&self, baseline: &[Row], comparison: &[Row], join_keys: &[String]) -> Vec<Row> {
         // Build a lookup from join key values to comparison rows (using string keys)
         let mut comparison_map: HashMap<String, &Row> = HashMap::new();
         for row in comparison {
@@ -109,7 +103,8 @@ impl DiffExecutor {
         }
 
         // Track which comparison keys we've processed
-        let mut processed_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut processed_keys: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
 
         // Join baseline with comparison and compute deltas
         let mut result = Vec::new();
@@ -162,7 +157,10 @@ impl DiffExecutor {
                     };
 
                     output_row.insert(format!("{}_delta", col_str).into(), Value::Int(delta));
-                    output_row.insert(format!("{}_delta_pct", col_str).into(), Value::Float(delta_pct));
+                    output_row.insert(
+                        format!("{}_delta_pct", col_str).into(),
+                        Value::Float(delta_pct),
+                    );
                 } else if let (Value::Float(b), Value::Float(c)) = (baseline_val, &comp_val) {
                     let delta = c - b;
                     let delta_pct = if b.abs() > f64::EPSILON {
@@ -174,7 +172,10 @@ impl DiffExecutor {
                     };
 
                     output_row.insert(format!("{}_delta", col_str).into(), Value::Float(delta));
-                    output_row.insert(format!("{}_delta_pct", col_str).into(), Value::Float(delta_pct));
+                    output_row.insert(
+                        format!("{}_delta_pct", col_str).into(),
+                        Value::Float(delta_pct),
+                    );
                 }
             }
 
@@ -207,10 +208,13 @@ impl DiffExecutor {
                     // Delta is undefined for new items, but we can still show values
                     if let Value::Int(c) = comp_val {
                         output_row.insert(format!("{}_delta", col_str).into(), Value::Int(*c));
-                        output_row.insert(format!("{}_delta_pct", col_str).into(), Value::Float(100.0)); // New is +100%
+                        output_row
+                            .insert(format!("{}_delta_pct", col_str).into(), Value::Float(100.0));
+                    // New is +100%
                     } else if let Value::Float(c) = comp_val {
                         output_row.insert(format!("{}_delta", col_str).into(), Value::Float(*c));
-                        output_row.insert(format!("{}_delta_pct", col_str).into(), Value::Float(100.0));
+                        output_row
+                            .insert(format!("{}_delta_pct", col_str).into(), Value::Float(100.0));
                     }
                 }
 

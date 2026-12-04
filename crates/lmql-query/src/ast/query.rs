@@ -393,7 +393,10 @@ impl SourceKind {
 
     /// Check if this is a file-based source
     pub fn is_file(&self) -> bool {
-        matches!(self, SourceKind::CsvFile { .. } | SourceKind::ParquetFile { .. })
+        matches!(
+            self,
+            SourceKind::CsvFile { .. } | SourceKind::ParquetFile { .. }
+        )
     }
 
     /// Get the file path for file-based sources
@@ -661,7 +664,11 @@ pub struct SelectStage {
 
 impl SelectStage {
     pub fn new(projections: Vec<Projection>, span: Span) -> Self {
-        Self { projections, distinct: false, span }
+        Self {
+            projections,
+            distinct: false,
+            span,
+        }
     }
 
     pub fn with_distinct(mut self, distinct: bool) -> Self {

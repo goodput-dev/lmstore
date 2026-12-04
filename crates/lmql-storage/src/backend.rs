@@ -109,7 +109,9 @@ impl ObjectStorage for LocalFsBackend {
             if let Ok(relative) = path.strip_prefix(&self.root) {
                 let key = relative.to_string_lossy().to_string();
                 // Check if this key starts with the original prefix
-                if key.starts_with(prefix) || (file_prefix.is_empty() && key.starts_with(prefix.trim_end_matches('/'))) {
+                if key.starts_with(prefix)
+                    || (file_prefix.is_empty() && key.starts_with(prefix.trim_end_matches('/')))
+                {
                     results.push(key);
                 }
             }

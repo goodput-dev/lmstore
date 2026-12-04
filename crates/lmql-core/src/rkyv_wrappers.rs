@@ -35,7 +35,10 @@ impl<S: Fallible + ?Sized> SerializeWith<DateTime<Utc>, S> for DateTimeWrapper
 where
     i64: rkyv::Serialize<S>,
 {
-    fn serialize_with(field: &DateTime<Utc>, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
+    fn serialize_with(
+        field: &DateTime<Utc>,
+        serializer: &mut S,
+    ) -> Result<Self::Resolver, S::Error> {
         let millis = field.timestamp_millis();
         rkyv::Serialize::serialize(&millis, serializer)
     }
@@ -44,6 +47,9 @@ where
 impl<D: Fallible + ?Sized> DeserializeWith<Archived<i64>, DateTime<Utc>, D> for DateTimeWrapper {
     fn deserialize_with(field: &Archived<i64>, _: &mut D) -> Result<DateTime<Utc>, D::Error> {
         let millis: i64 = (*field).into();
-        Ok(Utc.timestamp_millis_opt(millis).single().unwrap_or_else(Utc::now))
+        Ok(Utc
+            .timestamp_millis_opt(millis)
+            .single()
+            .unwrap_or_else(Utc::now))
     }
 }

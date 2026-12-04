@@ -42,8 +42,7 @@ impl MinioConfig {
         Self {
             endpoint: std::env::var("LMQL_S3_ENDPOINT")
                 .unwrap_or_else(|_| "http://localhost:9000".to_string()),
-            bucket: std::env::var("LMQL_S3_BUCKET")
-                .unwrap_or_else(|_| "lmql-bench".to_string()),
+            bucket: std::env::var("LMQL_S3_BUCKET").unwrap_or_else(|_| "lmql-bench".to_string()),
             access_key: std::env::var("LMQL_S3_ACCESS_KEY")
                 .unwrap_or_else(|_| "lmql-bench".to_string()),
             secret_key: std::env::var("LMQL_S3_SECRET_KEY")
@@ -53,13 +52,23 @@ impl MinioConfig {
 
     /// Create an S3Backend from this configuration
     pub fn create_backend(&self) -> lmql_core::Result<S3Backend> {
-        let config = S3Config::minio(&self.endpoint, &self.bucket, &self.access_key, &self.secret_key);
+        let config = S3Config::minio(
+            &self.endpoint,
+            &self.bucket,
+            &self.access_key,
+            &self.secret_key,
+        );
         S3Backend::new(config)
     }
 
     /// Create an S3Config from this MinIO config
     pub fn to_s3_config(&self) -> S3Config {
-        S3Config::minio(&self.endpoint, &self.bucket, &self.access_key, &self.secret_key)
+        S3Config::minio(
+            &self.endpoint,
+            &self.bucket,
+            &self.access_key,
+            &self.secret_key,
+        )
     }
 
     /// Check if MinIO is available at the configured endpoint

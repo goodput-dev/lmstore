@@ -29,10 +29,7 @@ impl SegmentMerger {
     /// sorted by start_time for efficient time-range queries.
     pub fn merge(segments: Vec<Segment>) -> Result<(Segment, MergeStats)> {
         if segments.is_empty() {
-            return Ok((
-                Segment::new(vec![]),
-                MergeStats::default(),
-            ));
+            return Ok((Segment::new(vec![]), MergeStats::default()));
         }
 
         if segments.len() == 1 {
@@ -47,10 +44,7 @@ impl SegmentMerger {
         let source_count = segments.len();
 
         // Collect all spans from all segments in parallel
-        let all_spans: Vec<Span> = segments
-            .into_par_iter()
-            .flat_map(|s| s.spans)
-            .collect();
+        let all_spans: Vec<Span> = segments.into_par_iter().flat_map(|s| s.spans).collect();
 
         let total_span_count = all_spans.len();
 
@@ -86,16 +80,8 @@ impl SegmentMerger {
             };
         }
 
-        let min_timestamp = stats_list
-            .iter()
-            .map(|s| s.min_timestamp)
-            .min()
-            .unwrap();
-        let max_timestamp = stats_list
-            .iter()
-            .map(|s| s.max_timestamp)
-            .max()
-            .unwrap();
+        let min_timestamp = stats_list.iter().map(|s| s.min_timestamp).min().unwrap();
+        let max_timestamp = stats_list.iter().map(|s| s.max_timestamp).max().unwrap();
 
         let mut span_name_counts = std::collections::HashMap::new();
         let mut service_names = std::collections::HashSet::new();

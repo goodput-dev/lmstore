@@ -135,8 +135,8 @@ impl Compactor {
     pub async fn identify_tasks(&self) -> Result<Vec<CompactionTask>> {
         let manifest = self.manifest.current().await;
         let now = Utc::now();
-        let age_threshold = Duration::from_std(self.policy.age_threshold)
-            .unwrap_or_else(|_| Duration::hours(1));
+        let age_threshold =
+            Duration::from_std(self.policy.age_threshold).unwrap_or_else(|_| Duration::hours(1));
 
         // Group segments by time bucket (6-hour windows)
         let bucket_duration = Duration::hours(6);
@@ -253,7 +253,9 @@ impl Compactor {
         };
 
         // Phase 4: Atomic manifest update
-        self.manifest.commit_compaction(new_entry.clone(), source_ids.clone()).await?;
+        self.manifest
+            .commit_compaction(new_entry.clone(), source_ids.clone())
+            .await?;
 
         // Phase 5: Delete old segment files (best effort)
         for entry in &task.source_segments {
@@ -368,7 +370,11 @@ mod tests {
         (compactor, storage, manifest)
     }
 
-    async fn add_segment(storage: &Arc<MemoryBackend>, manifest: &Arc<ManifestManager>, span_count: usize) {
+    async fn add_segment(
+        storage: &Arc<MemoryBackend>,
+        manifest: &Arc<ManifestManager>,
+        span_count: usize,
+    ) {
         let spans: Vec<Span> = (0..span_count)
             .map(|i| Span::new(format!("op{}", i), "test-project"))
             .collect();
@@ -377,7 +383,10 @@ mod tests {
         let data = segment.serialize().unwrap();
         let storage_key = segment.metadata.storage_key();
 
-        storage.put(&storage_key, Bytes::from(data.clone())).await.unwrap();
+        storage
+            .put(&storage_key, Bytes::from(data.clone()))
+            .await
+            .unwrap();
 
         let entry = SegmentEntry {
             id: segment.metadata.id,

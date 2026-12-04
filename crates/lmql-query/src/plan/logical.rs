@@ -23,7 +23,10 @@ pub struct LogicalPlan {
 
 impl LogicalPlan {
     pub fn new(root: PlanNode) -> Self {
-        Self { root, inlined_ctes: HashSet::new() }
+        Self {
+            root,
+            inlined_ctes: HashSet::new(),
+        }
     }
 
     /// Create a new plan with inlined CTEs tracked
@@ -42,7 +45,10 @@ impl LogicalPlan {
         let prefix = "  ".repeat(indent);
 
         match node {
-            PlanNode::SpanScan { project, time_range } => {
+            PlanNode::SpanScan {
+                project,
+                time_range,
+            } => {
                 output.push_str(&format!("{}SpanScan", prefix));
                 if let Some(p) = project {
                     output.push_str(&format!(" project={}", p));
@@ -52,7 +58,10 @@ impl LogicalPlan {
                 }
                 output.push('\n');
             }
-            PlanNode::TraceScan { project, time_range } => {
+            PlanNode::TraceScan {
+                project,
+                time_range,
+            } => {
                 output.push_str(&format!("{}TraceScan", prefix));
                 if let Some(p) = project {
                     output.push_str(&format!(" project={}", p));
@@ -93,7 +102,11 @@ impl LogicalPlan {
             }
             PlanNode::Project { input, projections } => {
                 let names: Vec<_> = projections.iter().map(|p| p.output_name()).collect();
-                output.push_str(&format!("{}Project columns=[{}]\n", prefix, names.join(", ")));
+                output.push_str(&format!(
+                    "{}Project columns=[{}]\n",
+                    prefix,
+                    names.join(", ")
+                ));
                 self.explain_node(input, indent + 1, output);
             }
             PlanNode::Limit { input, count } => {
@@ -130,7 +143,10 @@ impl LogicalPlan {
                 self.explain_node(input, indent + 1, output);
             }
             PlanNode::HavingFilter { input, predicate } => {
-                output.push_str(&format!("{}HavingFilter predicate={:?}\n", prefix, predicate));
+                output.push_str(&format!(
+                    "{}HavingFilter predicate={:?}\n",
+                    prefix, predicate
+                ));
                 self.explain_node(input, indent + 1, output);
             }
             PlanNode::PatternMatch { input, pattern } => {
@@ -196,7 +212,8 @@ impl LogicalPlan {
                 output.push_str(&format!("{}CTEScan cte=\"{}\"\n", prefix, name));
             }
             PlanNode::WindowFunction { input, projections } => {
-                let wf_count = projections.iter()
+                let wf_count = projections
+                    .iter()
                     .filter(|p| matches!(p.expr, Expr::WindowFunction(_)))
                     .count();
                 output.push_str(&format!("{}WindowFunction count={}\n", prefix, wf_count));
@@ -220,17 +237,11 @@ pub enum PlanNode {
         time_range: Option<TimeRange>,
     },
     /// Scan a CSV file
-    CsvScan {
-        path: String,
-    },
+    CsvScan { path: String },
     /// Scan a Parquet file
-    ParquetScan {
-        path: String,
-    },
+    ParquetScan { path: String },
     /// Scan a named table from the registry
-    TableScan {
-        name: String,
-    },
+    TableScan { name: String },
     /// Join two inputs
     Join {
         left: Box<PlanNode>,
@@ -250,10 +261,7 @@ pub enum PlanNode {
         projections: Vec<Projection>,
     },
     /// Limit output rows
-    Limit {
-        input: Box<PlanNode>,
-        count: u64,
-    },
+    Limit { input: Box<PlanNode>, count: u64 },
     /// Sort by keys
     Sort {
         input: Box<PlanNode>,
@@ -268,13 +276,9 @@ pub enum PlanNode {
         aggregates: Vec<(String, AggregateExpr)>,
     },
     /// Convert span stream to trace stream
-    ToTraces {
-        input: Box<PlanNode>,
-    },
+    ToTraces { input: Box<PlanNode> },
     /// Remove duplicate rows
-    Distinct {
-        input: Box<PlanNode>,
-    },
+    Distinct { input: Box<PlanNode> },
     /// Filter aggregated rows (HAVING clause)
     HavingFilter {
         input: Box<PlanNode>,
@@ -458,7 +462,12 @@ impl Planner {
         let time_range = Self::extract_time_range_from_stages(&query.stages);
 
         // Start with a scan node for the primary source
-        let mut root = Self::plan_source(&query.source.kind, query.source.project.clone(), time_range.clone(), cte_names);
+        let mut root = Self::plan_source(
+            &query.source.kind,
+            query.source.project.clone(),
+            time_range.clone(),
+            cte_names,
+        );
 
         // Plan any JOINs
         for join in &query.joins {
@@ -508,7 +517,11 @@ impl Planner {
     }
 
     /// Plan a set operation (UNION, INTERSECT, EXCEPT)
-    fn plan_set_operation(left: PlanNode, set_op: &crate::ast::SetOperation, cte_names: &HashSet<String>) -> PlanNode {
+    fn plan_set_operation(
+        left: PlanNode,
+        set_op: &crate::ast::SetOperation,
+        cte_names: &HashSet<String>,
+    ) -> PlanNode {
         // Parse the right query from JSON
         let right_query: Query = serde_json::from_value(set_op.right_query_json.clone())
             .expect("valid query JSON in set operation");
@@ -544,8 +557,14 @@ impl Planner {
         cte_names: &HashSet<String>,
     ) -> PlanNode {
         match kind {
-            SourceKind::Spans => PlanNode::SpanScan { project, time_range },
-            SourceKind::Traces => PlanNode::TraceScan { project, time_range },
+            SourceKind::Spans => PlanNode::SpanScan {
+                project,
+                time_range,
+            },
+            SourceKind::Traces => PlanNode::TraceScan {
+                project,
+                time_range,
+            },
             SourceKind::CsvFile { path } => PlanNode::CsvScan { path: path.clone() },
             SourceKind::ParquetFile { path } => PlanNode::ParquetScan { path: path.clone() },
             SourceKind::Table { name } => {
@@ -605,32 +624,32 @@ impl Planner {
                 Self::count_cte_refs_recursive(left, counts);
                 Self::count_cte_refs_recursive(right, counts);
             }
-            PlanNode::Union { left, right, .. } |
-            PlanNode::Intersect { left, right, .. } |
-            PlanNode::Except { left, right, .. } => {
+            PlanNode::Union { left, right, .. }
+            | PlanNode::Intersect { left, right, .. }
+            | PlanNode::Except { left, right, .. } => {
                 Self::count_cte_refs_recursive(left, counts);
                 Self::count_cte_refs_recursive(right, counts);
             }
-            PlanNode::Filter { input, .. } |
-            PlanNode::Project { input, .. } |
-            PlanNode::Limit { input, .. } |
-            PlanNode::Sort { input, .. } |
-            PlanNode::Aggregate { input, .. } |
-            PlanNode::ToTraces { input } |
-            PlanNode::Distinct { input } |
-            PlanNode::HavingFilter { input, .. } |
-            PlanNode::PatternMatch { input, .. } |
-            PlanNode::Window { input, .. } |
-            PlanNode::Anomaly { input, .. } |
-            PlanNode::WindowFunction { input, .. } => {
+            PlanNode::Filter { input, .. }
+            | PlanNode::Project { input, .. }
+            | PlanNode::Limit { input, .. }
+            | PlanNode::Sort { input, .. }
+            | PlanNode::Aggregate { input, .. }
+            | PlanNode::ToTraces { input }
+            | PlanNode::Distinct { input }
+            | PlanNode::HavingFilter { input, .. }
+            | PlanNode::PatternMatch { input, .. }
+            | PlanNode::Window { input, .. }
+            | PlanNode::Anomaly { input, .. }
+            | PlanNode::WindowFunction { input, .. } => {
                 Self::count_cte_refs_recursive(input, counts);
             }
             // Leaf nodes (scans) have no children to recurse into
-            PlanNode::SpanScan { .. } |
-            PlanNode::TraceScan { .. } |
-            PlanNode::CsvScan { .. } |
-            PlanNode::ParquetScan { .. } |
-            PlanNode::TableScan { .. } => {}
+            PlanNode::SpanScan { .. }
+            | PlanNode::TraceScan { .. }
+            | PlanNode::CsvScan { .. }
+            | PlanNode::ParquetScan { .. }
+            | PlanNode::TableScan { .. } => {}
         }
     }
 
@@ -650,110 +669,97 @@ impl Planner {
                 }
                 plan
             }
-            PlanNode::Join { left, right, join_type, condition } => {
-                PlanNode::Join {
-                    left: Box::new(Self::inline_ctes(*left, cte_plans, usage_counts)),
-                    right: Box::new(Self::inline_ctes(*right, cte_plans, usage_counts)),
-                    join_type,
-                    condition,
-                }
-            }
-            PlanNode::Union { left, right, all } => {
-                PlanNode::Union {
-                    left: Box::new(Self::inline_ctes(*left, cte_plans, usage_counts)),
-                    right: Box::new(Self::inline_ctes(*right, cte_plans, usage_counts)),
-                    all,
-                }
-            }
-            PlanNode::Intersect { left, right, all } => {
-                PlanNode::Intersect {
-                    left: Box::new(Self::inline_ctes(*left, cte_plans, usage_counts)),
-                    right: Box::new(Self::inline_ctes(*right, cte_plans, usage_counts)),
-                    all,
-                }
-            }
-            PlanNode::Except { left, right, all } => {
-                PlanNode::Except {
-                    left: Box::new(Self::inline_ctes(*left, cte_plans, usage_counts)),
-                    right: Box::new(Self::inline_ctes(*right, cte_plans, usage_counts)),
-                    all,
-                }
-            }
-            PlanNode::Filter { input, predicate } => {
-                PlanNode::Filter {
-                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
-                    predicate,
-                }
-            }
-            PlanNode::Project { input, projections } => {
-                PlanNode::Project {
-                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
-                    projections,
-                }
-            }
-            PlanNode::Limit { input, count } => {
-                PlanNode::Limit {
-                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
-                    count,
-                }
-            }
-            PlanNode::Sort { input, keys } => {
-                PlanNode::Sort {
-                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
-                    keys,
-                }
-            }
-            PlanNode::Aggregate { input, group_by, aggregates } => {
-                PlanNode::Aggregate {
-                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
-                    group_by,
-                    aggregates,
-                }
-            }
-            PlanNode::ToTraces { input } => {
-                PlanNode::ToTraces {
-                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
-                }
-            }
-            PlanNode::Distinct { input } => {
-                PlanNode::Distinct {
-                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
-                }
-            }
-            PlanNode::HavingFilter { input, predicate } => {
-                PlanNode::HavingFilter {
-                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
-                    predicate,
-                }
-            }
-            PlanNode::PatternMatch { input, pattern } => {
-                PlanNode::PatternMatch {
-                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
-                    pattern,
-                }
-            }
-            PlanNode::Window { input, window_type, duration, slide, time_field } => {
-                PlanNode::Window {
-                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
-                    window_type,
-                    duration,
-                    slide,
-                    time_field,
-                }
-            }
-            PlanNode::Anomaly { input, field, threshold } => {
-                PlanNode::Anomaly {
-                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
-                    field,
-                    threshold,
-                }
-            }
-            PlanNode::WindowFunction { input, projections } => {
-                PlanNode::WindowFunction {
-                    input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
-                    projections,
-                }
-            }
+            PlanNode::Join {
+                left,
+                right,
+                join_type,
+                condition,
+            } => PlanNode::Join {
+                left: Box::new(Self::inline_ctes(*left, cte_plans, usage_counts)),
+                right: Box::new(Self::inline_ctes(*right, cte_plans, usage_counts)),
+                join_type,
+                condition,
+            },
+            PlanNode::Union { left, right, all } => PlanNode::Union {
+                left: Box::new(Self::inline_ctes(*left, cte_plans, usage_counts)),
+                right: Box::new(Self::inline_ctes(*right, cte_plans, usage_counts)),
+                all,
+            },
+            PlanNode::Intersect { left, right, all } => PlanNode::Intersect {
+                left: Box::new(Self::inline_ctes(*left, cte_plans, usage_counts)),
+                right: Box::new(Self::inline_ctes(*right, cte_plans, usage_counts)),
+                all,
+            },
+            PlanNode::Except { left, right, all } => PlanNode::Except {
+                left: Box::new(Self::inline_ctes(*left, cte_plans, usage_counts)),
+                right: Box::new(Self::inline_ctes(*right, cte_plans, usage_counts)),
+                all,
+            },
+            PlanNode::Filter { input, predicate } => PlanNode::Filter {
+                input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                predicate,
+            },
+            PlanNode::Project { input, projections } => PlanNode::Project {
+                input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                projections,
+            },
+            PlanNode::Limit { input, count } => PlanNode::Limit {
+                input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                count,
+            },
+            PlanNode::Sort { input, keys } => PlanNode::Sort {
+                input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                keys,
+            },
+            PlanNode::Aggregate {
+                input,
+                group_by,
+                aggregates,
+            } => PlanNode::Aggregate {
+                input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                group_by,
+                aggregates,
+            },
+            PlanNode::ToTraces { input } => PlanNode::ToTraces {
+                input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+            },
+            PlanNode::Distinct { input } => PlanNode::Distinct {
+                input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+            },
+            PlanNode::HavingFilter { input, predicate } => PlanNode::HavingFilter {
+                input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                predicate,
+            },
+            PlanNode::PatternMatch { input, pattern } => PlanNode::PatternMatch {
+                input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                pattern,
+            },
+            PlanNode::Window {
+                input,
+                window_type,
+                duration,
+                slide,
+                time_field,
+            } => PlanNode::Window {
+                input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                window_type,
+                duration,
+                slide,
+                time_field,
+            },
+            PlanNode::Anomaly {
+                input,
+                field,
+                threshold,
+            } => PlanNode::Anomaly {
+                input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                field,
+                threshold,
+            },
+            PlanNode::WindowFunction { input, projections } => PlanNode::WindowFunction {
+                input: Box::new(Self::inline_ctes(*input, cte_plans, usage_counts)),
+                projections,
+            },
             // Leaf nodes remain unchanged
             other => other,
         }
@@ -767,27 +773,32 @@ impl Planner {
                 let optimized_input = Self::push_filters_down(*input);
                 match optimized_input {
                     // Filter above Sort: push filter below sort
-                    PlanNode::Sort { input: sort_input, keys } => {
-                        PlanNode::Sort {
-                            input: Box::new(PlanNode::Filter {
-                                input: sort_input,
-                                predicate,
-                            }),
-                            keys,
-                        }
-                    }
+                    PlanNode::Sort {
+                        input: sort_input,
+                        keys,
+                    } => PlanNode::Sort {
+                        input: Box::new(PlanNode::Filter {
+                            input: sort_input,
+                            predicate,
+                        }),
+                        keys,
+                    },
                     // Filter above Limit: push filter below limit
-                    PlanNode::Limit { input: limit_input, count } => {
-                        PlanNode::Limit {
-                            input: Box::new(PlanNode::Filter {
-                                input: limit_input,
-                                predicate,
-                            }),
-                            count,
-                        }
-                    }
+                    PlanNode::Limit {
+                        input: limit_input,
+                        count,
+                    } => PlanNode::Limit {
+                        input: Box::new(PlanNode::Filter {
+                            input: limit_input,
+                            predicate,
+                        }),
+                        count,
+                    },
                     // Filter above Project: push down if predicate doesn't use projected aliases
-                    PlanNode::Project { input: proj_input, projections } => {
+                    PlanNode::Project {
+                        input: proj_input,
+                        projections,
+                    } => {
                         if Self::can_push_filter_below_project(&predicate, &projections) {
                             PlanNode::Project {
                                 input: Box::new(PlanNode::Filter {
@@ -828,7 +839,11 @@ impl Planner {
             PlanNode::Distinct { input } => PlanNode::Distinct {
                 input: Box::new(Self::push_filters_down(*input)),
             },
-            PlanNode::Aggregate { input, group_by, aggregates } => PlanNode::Aggregate {
+            PlanNode::Aggregate {
+                input,
+                group_by,
+                aggregates,
+            } => PlanNode::Aggregate {
                 input: Box::new(Self::push_filters_down(*input)),
                 group_by,
                 aggregates,
@@ -844,7 +859,13 @@ impl Planner {
                 input: Box::new(Self::push_filters_down(*input)),
                 pattern,
             },
-            PlanNode::Window { input, window_type, duration, slide, time_field } => PlanNode::Window {
+            PlanNode::Window {
+                input,
+                window_type,
+                duration,
+                slide,
+                time_field,
+            } => PlanNode::Window {
                 input: Box::new(Self::push_filters_down(*input)),
                 window_type,
                 duration,
@@ -877,15 +898,16 @@ impl Planner {
         let predicate_fields = Self::collect_field_refs(predicate);
 
         // Get all aliases created by the projection
-        let projection_aliases: std::collections::HashSet<String> = projections
-            .iter()
-            .filter_map(|p| p.alias.clone())
-            .collect();
+        let projection_aliases: std::collections::HashSet<String> =
+            projections.iter().filter_map(|p| p.alias.clone()).collect();
 
         // Can push down if predicate doesn't reference any projected aliases
         !predicate_fields.iter().any(|f| {
             // Check if the first part of the field ref matches a projection alias
-            f.parts.first().map(|first| projection_aliases.contains(first)).unwrap_or(false)
+            f.parts
+                .first()
+                .map(|first| projection_aliases.contains(first))
+                .unwrap_or(false)
         })
     }
 
@@ -964,7 +986,10 @@ impl Planner {
                 let optimized_input = Self::combine_consecutive_filters(*input);
                 match optimized_input {
                     // Consecutive filters: combine predicates with AND
-                    PlanNode::Filter { input: inner_input, predicate: inner_predicate } => {
+                    PlanNode::Filter {
+                        input: inner_input,
+                        predicate: inner_predicate,
+                    } => {
                         let combined = Expr::Binary(Box::new(BinaryExpr::new(
                             inner_predicate,
                             BinaryOp::And,
@@ -998,7 +1023,11 @@ impl Planner {
             PlanNode::Distinct { input } => PlanNode::Distinct {
                 input: Box::new(Self::combine_consecutive_filters(*input)),
             },
-            PlanNode::Aggregate { input, group_by, aggregates } => PlanNode::Aggregate {
+            PlanNode::Aggregate {
+                input,
+                group_by,
+                aggregates,
+            } => PlanNode::Aggregate {
                 input: Box::new(Self::combine_consecutive_filters(*input)),
                 group_by,
                 aggregates,
@@ -1014,7 +1043,13 @@ impl Planner {
                 input: Box::new(Self::combine_consecutive_filters(*input)),
                 pattern,
             },
-            PlanNode::Window { input, window_type, duration, slide, time_field } => PlanNode::Window {
+            PlanNode::Window {
+                input,
+                window_type,
+                duration,
+                slide,
+                time_field,
+            } => PlanNode::Window {
                 input: Box::new(Self::combine_consecutive_filters(*input)),
                 window_type,
                 duration,
@@ -1172,9 +1207,10 @@ impl Planner {
             }
             Stage::Select(select_stage) => {
                 // Check if any projection contains a window function
-                let has_window_fn = select_stage.projections.iter().any(|p| {
-                    Self::contains_window_function(&p.expr)
-                });
+                let has_window_fn = select_stage
+                    .projections
+                    .iter()
+                    .any(|p| Self::contains_window_function(&p.expr));
 
                 let base_input = if has_window_fn {
                     // Insert WindowFunction node to compute window values
@@ -1246,25 +1282,29 @@ impl Planner {
         match expr {
             Expr::WindowFunction(_) => true,
             Expr::Binary(bin) => {
-                Self::contains_window_function(&bin.left) ||
-                Self::contains_window_function(&bin.right)
+                Self::contains_window_function(&bin.left)
+                    || Self::contains_window_function(&bin.right)
             }
             Expr::Unary(un) => Self::contains_window_function(&un.operand),
             Expr::Call(call) => call.args.iter().any(Self::contains_window_function),
             Expr::Case(case) => {
                 case.branches.iter().any(|(c, r)| {
                     Self::contains_window_function(c) || Self::contains_window_function(r)
-                }) || case.else_branch.as_ref().map(|e| Self::contains_window_function(e)).unwrap_or(false)
+                }) || case
+                    .else_branch
+                    .as_ref()
+                    .map(|e| Self::contains_window_function(e))
+                    .unwrap_or(false)
             }
             Expr::In(in_expr) => {
-                Self::contains_window_function(&in_expr.expr) ||
-                in_expr.values.iter().any(Self::contains_window_function)
+                Self::contains_window_function(&in_expr.expr)
+                    || in_expr.values.iter().any(Self::contains_window_function)
             }
             Expr::IsNull(is_null) => Self::contains_window_function(&is_null.expr),
             Expr::Between(between) => {
-                Self::contains_window_function(&between.expr) ||
-                Self::contains_window_function(&between.low) ||
-                Self::contains_window_function(&between.high)
+                Self::contains_window_function(&between.expr)
+                    || Self::contains_window_function(&between.low)
+                    || Self::contains_window_function(&between.high)
             }
             Expr::InSubquery(iq) => Self::contains_window_function(&iq.expr),
             _ => false,
@@ -1421,10 +1461,9 @@ mod tests {
 
     #[test]
     fn test_plan_aggregate_with_filter() {
-        let query = Parser::parse(
-            "from spans() | where span.status = \"error\" | summarize cnt=count()",
-        )
-        .unwrap();
+        let query =
+            Parser::parse("from spans() | where span.status = \"error\" | summarize cnt=count()")
+                .unwrap();
         let plan = Planner::plan(&query);
 
         if let PlanNode::Aggregate { input, .. } = &plan.root {
@@ -1436,8 +1475,7 @@ mod tests {
 
     #[test]
     fn test_explain_aggregate() {
-        let query =
-            Parser::parse("from spans() | summarize cnt=count() by span.service").unwrap();
+        let query = Parser::parse("from spans() | summarize cnt=count() by span.service").unwrap();
         let plan = Planner::plan(&query);
         let explain = plan.explain();
 
@@ -1526,7 +1564,10 @@ mod tests {
 
         if let PlanNode::Filter { input, .. } = &plan.root {
             if let PlanNode::SpanScan { time_range, .. } = input.as_ref() {
-                assert!(time_range.is_none(), "should not extract time range from non-time predicate");
+                assert!(
+                    time_range.is_none(),
+                    "should not extract time range from non-time predicate"
+                );
             } else {
                 panic!("expected SpanScan");
             }
@@ -1546,7 +1587,10 @@ mod tests {
         if let PlanNode::Filter { input, .. } = &plan.root {
             if let PlanNode::SpanScan { time_range, .. } = input.as_ref() {
                 // Should still extract time range even with other predicates
-                assert!(time_range.is_some(), "should extract time range from mixed predicate");
+                assert!(
+                    time_range.is_some(),
+                    "should extract time range from mixed predicate"
+                );
             } else {
                 panic!("expected SpanScan");
             }
@@ -1561,7 +1605,10 @@ mod tests {
         let plan = Planner::plan(&query);
         let explain = plan.explain();
 
-        assert!(explain.contains("time_range="), "explain should show time_range");
+        assert!(
+            explain.contains("time_range="),
+            "explain should show time_range"
+        );
     }
 
     #[test]
@@ -1604,8 +1651,9 @@ mod tests {
     fn test_plan_let_binding_exists_expansion() {
         // Test that exists expressions are expanded to __exists_pattern calls
         let query = Parser::parse(
-            "let slow = span(span.duration_ms > 1000); from traces() | where exists slow"
-        ).unwrap();
+            "let slow = span(span.duration_ms > 1000); from traces() | where exists slow",
+        )
+        .unwrap();
         let plan = Planner::plan(&query);
 
         // The plan should have a Filter with an expanded predicate
@@ -1628,8 +1676,9 @@ mod tests {
         let query = Parser::parse(
             "let slow = span(span.duration_ms > 1000); \
              let error = span(span.status = \"error\"); \
-             from traces() | where exists slow and exists error"
-        ).unwrap();
+             from traces() | where exists slow and exists error",
+        )
+        .unwrap();
         let plan = Planner::plan(&query);
 
         // The plan should have a Filter with expanded predicates
@@ -1649,9 +1698,7 @@ mod tests {
     #[test]
     fn test_plan_let_binding_unknown_binding() {
         // Test that unknown binding results in false
-        let query = Parser::parse(
-            "from traces() | where exists unknown_binding"
-        ).unwrap();
+        let query = Parser::parse("from traces() | where exists unknown_binding").unwrap();
         let plan = Planner::plan(&query);
 
         if let PlanNode::Filter { predicate, .. } = &plan.root {
@@ -1659,7 +1706,10 @@ mod tests {
             if let Expr::Literal(lit) = predicate {
                 assert!(matches!(lit.kind, LiteralKind::Bool(false)));
             } else {
-                panic!("expected false literal for unknown binding, got {:?}", predicate);
+                panic!(
+                    "expected false literal for unknown binding, got {:?}",
+                    predicate
+                );
             }
         } else {
             panic!("expected Filter node");
@@ -1670,9 +1720,8 @@ mod tests {
     fn test_plan_let_binding_empty_pattern() {
         // Test that empty span pattern expands to true
         // Note: using 'anyspan' instead of 'any' since 'any' is now a reserved keyword
-        let query = Parser::parse(
-            "let anyspan = span(); from traces() | where exists anyspan"
-        ).unwrap();
+        let query =
+            Parser::parse("let anyspan = span(); from traces() | where exists anyspan").unwrap();
         let plan = Planner::plan(&query);
 
         if let PlanNode::Filter { predicate, .. } = &plan.root {
@@ -1680,7 +1729,10 @@ mod tests {
             if let Expr::Literal(lit) = predicate {
                 assert!(matches!(lit.kind, LiteralKind::Bool(true)));
             } else {
-                panic!("expected true literal for empty pattern, got {:?}", predicate);
+                panic!(
+                    "expected true literal for empty pattern, got {:?}",
+                    predicate
+                );
             }
         } else {
             panic!("expected Filter node");
@@ -1693,7 +1745,9 @@ mod tests {
     fn test_cte_usage_counting() {
         // Test that we can count CTE references
         let single_use_plan = PlanNode::Filter {
-            input: Box::new(PlanNode::CTEScan { name: "my_cte".to_string() }),
+            input: Box::new(PlanNode::CTEScan {
+                name: "my_cte".to_string(),
+            }),
             predicate: Expr::Literal(Literal::bool(true, crate::lexer::Span::default())),
         };
         let counts = Planner::count_cte_usage(&single_use_plan);
@@ -1701,8 +1755,12 @@ mod tests {
 
         // Test multiple uses
         let multi_use_plan = PlanNode::Join {
-            left: Box::new(PlanNode::CTEScan { name: "my_cte".to_string() }),
-            right: Box::new(PlanNode::CTEScan { name: "my_cte".to_string() }),
+            left: Box::new(PlanNode::CTEScan {
+                name: "my_cte".to_string(),
+            }),
+            right: Box::new(PlanNode::CTEScan {
+                name: "my_cte".to_string(),
+            }),
             join_type: JoinType::Inner,
             condition: None,
         };
@@ -1715,8 +1773,9 @@ mod tests {
         // Single-use CTE should be inlined
         let query = Parser::parse(
             "WITH error_spans AS (SELECT span.name FROM spans() WHERE span.status = 'error') \
-             SELECT * FROM error_spans"
-        ).unwrap();
+             SELECT * FROM error_spans",
+        )
+        .unwrap();
         let plan = Planner::plan(&query);
 
         // The CTE should be marked as inlined
@@ -1730,22 +1789,22 @@ mod tests {
         fn check_no_cte_scan(node: &PlanNode, name: &str) -> bool {
             match node {
                 PlanNode::CTEScan { name: cte_name } => cte_name != name,
-                PlanNode::Filter { input, .. } |
-                PlanNode::Project { input, .. } |
-                PlanNode::Limit { input, .. } |
-                PlanNode::Sort { input, .. } |
-                PlanNode::Distinct { input } |
-                PlanNode::Aggregate { input, .. } |
-                PlanNode::ToTraces { input } |
-                PlanNode::HavingFilter { input, .. } |
-                PlanNode::PatternMatch { input, .. } |
-                PlanNode::Window { input, .. } |
-                PlanNode::Anomaly { input, .. } |
-                PlanNode::WindowFunction { input, .. } => check_no_cte_scan(input, name),
-                PlanNode::Join { left, right, .. } |
-                PlanNode::Union { left, right, .. } |
-                PlanNode::Intersect { left, right, .. } |
-                PlanNode::Except { left, right, .. } => {
+                PlanNode::Filter { input, .. }
+                | PlanNode::Project { input, .. }
+                | PlanNode::Limit { input, .. }
+                | PlanNode::Sort { input, .. }
+                | PlanNode::Distinct { input }
+                | PlanNode::Aggregate { input, .. }
+                | PlanNode::ToTraces { input }
+                | PlanNode::HavingFilter { input, .. }
+                | PlanNode::PatternMatch { input, .. }
+                | PlanNode::Window { input, .. }
+                | PlanNode::Anomaly { input, .. }
+                | PlanNode::WindowFunction { input, .. } => check_no_cte_scan(input, name),
+                PlanNode::Join { left, right, .. }
+                | PlanNode::Union { left, right, .. }
+                | PlanNode::Intersect { left, right, .. }
+                | PlanNode::Except { left, right, .. } => {
                     check_no_cte_scan(left, name) && check_no_cte_scan(right, name)
                 }
                 _ => true,
@@ -1763,8 +1822,9 @@ mod tests {
         // Multi-use CTE should NOT be inlined
         let query = Parser::parse(
             "WITH my_cte AS (SELECT span.name FROM spans()) \
-             SELECT * FROM my_cte c1 JOIN my_cte c2 ON c1.name = c2.name"
-        ).unwrap();
+             SELECT * FROM my_cte c1 JOIN my_cte c2 ON c1.name = c2.name",
+        )
+        .unwrap();
         let plan = Planner::plan(&query);
 
         // The CTE should NOT be marked as inlined
@@ -1780,8 +1840,9 @@ mod tests {
         // Unused CTE (0 references) should not be inlined
         let query = Parser::parse(
             "WITH unused_cte AS (SELECT span.name FROM spans()) \
-             SELECT * FROM spans()"
-        ).unwrap();
+             SELECT * FROM spans()",
+        )
+        .unwrap();
         let plan = Planner::plan(&query);
 
         // The unused CTE should NOT be marked as inlined (used 0 times, not 1)

@@ -157,11 +157,7 @@ impl HotIndex {
     }
 
     /// Query spans within a time range
-    pub async fn query_time_range(
-        &self,
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
-    ) -> Vec<Span> {
+    pub async fn query_time_range(&self, start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<Span> {
         let spans = self.spans_by_id.read().await;
 
         spans
@@ -213,7 +209,10 @@ impl HotIndex {
             }
         }
 
-        debug!(count = expired_count, "Cleaned up expired hot index entries");
+        debug!(
+            count = expired_count,
+            "Cleaned up expired hot index entries"
+        );
     }
 
     /// Get the number of spans in the index

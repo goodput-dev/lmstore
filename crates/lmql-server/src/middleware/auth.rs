@@ -183,9 +183,7 @@ where
                 }
                 None => {
                     // Also check X-API-Key header
-                    req.headers()
-                        .get("X-API-Key")
-                        .and_then(|v| v.to_str().ok())
+                    req.headers().get("X-API-Key").and_then(|v| v.to_str().ok())
                 }
             };
 

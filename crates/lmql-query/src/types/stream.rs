@@ -48,7 +48,15 @@ impl StreamType {
     /// Get allowed stages for this stream type
     pub fn allowed_stages(&self) -> &'static [&'static str] {
         match self {
-            StreamType::SpanStream => &["where", "select", "limit", "sort", "toTraces", "summarize", "window"],
+            StreamType::SpanStream => &[
+                "where",
+                "select",
+                "limit",
+                "sort",
+                "toTraces",
+                "summarize",
+                "window",
+            ],
             StreamType::TraceStream => &["where", "select", "limit", "sort", "summarize", "match"],
             StreamType::TableStream { .. } => &["where", "sort", "limit", "select"],
         }

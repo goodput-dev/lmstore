@@ -535,10 +535,7 @@ mod tests {
     use super::*;
 
     fn tokenize(input: &str) -> Vec<TokenKind> {
-        Lexer::tokenize(input)
-            .into_iter()
-            .map(|t| t.kind)
-            .collect()
+        Lexer::tokenize(input).into_iter().map(|t| t.kind).collect()
     }
 
     #[test]
@@ -883,20 +880,13 @@ mod tests {
     fn test_braces() {
         assert_eq!(
             tokenize("{ }"),
-            vec![
-                TokenKind::LBrace,
-                TokenKind::RBrace,
-                TokenKind::Eof,
-            ]
+            vec![TokenKind::LBrace, TokenKind::RBrace, TokenKind::Eof,]
         );
     }
 
     #[test]
     fn test_arrow() {
-        assert_eq!(
-            tokenize("->"),
-            vec![TokenKind::Arrow, TokenKind::Eof]
-        );
+        assert_eq!(tokenize("->"), vec![TokenKind::Arrow, TokenKind::Eof]);
     }
 
     #[test]

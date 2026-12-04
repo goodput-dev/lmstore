@@ -52,9 +52,7 @@ impl RateLimitState {
         let quota = Quota::per_second(
             NonZeroU32::new(config.requests_per_second).unwrap_or(NonZeroU32::new(100).unwrap()),
         )
-        .allow_burst(
-            NonZeroU32::new(config.burst_size).unwrap_or(NonZeroU32::new(200).unwrap()),
-        );
+        .allow_burst(NonZeroU32::new(config.burst_size).unwrap_or(NonZeroU32::new(200).unwrap()));
 
         Self {
             limiter: RateLimiter::direct(quota),

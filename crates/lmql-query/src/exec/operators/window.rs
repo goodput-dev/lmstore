@@ -79,7 +79,9 @@ impl WindowOperator {
             let cutoff = watermark - self.grace_period;
 
             // Collect window starts that are ready to emit
-            let ready_windows: Vec<i64> = self.windows.keys()
+            let ready_windows: Vec<i64> = self
+                .windows
+                .keys()
                 .filter(|&&window_start| {
                     let window_end = window_start + self.duration;
                     window_end <= cutoff && !self.emitted_windows.contains(&window_start)
@@ -192,8 +194,14 @@ impl WindowOperator {
                 } else {
                     row.clone()
                 };
-                windowed_row.insert(Cow::Owned("_window_start".to_string()), Value::Int(window_start));
-                windowed_row.insert(Cow::Owned("_window_end".to_string()), Value::Int(window_start + self.duration));
+                windowed_row.insert(
+                    Cow::Owned("_window_start".to_string()),
+                    Value::Int(window_start),
+                );
+                windowed_row.insert(
+                    Cow::Owned("_window_end".to_string()),
+                    Value::Int(window_start + self.duration),
+                );
 
                 windowed_rows.push(Arc::new(windowed_row));
             }
@@ -229,7 +237,8 @@ impl Operator for WindowOperator {
         loop {
             // First, drain any buffered output
             if !self.output_buffer.is_empty() {
-                let batch: Vec<Row> = self.output_buffer
+                let batch: Vec<Row> = self
+                    .output_buffer
                     .drain(..self.output_buffer.len().min(BATCH_SIZE))
                     .collect();
                 return Ok(Some(batch));
@@ -326,7 +335,7 @@ mod tests {
         let op = WindowOperator::new(
             Box::new(MockOperator),
             WindowType::Hop,
-            2_000_000_000, // 2 second window
+            2_000_000_000,       // 2 second window
             Some(1_000_000_000), // 1 second slide
             test_field_ref(),
         );

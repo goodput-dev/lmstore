@@ -156,7 +156,10 @@ impl DrainManager {
         let (started_at, timeout) = {
             let state = self.state.read().await;
             match *state {
-                DrainState::Draining { started_at, timeout } => (started_at, timeout),
+                DrainState::Draining {
+                    started_at,
+                    timeout,
+                } => (started_at, timeout),
                 DrainState::Active => {
                     warn!("wait_for_drain called while active, returning immediately");
                     return DrainResult {
@@ -218,7 +221,10 @@ impl DrainManager {
                 timeout_secs = timeout.as_secs(),
                 "Drain timeout expired with in-flight requests"
             );
-            (initial_in_flight.saturating_sub(final_in_flight), final_in_flight)
+            (
+                initial_in_flight.saturating_sub(final_in_flight),
+                final_in_flight,
+            )
         };
 
         info!(
@@ -359,7 +365,10 @@ mod tests {
         manager.request_started();
 
         // Start drain with short timeout
-        manager.start_drain(Duration::from_millis(100)).await.unwrap();
+        manager
+            .start_drain(Duration::from_millis(100))
+            .await
+            .unwrap();
 
         // Wait for drain (should timeout)
         let result = manager.wait_for_drain().await;

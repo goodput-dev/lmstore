@@ -88,9 +88,7 @@ pub fn cache_scalar_result(query_json: &str, value: Value) {
 
 /// Get a cached scalar subquery result
 pub fn get_cached_scalar(query_json: &str) -> Option<Value> {
-    SUBQUERY_CACHE.with(|cache| {
-        cache.borrow().get_scalar(query_json).cloned()
-    })
+    SUBQUERY_CACHE.with(|cache| cache.borrow().get_scalar(query_json).cloned())
 }
 
 /// Store an EXISTS subquery result in the cache
@@ -102,9 +100,7 @@ pub fn cache_exists_result(query_json: &str, exists: bool) {
 
 /// Get a cached EXISTS subquery result
 pub fn get_cached_exists(query_json: &str) -> Option<bool> {
-    SUBQUERY_CACHE.with(|cache| {
-        cache.borrow().get_exists(query_json)
-    })
+    SUBQUERY_CACHE.with(|cache| cache.borrow().get_exists(query_json))
 }
 
 /// Store an IN subquery result in the cache
@@ -116,9 +112,7 @@ pub fn cache_in_result(query_json: &str, values: HashSet<String>) {
 
 /// Get a cached IN subquery result
 pub fn get_cached_in(query_json: &str) -> Option<HashSet<String>> {
-    SUBQUERY_CACHE.with(|cache| {
-        cache.borrow().get_in(query_json).cloned()
-    })
+    SUBQUERY_CACHE.with(|cache| cache.borrow().get_in(query_json).cloned())
 }
 
 /// Convert a Value to a string for IN comparison
@@ -171,7 +165,10 @@ impl Default for CorrelationInfo {
 ///
 /// This is a simplified detection that looks for qualified field references
 /// like `outer.column` where `outer` is not a table defined in the subquery.
-pub fn detect_correlation(subquery_json: &serde_json::Value, outer_columns: &HashSet<String>) -> CorrelationInfo {
+pub fn detect_correlation(
+    subquery_json: &serde_json::Value,
+    outer_columns: &HashSet<String>,
+) -> CorrelationInfo {
     let mut info = CorrelationInfo::new();
 
     // Try to parse the subquery
@@ -183,7 +180,12 @@ pub fn detect_correlation(subquery_json: &serde_json::Value, outer_columns: &Has
         // Find field references in the WHERE clause that reference outer tables
         for stage in &query.stages {
             if let crate::ast::Stage::Where(where_stage) = stage {
-                find_outer_refs(&where_stage.predicate, &subquery_tables, outer_columns, &mut info.outer_refs);
+                find_outer_refs(
+                    &where_stage.predicate,
+                    &subquery_tables,
+                    outer_columns,
+                    &mut info.outer_refs,
+                );
             }
         }
     }
@@ -280,9 +282,13 @@ fn find_outer_refs(
             }
         }
         // Leaf expressions or subqueries (don't recurse into nested subqueries)
-        Expr::Literal(_) | Expr::Exists(_) | Expr::ScalarSubquery(_) |
-        Expr::ExistsSubquery(_) | Expr::InSubquery(_) | Expr::QuantifiedComparison(_) |
-        Expr::WindowFunction(_) => {}
+        Expr::Literal(_)
+        | Expr::Exists(_)
+        | Expr::ScalarSubquery(_)
+        | Expr::ExistsSubquery(_)
+        | Expr::InSubquery(_)
+        | Expr::QuantifiedComparison(_)
+        | Expr::WindowFunction(_) => {}
     }
 }
 
@@ -291,7 +297,7 @@ pub struct SubqueryCollector {
     pub scalar_subqueries: Vec<serde_json::Value>,
     pub exists_subqueries: Vec<(serde_json::Value, bool)>, // (query_json, negated)
     pub in_subqueries: Vec<(serde_json::Value, bool)>,     // (query_json, negated)
-    pub quantified_subqueries: Vec<serde_json::Value>,     // ANY/ALL subqueries (use same cache as IN)
+    pub quantified_subqueries: Vec<serde_json::Value>, // ANY/ALL subqueries (use same cache as IN)
 }
 
 impl SubqueryCollector {
@@ -331,7 +337,8 @@ impl SubqueryCollector {
                 self.scalar_subqueries.push(sq.query_json.clone());
             }
             Expr::ExistsSubquery(eq) => {
-                self.exists_subqueries.push((eq.query_json.clone(), eq.negated));
+                self.exists_subqueries
+                    .push((eq.query_json.clone(), eq.negated));
             }
             Expr::InSubquery(iq) => {
                 // Also collect from the expression being checked
@@ -381,8 +388,7 @@ impl SubqueryCollector {
                 self.quantified_subqueries.push(qc.query_json.clone());
             }
             // Leaf expressions - no recursion needed
-            Expr::Literal(_) | Expr::FieldRef(_) | Expr::Exists(_) |
-            Expr::WindowFunction(_) => {}
+            Expr::Literal(_) | Expr::FieldRef(_) | Expr::Exists(_) | Expr::WindowFunction(_) => {}
         }
     }
 }

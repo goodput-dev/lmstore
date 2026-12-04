@@ -42,7 +42,10 @@ pub enum ScaleAction {
     /// No action needed
     NoAction,
     /// Increase memory limits
-    IncreaseMemory { current_gb: f64, recommended_gb: f64 },
+    IncreaseMemory {
+        current_gb: f64,
+        recommended_gb: f64,
+    },
     /// Add an ingest worker
     AddIngestWorker { reason: String },
     /// Add a query worker
@@ -54,9 +57,17 @@ pub enum ScaleAction {
     /// Add replica for HA
     AddReplica { shard_id: u32 },
     /// Scale down workers
-    ScaleDown { worker_type: String, current: u32, recommended: u32 },
+    ScaleDown {
+        worker_type: String,
+        current: u32,
+        recommended: u32,
+    },
     /// Optimize configuration
-    OptimizeConfig { setting: String, current: String, recommended: String },
+    OptimizeConfig {
+        setting: String,
+        current: String,
+        recommended: String,
+    },
 }
 
 /// A scaling recommendation
@@ -156,12 +167,18 @@ impl RecommendationEngine {
         urgent: bool,
     ) -> Vec<ScaleRecommendation> {
         let mut recommendations = Vec::new();
-        let priority = if urgent { Priority::Critical } else { Priority::Medium };
+        let priority = if urgent {
+            Priority::Critical
+        } else {
+            Priority::Medium
+        };
 
         // Check each trigger and generate specific recommendations
         for trigger in &status.triggers {
             match trigger.name.as_str() {
-                "memory_usage" if matches!(trigger.state, TriggerState::Active | TriggerState::Critical) => {
+                "memory_usage"
+                    if matches!(trigger.state, TriggerState::Active | TriggerState::Critical) =>
+                {
                     let recommended_gb = (self.memory_gb * 1.5).ceil();
                     recommendations.push(ScaleRecommendation {
                         action: ScaleAction::IncreaseMemory {
@@ -184,7 +201,9 @@ impl RecommendationEngine {
                         ),
                     });
                 }
-                "query_latency_p95" if matches!(trigger.state, TriggerState::Active | TriggerState::Critical) => {
+                "query_latency_p95"
+                    if matches!(trigger.state, TriggerState::Active | TriggerState::Critical) =>
+                {
                     recommendations.push(ScaleRecommendation {
                         action: ScaleAction::AddQueryWorker {
                             reason: format!("P95 latency at {}ms", trigger.current_value as u64),
@@ -204,7 +223,9 @@ impl RecommendationEngine {
                         ),
                     });
                 }
-                "ingest_queue_depth" if matches!(trigger.state, TriggerState::Active | TriggerState::Critical) => {
+                "ingest_queue_depth"
+                    if matches!(trigger.state, TriggerState::Active | TriggerState::Critical) =>
+                {
                     recommendations.push(ScaleRecommendation {
                         action: ScaleAction::AddIngestWorker {
                             reason: format!("Queue depth at {}", trigger.current_value as u64),
@@ -231,7 +252,10 @@ impl RecommendationEngine {
         recommendations
     }
 
-    fn generate_scale_down_recommendations(&self, _status: &ScaleStatus) -> Vec<ScaleRecommendation> {
+    fn generate_scale_down_recommendations(
+        &self,
+        _status: &ScaleStatus,
+    ) -> Vec<ScaleRecommendation> {
         let mut recommendations = Vec::new();
 
         if self.query_workers > 1 {
@@ -250,7 +274,8 @@ impl RecommendationEngine {
                 ],
                 impact: format!(
                     "Reduce query workers from {} to {} to save resources.",
-                    self.query_workers, self.query_workers - 1
+                    self.query_workers,
+                    self.query_workers - 1
                 ),
             });
         }
@@ -271,7 +296,8 @@ impl RecommendationEngine {
                 ],
                 impact: format!(
                     "Reduce ingest workers from {} to {} to save resources.",
-                    self.ingest_workers, self.ingest_workers - 1
+                    self.ingest_workers,
+                    self.ingest_workers - 1
                 ),
             });
         }
@@ -284,58 +310,70 @@ impl RecommendationEngine {
 
         // Check if we should recommend transitioning to next stage
         match (current, status.assessment) {
-            (ScaleStage::Stage0, ScaleAssessment::ScaleUpRecommended | ScaleAssessment::ScaleUpUrgent) => {
-                Some(ScaleRecommendation {
-                    action: ScaleAction::TransitionStage {
-                        from: ScaleStage::Stage0,
-                        to: ScaleStage::Stage1,
-                    },
-                    reason: "Current single-node local setup is reaching capacity.".to_string(),
-                    priority: if matches!(status.assessment, ScaleAssessment::ScaleUpUrgent) {
-                        Priority::High
-                    } else {
-                        Priority::Medium
-                    },
-                    commands: vec![
-                        "# Configure S3 backend for durable storage".to_string(),
-                        "export LMQL_STORAGE_BACKEND=s3".to_string(),
-                        "export LMQL_S3_BUCKET=your-bucket".to_string(),
-                        "export LMQL_S3_REGION=us-east-1".to_string(),
-                        "lmql-server --config config.toml".to_string(),
-                    ],
-                    impact: "Stage 1 provides durable storage and prepares for multi-node deployment.".to_string(),
-                })
-            }
-            (ScaleStage::Stage1, ScaleAssessment::ScaleUpRecommended | ScaleAssessment::ScaleUpUrgent) => {
-                Some(ScaleRecommendation {
-                    action: ScaleAction::TransitionStage {
-                        from: ScaleStage::Stage1,
-                        to: ScaleStage::Stage2,
-                    },
-                    reason: "Single-node deployment is reaching capacity. Multi-node recommended.".to_string(),
-                    priority: if matches!(status.assessment, ScaleAssessment::ScaleUpUrgent) {
-                        Priority::High
-                    } else {
-                        Priority::Medium
-                    },
-                    commands: vec![
-                        "# Deploy Redis for coordination".to_string(),
-                        "# Start coordinator node".to_string(),
-                        "lmql-server --mode full --distributed --redis-url redis://...".to_string(),
-                        "# Add workers as needed".to_string(),
-                        "lmql-server --mode ingest-only --distributed --redis-url redis://...".to_string(),
-                        "lmql-server --mode query-only --distributed --redis-url redis://...".to_string(),
-                    ],
-                    impact: "Stage 2 enables horizontal scaling with separate ingest and query workers.".to_string(),
-                })
-            }
-            (ScaleStage::Stage2, ScaleAssessment::ScaleUpUrgent) if self.ingest_workers >= 4 || self.query_workers >= 4 => {
+            (
+                ScaleStage::Stage0,
+                ScaleAssessment::ScaleUpRecommended | ScaleAssessment::ScaleUpUrgent,
+            ) => Some(ScaleRecommendation {
+                action: ScaleAction::TransitionStage {
+                    from: ScaleStage::Stage0,
+                    to: ScaleStage::Stage1,
+                },
+                reason: "Current single-node local setup is reaching capacity.".to_string(),
+                priority: if matches!(status.assessment, ScaleAssessment::ScaleUpUrgent) {
+                    Priority::High
+                } else {
+                    Priority::Medium
+                },
+                commands: vec![
+                    "# Configure S3 backend for durable storage".to_string(),
+                    "export LMQL_STORAGE_BACKEND=s3".to_string(),
+                    "export LMQL_S3_BUCKET=your-bucket".to_string(),
+                    "export LMQL_S3_REGION=us-east-1".to_string(),
+                    "lmql-server --config config.toml".to_string(),
+                ],
+                impact: "Stage 1 provides durable storage and prepares for multi-node deployment."
+                    .to_string(),
+            }),
+            (
+                ScaleStage::Stage1,
+                ScaleAssessment::ScaleUpRecommended | ScaleAssessment::ScaleUpUrgent,
+            ) => Some(ScaleRecommendation {
+                action: ScaleAction::TransitionStage {
+                    from: ScaleStage::Stage1,
+                    to: ScaleStage::Stage2,
+                },
+                reason: "Single-node deployment is reaching capacity. Multi-node recommended."
+                    .to_string(),
+                priority: if matches!(status.assessment, ScaleAssessment::ScaleUpUrgent) {
+                    Priority::High
+                } else {
+                    Priority::Medium
+                },
+                commands: vec![
+                    "# Deploy Redis for coordination".to_string(),
+                    "# Start coordinator node".to_string(),
+                    "lmql-server --mode full --distributed --redis-url redis://...".to_string(),
+                    "# Add workers as needed".to_string(),
+                    "lmql-server --mode ingest-only --distributed --redis-url redis://..."
+                        .to_string(),
+                    "lmql-server --mode query-only --distributed --redis-url redis://..."
+                        .to_string(),
+                ],
+                impact:
+                    "Stage 2 enables horizontal scaling with separate ingest and query workers."
+                        .to_string(),
+            }),
+            (ScaleStage::Stage2, ScaleAssessment::ScaleUpUrgent)
+                if self.ingest_workers >= 4 || self.query_workers >= 4 =>
+            {
                 Some(ScaleRecommendation {
                     action: ScaleAction::TransitionStage {
                         from: ScaleStage::Stage2,
                         to: ScaleStage::Stage3,
                     },
-                    reason: "Multi-node deployment is reaching horizontal limits. Sharding recommended.".to_string(),
+                    reason:
+                        "Multi-node deployment is reaching horizontal limits. Sharding recommended."
+                            .to_string(),
                     priority: Priority::High,
                     commands: vec![
                         "# Enable sharding for larger scale".to_string(),
@@ -400,16 +438,15 @@ mod tests {
         assert!(recommendations.len() >= 2);
 
         // Check that we have a memory recommendation
-        let has_memory_rec = recommendations.iter().any(|r| {
-            matches!(r.action, ScaleAction::IncreaseMemory { .. })
-        });
+        let has_memory_rec = recommendations
+            .iter()
+            .any(|r| matches!(r.action, ScaleAction::IncreaseMemory { .. }));
         assert!(has_memory_rec);
     }
 
     #[test]
     fn test_scale_down_recommendations() {
-        let engine = RecommendationEngine::new()
-            .with_workers(3, 3);
+        let engine = RecommendationEngine::new().with_workers(3, 3);
         let mut trigger_service = ScaleTriggerService::new();
 
         // Very low usage
@@ -423,9 +460,9 @@ mod tests {
         let recommendations = engine.recommend(&status);
 
         // Should have scale down recommendations
-        let has_scale_down = recommendations.iter().any(|r| {
-            matches!(r.action, ScaleAction::ScaleDown { .. })
-        });
+        let has_scale_down = recommendations
+            .iter()
+            .any(|r| matches!(r.action, ScaleAction::ScaleDown { .. }));
         assert!(has_scale_down);
     }
 
@@ -447,7 +484,13 @@ mod tests {
 
         // Should have a stage transition recommendation
         let has_transition = recommendations.iter().any(|r| {
-            matches!(r.action, ScaleAction::TransitionStage { from: ScaleStage::Stage0, to: ScaleStage::Stage1 })
+            matches!(
+                r.action,
+                ScaleAction::TransitionStage {
+                    from: ScaleStage::Stage0,
+                    to: ScaleStage::Stage1
+                }
+            )
         });
         assert!(has_transition);
     }

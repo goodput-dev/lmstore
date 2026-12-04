@@ -288,9 +288,7 @@ impl Operator for UnifiedScanOperator {
                     if self.deduplicate {
                         // Track span IDs for deduplication
                         for row in &batch {
-                            if let Some(Value::String(span_id)) =
-                                row.get(fields::SPAN_SPAN_ID)
-                            {
+                            if let Some(Value::String(span_id)) = row.get(fields::SPAN_SPAN_ID) {
                                 self.seen_span_ids.insert(span_id.clone());
                             }
                         }
@@ -312,8 +310,7 @@ impl Operator for UnifiedScanOperator {
                         let filtered: Vec<Row> = batch
                             .into_iter()
                             .filter(|row| {
-                                if let Some(Value::String(span_id)) =
-                                    row.get(fields::SPAN_SPAN_ID)
+                                if let Some(Value::String(span_id)) = row.get(fields::SPAN_SPAN_ID)
                                 {
                                     !self.seen_span_ids.contains(span_id)
                                 } else {

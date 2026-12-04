@@ -53,9 +53,7 @@ pub struct ServerStats {
 }
 
 /// Get server status
-pub async fn status_handler(
-    State(state): State<Arc<RwLock<ServerState>>>,
-) -> Json<StatusResponse> {
+pub async fn status_handler(State(state): State<Arc<RwLock<ServerState>>>) -> Json<StatusResponse> {
     let state = state.read().await;
 
     let segment_count = state.segment_count().await.unwrap_or(0);
@@ -86,9 +84,7 @@ pub async fn status_handler(
 /// This combines metrics from:
 /// - lmql_core::metrics (query metrics, ingest metrics)
 /// - Server state (segments, indexes, pipeline stats)
-pub async fn metrics_handler(
-    State(state): State<Arc<RwLock<ServerState>>>,
-) -> impl IntoResponse {
+pub async fn metrics_handler(State(state): State<Arc<RwLock<ServerState>>>) -> impl IntoResponse {
     let state = state.read().await;
 
     // Update state-based gauges in the prometheus registry

@@ -381,9 +381,7 @@ pub struct StorageConfigInfo {
 }
 
 /// Get server configuration
-pub async fn config_handler(
-    State(state): State<Arc<RwLock<ServerState>>>,
-) -> Json<ConfigResponse> {
+pub async fn config_handler(State(state): State<Arc<RwLock<ServerState>>>) -> Json<ConfigResponse> {
     let state = state.read().await;
     let config = &state.config;
 
@@ -426,9 +424,7 @@ pub struct ReadyResponse {
 /// Returns 200 OK if the server is ready to accept requests,
 /// or 503 Service Unavailable if draining or drained.
 /// Used by load balancers and Kubernetes readiness probes.
-pub async fn ready_handler(
-    State(state): State<Arc<RwLock<ServerState>>>,
-) -> impl IntoResponse {
+pub async fn ready_handler(State(state): State<Arc<RwLock<ServerState>>>) -> impl IntoResponse {
     let state = state.read().await;
     let drain_manager = &state.drain_manager;
 
@@ -553,10 +549,7 @@ pub async fn drain_handler(
                     Json(DrainResponse {
                         success: true,
                         state: "draining".to_string(),
-                        message: format!(
-                            "Drain initiated with {}s timeout",
-                            request.timeout_secs
-                        ),
+                        message: format!("Drain initiated with {}s timeout", request.timeout_secs),
                         in_flight_at_start,
                         result: None,
                     }),
@@ -740,8 +733,7 @@ pub async fn recommend_handler(
     let status = trigger_service.evaluate(&system_metrics);
 
     // Generate recommendations
-    let engine = RecommendationEngine::new()
-        .with_distributed(state.is_distributed());
+    let engine = RecommendationEngine::new().with_distributed(state.is_distributed());
 
     let recommendations = engine.recommend(&status);
     let count = recommendations.len();

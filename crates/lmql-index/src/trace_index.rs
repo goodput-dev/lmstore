@@ -212,7 +212,12 @@ impl TraceIndex {
 
             // Parse locations from value using rkyv
             let locations: Vec<TraceLocation> = WireTraceLocations::from_bytes(&value)
-                .map(|w| w.locations.into_iter().map(TraceLocation::from_wire).collect())
+                .map(|w| {
+                    w.locations
+                        .into_iter()
+                        .map(TraceLocation::from_wire)
+                        .collect()
+                })
                 .unwrap_or_default();
 
             if !locations.is_empty() {
@@ -261,7 +266,12 @@ impl TraceIndex {
 
             // Parse locations from value using rkyv
             let locations: Vec<TraceLocation> = WireTraceLocations::from_bytes(&value)
-                .map(|w| w.locations.into_iter().map(TraceLocation::from_wire).collect())
+                .map(|w| {
+                    w.locations
+                        .into_iter()
+                        .map(TraceLocation::from_wire)
+                        .collect()
+                })
                 .unwrap_or_default();
 
             if !locations.is_empty() {
@@ -317,7 +327,12 @@ impl TraceIndex {
                 })?
                 .map(|v| {
                     WireTraceLocations::from_bytes(&v)
-                        .map(|w| w.locations.into_iter().map(TraceLocation::from_wire).collect())
+                        .map(|w| {
+                            w.locations
+                                .into_iter()
+                                .map(TraceLocation::from_wire)
+                                .collect()
+                        })
                         .unwrap_or_default()
                 })
                 .unwrap_or_default();
@@ -360,7 +375,12 @@ impl TraceIndex {
                 })?
                 .map(|v| {
                     WireTraceLocations::from_bytes(&v)
-                        .map(|w| w.locations.into_iter().map(TraceLocation::from_wire).collect())
+                        .map(|w| {
+                            w.locations
+                                .into_iter()
+                                .map(TraceLocation::from_wire)
+                                .collect()
+                        })
                         .unwrap_or_default()
                 })
                 .unwrap_or_default();
@@ -399,7 +419,10 @@ impl TraceIndex {
         {
             let mut cache = self.cache.write().unwrap();
             for (trace_id, locations) in &grouped {
-                cache.entry(*trace_id).or_default().extend(locations.clone());
+                cache
+                    .entry(*trace_id)
+                    .or_default()
+                    .extend(locations.clone());
             }
         }
 
@@ -418,7 +441,12 @@ impl TraceIndex {
                     })?
                     .map(|v| {
                         WireTraceLocations::from_bytes(&v)
-                            .map(|w| w.locations.into_iter().map(TraceLocation::from_wire).collect())
+                            .map(|w| {
+                                w.locations
+                                    .into_iter()
+                                    .map(TraceLocation::from_wire)
+                                    .collect()
+                            })
                             .unwrap_or_default()
                     })
                     .unwrap_or_default();
@@ -463,7 +491,12 @@ impl TraceIndex {
                     reason: format!("failed to read trace index: {}", e),
                 })? {
                     let locations: Vec<TraceLocation> = WireTraceLocations::from_bytes(&value)
-                        .map(|w| w.locations.into_iter().map(TraceLocation::from_wire).collect())
+                        .map(|w| {
+                            w.locations
+                                .into_iter()
+                                .map(TraceLocation::from_wire)
+                                .collect()
+                        })
                         .unwrap_or_default();
                     if !locations.is_empty() {
                         self.stats.hit_count.fetch_add(1, Ordering::Relaxed);
@@ -753,8 +786,7 @@ mod tests {
 
         // Reopen with lazy loading
         {
-            let index =
-                TraceIndex::with_persistence_lazy(temp.path().join("trace_index")).unwrap();
+            let index = TraceIndex::with_persistence_lazy(temp.path().join("trace_index")).unwrap();
 
             // Cache should not be loaded yet
             assert!(!index.is_cache_loaded());

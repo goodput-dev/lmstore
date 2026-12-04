@@ -399,7 +399,9 @@ impl NestedLoopJoinOperator {
                     // Done with this probe row
                     // For LEFT OUTER: output unmatched left row with NULLs
                     if matches!(self.join_type, JoinType::LeftOuter | JoinType::FullOuter) {
-                        if self.left_idx < self.left_matched.len() && !self.left_matched[self.left_idx] {
+                        if self.left_idx < self.left_matched.len()
+                            && !self.left_matched[self.left_idx]
+                        {
                             let row = self.merge_rows(probe_row, None);
                             output.push(row);
                         }
@@ -646,9 +648,10 @@ mod tests {
             make_row(vec![("id", Value::Int(3))]),
         ]];
 
-        let right = vec![vec![
-            make_row(vec![("id", Value::Int(1)), ("val", Value::Int(100))]),
-        ]];
+        let right = vec![vec![make_row(vec![
+            ("id", Value::Int(1)),
+            ("val", Value::Int(100)),
+        ])]];
 
         // Condition: left.id = right.id (simulated with field comparison)
         // For simplicity, we'll use a condition that checks id equality
@@ -694,8 +697,8 @@ mod tests {
         ]];
 
         let right = vec![vec![
-            make_row(vec![("y", Value::Int(7))]),   // x=10 > y=7, x=15 > y=7
-            make_row(vec![("y", Value::Int(12))]),  // x=15 > y=12
+            make_row(vec![("y", Value::Int(7))]),  // x=10 > y=7, x=15 > y=7
+            make_row(vec![("y", Value::Int(12))]), // x=15 > y=12
         ]];
 
         // Condition: x > y (theta join)
@@ -728,9 +731,14 @@ mod tests {
         // - x=5 has no match (5 > 7 false, 5 > 12 false) - excluded
         // - x=10 has match (10 > 7 true) - included once
         // - x=15 has matches (15 > 7 true, 15 > 12 true) - included once
-        assert_eq!(all_rows.len(), 2, "SEMI join should return left rows with at least one match");
+        assert_eq!(
+            all_rows.len(),
+            2,
+            "SEMI join should return left rows with at least one match"
+        );
 
-        let x_values: Vec<_> = all_rows.iter()
+        let x_values: Vec<_> = all_rows
+            .iter()
             .map(|r| r.get("x").unwrap().clone())
             .collect();
         assert!(x_values.contains(&Value::Int(10)));
@@ -747,8 +755,8 @@ mod tests {
         ]];
 
         let right = vec![vec![
-            make_row(vec![("y", Value::Int(7))]),   // x=10 > y=7, x=15 > y=7
-            make_row(vec![("y", Value::Int(12))]),  // x=15 > y=12
+            make_row(vec![("y", Value::Int(7))]),  // x=10 > y=7, x=15 > y=7
+            make_row(vec![("y", Value::Int(12))]), // x=15 > y=12
         ]];
 
         // Condition: x > y (theta join)
@@ -781,7 +789,11 @@ mod tests {
         // - x=5 has no match (5 > 7 false, 5 > 12 false) - included
         // - x=10 has match (10 > 7 true) - excluded
         // - x=15 has matches (15 > 7 true, 15 > 12 true) - excluded
-        assert_eq!(all_rows.len(), 1, "ANTI join should return left rows WITHOUT matches");
+        assert_eq!(
+            all_rows.len(),
+            1,
+            "ANTI join should return left rows WITHOUT matches"
+        );
 
         assert_eq!(all_rows[0].get("x").unwrap(), &Value::Int(5));
     }

@@ -32,10 +32,9 @@ pub static QUERY_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
 /// Query latency in seconds
 pub static QUERY_LATENCY: Lazy<HistogramVec> = Lazy::new(|| {
     let histogram = HistogramVec::new(
-        HistogramOpts::new("lmql_query_latency_seconds", "Query latency in seconds")
-            .buckets(vec![
-                0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
-            ]),
+        HistogramOpts::new("lmql_query_latency_seconds", "Query latency in seconds").buckets(vec![
+            0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+        ]),
         &["query_type"],
     )
     .expect("Failed to create QUERY_LATENCY metric");
@@ -48,10 +47,11 @@ pub static QUERY_LATENCY: Lazy<HistogramVec> = Lazy::new(|| {
 /// Number of rows scanned per query
 pub static QUERY_ROWS_SCANNED: Lazy<HistogramVec> = Lazy::new(|| {
     let histogram = HistogramVec::new(
-        HistogramOpts::new("lmql_query_rows_scanned", "Number of rows scanned per query")
-            .buckets(vec![
-                10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0,
-            ]),
+        HistogramOpts::new(
+            "lmql_query_rows_scanned",
+            "Number of rows scanned per query",
+        )
+        .buckets(vec![10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0]),
         &["query_type"],
     )
     .expect("Failed to create QUERY_ROWS_SCANNED metric");
@@ -80,8 +80,11 @@ pub static QUERY_SEGMENTS_SCANNED: Lazy<HistogramVec> = Lazy::new(|| {
 
 /// Currently executing queries
 pub static QUERY_IN_FLIGHT: Lazy<IntGauge> = Lazy::new(|| {
-    let gauge = IntGauge::new("lmql_query_in_flight", "Number of queries currently executing")
-        .expect("Failed to create QUERY_IN_FLIGHT metric");
+    let gauge = IntGauge::new(
+        "lmql_query_in_flight",
+        "Number of queries currently executing",
+    )
+    .expect("Failed to create QUERY_IN_FLIGHT metric");
     REGISTRY
         .register(Box::new(gauge.clone()))
         .expect("Failed to register QUERY_IN_FLIGHT metric");
@@ -163,9 +166,8 @@ pub static SEGMENTS_TOTAL: Lazy<IntGauge> = Lazy::new(|| {
 
 /// Total storage size in bytes
 pub static STORAGE_BYTES_TOTAL: Lazy<IntGauge> = Lazy::new(|| {
-    let gauge =
-        IntGauge::new("lmql_storage_bytes_total", "Total storage size in bytes")
-            .expect("Failed to create STORAGE_BYTES_TOTAL metric");
+    let gauge = IntGauge::new("lmql_storage_bytes_total", "Total storage size in bytes")
+        .expect("Failed to create STORAGE_BYTES_TOTAL metric");
     REGISTRY
         .register(Box::new(gauge.clone()))
         .expect("Failed to register STORAGE_BYTES_TOTAL metric");
@@ -238,9 +240,8 @@ pub static WAL_ENTRIES_TOTAL: Lazy<IntGauge> = Lazy::new(|| {
 
 /// WAL recovery spans
 pub static WAL_RECOVERY_SPANS: Lazy<IntCounter> = Lazy::new(|| {
-    let counter =
-        IntCounter::new("lmql_wal_recovery_spans_total", "Spans recovered from WAL")
-            .expect("Failed to create WAL_RECOVERY_SPANS metric");
+    let counter = IntCounter::new("lmql_wal_recovery_spans_total", "Spans recovered from WAL")
+        .expect("Failed to create WAL_RECOVERY_SPANS metric");
     REGISTRY
         .register(Box::new(counter.clone()))
         .expect("Failed to register WAL_RECOVERY_SPANS metric");
@@ -298,28 +299,47 @@ pub static HTTP_REQUEST_LATENCY: Lazy<HistogramVec> = Lazy::new(|| {
 // ============================================================================
 
 /// Record a successful query execution
-pub fn record_query_success(query_type: &str, latency_secs: f64, rows_scanned: usize, segments: usize) {
-    QUERY_TOTAL.with_label_values(&["success", query_type]).inc();
-    QUERY_LATENCY.with_label_values(&[query_type]).observe(latency_secs);
-    QUERY_ROWS_SCANNED.with_label_values(&[query_type]).observe(rows_scanned as f64);
-    QUERY_SEGMENTS_SCANNED.with_label_values(&[query_type]).observe(segments as f64);
+pub fn record_query_success(
+    query_type: &str,
+    latency_secs: f64,
+    rows_scanned: usize,
+    segments: usize,
+) {
+    QUERY_TOTAL
+        .with_label_values(&["success", query_type])
+        .inc();
+    QUERY_LATENCY
+        .with_label_values(&[query_type])
+        .observe(latency_secs);
+    QUERY_ROWS_SCANNED
+        .with_label_values(&[query_type])
+        .observe(rows_scanned as f64);
+    QUERY_SEGMENTS_SCANNED
+        .with_label_values(&[query_type])
+        .observe(segments as f64);
 }
 
 /// Record a failed query execution
 pub fn record_query_error(query_type: &str, latency_secs: f64) {
     QUERY_TOTAL.with_label_values(&["error", query_type]).inc();
-    QUERY_LATENCY.with_label_values(&[query_type]).observe(latency_secs);
+    QUERY_LATENCY
+        .with_label_values(&[query_type])
+        .observe(latency_secs);
 }
 
 /// Record span ingestion
 pub fn record_ingest(spans: usize, project: &str) {
     INGEST_SPANS_TOTAL.inc_by(spans as u64);
-    INGEST_SPANS_BY_PROJECT.with_label_values(&[project]).inc_by(spans as u64);
+    INGEST_SPANS_BY_PROJECT
+        .with_label_values(&[project])
+        .inc_by(spans as u64);
 }
 
 /// Record rejected spans
 pub fn record_rejected_spans(count: usize, reason: &str) {
-    INGEST_SPANS_REJECTED.with_label_values(&[reason]).inc_by(count as u64);
+    INGEST_SPANS_REJECTED
+        .with_label_values(&[reason])
+        .inc_by(count as u64);
 }
 
 /// Encode metrics in Prometheus text format

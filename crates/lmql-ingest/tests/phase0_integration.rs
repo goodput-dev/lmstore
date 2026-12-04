@@ -11,7 +11,9 @@ use std::sync::Arc;
 use tempfile::TempDir;
 
 /// Helper to create a test pipeline with all components
-async fn create_test_pipeline(temp: &TempDir) -> (IngestPipeline, Arc<TraceIndex>, Arc<dyn ObjectStorage>) {
+async fn create_test_pipeline(
+    temp: &TempDir,
+) -> (IngestPipeline, Arc<TraceIndex>, Arc<dyn ObjectStorage>) {
     let wal = Arc::new(Wal::open(temp.path().join("wal")).unwrap());
     let storage: Arc<dyn ObjectStorage> = Arc::new(MemoryBackend::new());
     let trace_index = Arc::new(TraceIndex::new());
@@ -19,14 +21,9 @@ async fn create_test_pipeline(temp: &TempDir) -> (IngestPipeline, Arc<TraceIndex
     let mut config = Config::default();
     config.ingest.max_batch_size = 1000; // High threshold to control flushing
 
-    let pipeline = IngestPipeline::new(
-        wal,
-        storage.clone(),
-        trace_index.clone(),
-        Arc::new(config),
-    )
-    .await
-    .unwrap();
+    let pipeline = IngestPipeline::new(wal, storage.clone(), trace_index.clone(), Arc::new(config))
+        .await
+        .unwrap();
 
     (pipeline, trace_index, storage)
 }
@@ -64,7 +61,11 @@ async fn test_phase0_complete_flow() {
     // Verify all traces are indexed
     for trace_id in &trace_ids {
         let locations = trace_index.lookup(*trace_id).unwrap();
-        assert!(locations.is_some(), "trace_id {:?} not found in index", trace_id);
+        assert!(
+            locations.is_some(),
+            "trace_id {:?} not found in index",
+            trace_id
+        );
     }
 
     // Verify manifest has the segment
@@ -99,14 +100,10 @@ async fn test_crash_recovery() {
         let mut config = Config::default();
         config.ingest.max_batch_size = 1000; // High threshold to prevent auto-flush
 
-        let mut pipeline = IngestPipeline::new(
-            wal.clone(),
-            storage.clone(),
-            trace_index,
-            Arc::new(config),
-        )
-        .await
-        .unwrap();
+        let mut pipeline =
+            IngestPipeline::new(wal.clone(), storage.clone(), trace_index, Arc::new(config))
+                .await
+                .unwrap();
 
         // Ingest 50 spans
         let spans: Vec<Span> = (0..50)
@@ -128,14 +125,10 @@ async fn test_crash_recovery() {
         let mut config = Config::default();
         config.ingest.max_batch_size = 1000;
 
-        let mut pipeline = IngestPipeline::new(
-            wal,
-            storage.clone(),
-            trace_index.clone(),
-            Arc::new(config),
-        )
-        .await
-        .unwrap();
+        let mut pipeline =
+            IngestPipeline::new(wal, storage.clone(), trace_index.clone(), Arc::new(config))
+                .await
+                .unwrap();
 
         // Recover should find the unflushed spans
         let result = pipeline.recover().await.unwrap();
@@ -194,21 +187,15 @@ async fn test_multiple_segments() {
     let mut config = Config::default();
     config.ingest.max_batch_size = 25; // Small batches to create multiple segments
 
-    let mut pipeline = IngestPipeline::new(
-        wal,
-        storage.clone(),
-        trace_index.clone(),
-        Arc::new(config),
-    )
-    .await
-    .unwrap();
+    let mut pipeline =
+        IngestPipeline::new(wal, storage.clone(), trace_index.clone(), Arc::new(config))
+            .await
+            .unwrap();
 
     // Ingest 100 spans in multiple batches
     for batch in 0..4 {
         let spans: Vec<Span> = (0..25)
-            .map(|i| {
-                Span::new(format!("batch{}.op{}", batch, i), "project")
-            })
+            .map(|i| Span::new(format!("batch{}.op{}", batch, i), "project"))
             .collect();
         pipeline.ingest(spans).await.unwrap();
     }
@@ -263,14 +250,9 @@ async fn test_index_persistence() {
         let mut config = Config::default();
         config.ingest.max_batch_size = 10;
 
-        let mut pipeline = IngestPipeline::new(
-            wal,
-            storage,
-            trace_index.clone(),
-            Arc::new(config),
-        )
-        .await
-        .unwrap();
+        let mut pipeline = IngestPipeline::new(wal, storage, trace_index.clone(), Arc::new(config))
+            .await
+            .unwrap();
 
         let span = Span::new("test.op", "project");
         trace_id = span.trace_id();

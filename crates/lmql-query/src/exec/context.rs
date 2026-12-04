@@ -62,7 +62,11 @@ impl ExecutionContext {
     }
 
     /// Add a numeric range index for a field
-    pub fn with_numeric_index(mut self, field_name: impl Into<String>, index: Arc<NumericRangeIndex>) -> Self {
+    pub fn with_numeric_index(
+        mut self,
+        field_name: impl Into<String>,
+        index: Arc<NumericRangeIndex>,
+    ) -> Self {
         self.numeric_indexes.insert(field_name.into(), index);
         self
     }

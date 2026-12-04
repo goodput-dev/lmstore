@@ -54,7 +54,8 @@ impl SpanValidator {
         // Use parallel validation for batches larger than threshold
         const PARALLEL_THRESHOLD: usize = 100;
 
-        let results: Vec<std::result::Result<(Span, bool), Error>> = if total >= PARALLEL_THRESHOLD {
+        let results: Vec<std::result::Result<(Span, bool), Error>> = if total >= PARALLEL_THRESHOLD
+        {
             // Parallel validation using rayon
             spans
                 .into_par_iter()
@@ -265,7 +266,8 @@ mod tests {
 
         let needs_normalize = Span::new("  needs.trim  ", "project");
 
-        let (spans, stats) = validator.validate_batch(vec![valid, invalid_project, needs_normalize]);
+        let (spans, stats) =
+            validator.validate_batch(vec![valid, invalid_project, needs_normalize]);
 
         assert_eq!(spans.len(), 2); // valid + normalized
         assert_eq!(stats.total, 3);

@@ -394,16 +394,12 @@ impl DistributedPipelineBuilder {
         coordinator: Arc<dyn WalCoordinatorTrait>,
         trace_index: Arc<TraceIndex>,
     ) -> Result<DistributedIngestPipeline> {
-        let core_config = self.core_config.unwrap_or_else(|| Arc::new(Config::default()));
+        let core_config = self
+            .core_config
+            .unwrap_or_else(|| Arc::new(Config::default()));
 
-        DistributedIngestPipeline::new(
-            storage,
-            coordinator,
-            trace_index,
-            core_config,
-            self.config,
-        )
-        .await
+        DistributedIngestPipeline::new(storage, coordinator, trace_index, core_config, self.config)
+            .await
     }
 }
 
@@ -455,10 +451,7 @@ mod tests {
     async fn test_ingest_basic() {
         let (mut pipeline, _) = test_pipeline().await;
 
-        let spans = vec![
-            Span::new("op1", "project"),
-            Span::new("op2", "project"),
-        ];
+        let spans = vec![Span::new("op1", "project"), Span::new("op2", "project")];
 
         let result = pipeline.ingest(spans).await.unwrap();
 
@@ -474,10 +467,7 @@ mod tests {
         let mut invalid_span = Span::new("op1", "project");
         invalid_span.project = "".to_string(); // Invalid
 
-        let spans = vec![
-            Span::new("valid", "project"),
-            invalid_span,
-        ];
+        let spans = vec![Span::new("valid", "project"), invalid_span];
 
         let result = pipeline.ingest(spans).await.unwrap();
 
@@ -498,9 +488,7 @@ mod tests {
 
         pipeline.ingest(spans).await.unwrap();
 
-        let http_spans = pipeline
-            .query_local(&|s| s.name.starts_with("http."))
-            .await;
+        let http_spans = pipeline.query_local(&|s| s.name.starts_with("http.")).await;
 
         assert_eq!(http_spans.len(), 2);
     }

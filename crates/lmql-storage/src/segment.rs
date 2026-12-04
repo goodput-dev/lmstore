@@ -96,7 +96,9 @@ impl ColumnStats {
             }
 
             // Compute duration stats
-            let duration_ns = (span.end_time - span.start_time).num_nanoseconds().unwrap_or(0);
+            let duration_ns = (span.end_time - span.start_time)
+                .num_nanoseconds()
+                .unwrap_or(0);
             duration_min_ns = Some(duration_min_ns.map_or(duration_ns, |min| min.min(duration_ns)));
             duration_max_ns = Some(duration_max_ns.map_or(duration_ns, |max| max.max(duration_ns)));
         }
@@ -144,10 +146,7 @@ pub struct SegmentMetadata {
 impl SegmentMetadata {
     /// Create new metadata from spans
     pub fn from_spans(id: SegmentId, spans: &[Span], size_bytes: usize, checksum: String) -> Self {
-        let mut projects = spans
-            .iter()
-            .map(|s| s.project.clone())
-            .collect::<Vec<_>>();
+        let mut projects = spans.iter().map(|s| s.project.clone()).collect::<Vec<_>>();
         projects.sort();
         projects.dedup();
 
@@ -272,8 +271,7 @@ impl Segment {
         use crate::wire::WireSegmentFile;
         use chrono::{TimeZone, Utc};
 
-        let wire_file = WireSegmentFile::from_bytes(data)
-            .map_err(|e| Error::Serialization(e))?;
+        let wire_file = WireSegmentFile::from_bytes(data).map_err(|e| Error::Serialization(e))?;
 
         if wire_file.version != SEGMENT_FORMAT_VERSION {
             return Err(Error::SegmentCorrupted {
@@ -286,12 +284,15 @@ impl Segment {
         }
 
         // Parse segment ID
-        let segment_id = wire_file.segment_id.parse::<uuid::Uuid>()
+        let segment_id = wire_file
+            .segment_id
+            .parse::<uuid::Uuid>()
             .map(SegmentId::from_uuid)
             .map_err(|e| Error::Serialization(format!("invalid segment id: {}", e)))?;
 
         // Convert wire spans to spans
-        let spans: Vec<Span> = wire_file.spans
+        let spans: Vec<Span> = wire_file
+            .spans
             .into_iter()
             .map(|ws| ws.into_span())
             .collect();
@@ -303,7 +304,9 @@ impl Segment {
             let mut min = i64::MAX;
             let mut max = i64::MIN;
             for span in &spans {
-                let duration_ns = (span.end_time - span.start_time).num_nanoseconds().unwrap_or(0);
+                let duration_ns = (span.end_time - span.start_time)
+                    .num_nanoseconds()
+                    .unwrap_or(0);
                 min = min.min(duration_ns);
                 max = max.max(duration_ns);
             }
@@ -333,7 +336,8 @@ impl Segment {
         // Reconstruct metadata
         let metadata = SegmentMetadata {
             id: segment_id,
-            created_at: Utc.timestamp_millis_opt(wire_file.created_at_ms)
+            created_at: Utc
+                .timestamp_millis_opt(wire_file.created_at_ms)
                 .single()
                 .unwrap_or_else(Utc::now),
             span_count: wire_file.span_count as usize,
@@ -477,8 +481,7 @@ mod tests {
             Span::new("test.op1", "project")
                 .with_attribute("http.method", "GET")
                 .with_attribute("http.status_code", 200i64),
-            Span::new("test.op2", "project")
-                .with_attribute("db.system", "postgres"),
+            Span::new("test.op2", "project").with_attribute("db.system", "postgres"),
         ];
 
         let segment = Segment::new(spans);

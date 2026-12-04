@@ -615,8 +615,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_intersect() {
-        let left = MockOperator::from_rows(vec![make_row(1, "a"), make_row(2, "b"), make_row(3, "c")]);
-        let right = MockOperator::from_rows(vec![make_row(2, "b"), make_row(3, "c"), make_row(4, "d")]);
+        let left =
+            MockOperator::from_rows(vec![make_row(1, "a"), make_row(2, "b"), make_row(3, "c")]);
+        let right =
+            MockOperator::from_rows(vec![make_row(2, "b"), make_row(3, "c"), make_row(4, "d")]);
 
         let mut op = IntersectOperator::new(Box::new(left), Box::new(right), false);
 
@@ -631,7 +633,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_except() {
-        let left = MockOperator::from_rows(vec![make_row(1, "a"), make_row(2, "b"), make_row(3, "c")]);
+        let left =
+            MockOperator::from_rows(vec![make_row(1, "a"), make_row(2, "b"), make_row(3, "c")]);
         let right = MockOperator::from_rows(vec![make_row(2, "b")]);
 
         let mut op = ExceptOperator::new(Box::new(left), Box::new(right), false);

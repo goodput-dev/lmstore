@@ -166,7 +166,12 @@ impl BackgroundCompactorBuilder {
     /// Build and start the background compactor
     ///
     /// Returns a handle to the background task and a shutdown sender.
-    pub fn start(self) -> (tokio::task::JoinHandle<CompactionRunStats>, watch::Sender<bool>) {
+    pub fn start(
+        self,
+    ) -> (
+        tokio::task::JoinHandle<CompactionRunStats>,
+        watch::Sender<bool>,
+    ) {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let compactor = BackgroundCompactor::from_config(
@@ -220,8 +225,7 @@ mod tests {
         let (_, shutdown_rx) = watch::channel(false);
         let config = CompactionConfig::default();
 
-        let compactor =
-            BackgroundCompactor::from_config(storage, manifest, &config, shutdown_rx);
+        let compactor = BackgroundCompactor::from_config(storage, manifest, &config, shutdown_rx);
 
         let stats = compactor.run_once().await.unwrap();
 

@@ -63,10 +63,7 @@ fn e2e_full_pipeline(c: &mut Criterion) {
 
                     // Query
                     let executor = harness.create_executor().await.unwrap();
-                    executor
-                        .execute("from spans() | limit 100")
-                        .await
-                        .unwrap();
+                    executor.execute("from spans() | limit 100").await.unwrap();
                 });
                 total += start.elapsed();
             }
@@ -115,12 +112,7 @@ fn e2e_queries(c: &mut Criterion) {
             let mut total = std::time::Duration::ZERO;
             for _ in 0..iters {
                 let start = Instant::now();
-                rt.block_on(async {
-                    executor
-                        .execute("from spans() | limit 100")
-                        .await
-                        .unwrap()
-                });
+                rt.block_on(async { executor.execute("from spans() | limit 100").await.unwrap() });
                 total += start.elapsed();
             }
             total
