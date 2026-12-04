@@ -2,6 +2,9 @@
 //!
 //! These tests verify the complete end-to-end flow:
 //! Spans → WAL → Segments → Object Storage → Indexed by trace_id
+//!
+//! Segments are written in format v2 (Vortex), one project per segment, under
+//! `segments/{project_hash}/YYYY/MM/DD/{id}.vortex`.
 
 use lmql_core::{Config, Span, TraceId};
 use lmql_index::TraceIndex;
@@ -74,10 +77,22 @@ async fn test_phase0_complete_flow() {
     assert_eq!(current.segment_count(), 1);
     assert_eq!(current.total_span_count(), 100);
 
-    // Verify segment data in storage
+    // Verify segment data in storage (v2 layout and format)
     let segment_key = &current.segments()[0].storage_key;
+    assert!(
+        segment_key.starts_with(&lmql_storage::segment::project_segment_prefix(
+            "test-project"
+        )),
+        "{}",
+        segment_key
+    );
+    assert!(segment_key.ends_with(".vortex"), "{}", segment_key);
     let segment_data = storage.get(segment_key).await.unwrap();
-    assert!(segment_data.len() > 0);
+    assert!(!segment_data.is_empty());
+    assert_eq!(
+        lmql_storage::segment::SegmentFormat::detect(&segment_data),
+        lmql_storage::segment::SegmentFormat::V2Vortex
+    );
 
     // Verify segment can be deserialized and verified
     let segment = lmql_storage::Segment::deserialize(&segment_data).unwrap();
@@ -143,6 +158,47 @@ async fn test_crash_recovery() {
 
         // Verify WAL is now empty (truncated after flush)
         assert!(!pipeline.has_pending());
+    }
+}
+
+#[tokio::test]
+async fn test_one_segment_per_project() {
+    let temp = TempDir::new().unwrap();
+    let (mut pipeline, trace_index, storage) = create_test_pipeline(&temp).await;
+
+    let spans: Vec<Span> = (0..60)
+        .map(|i| Span::new(format!("op.{}", i), ["a", "b", "c"][i % 3]))
+        .collect();
+    let by_trace: Vec<(TraceId, String)> = spans
+        .iter()
+        .map(|s| (s.trace_id(), s.project.clone()))
+        .collect();
+    pipeline.ingest(spans).await.unwrap();
+    pipeline.flush().await.unwrap();
+
+    let manifest = ManifestManager::new(storage.clone()).await.unwrap();
+    let current = manifest.current().await;
+    assert_eq!(current.segment_count(), 3);
+    for entry in current.segments() {
+        assert_eq!(entry.projects.len(), 1);
+        assert_eq!(entry.span_count, 20);
+        assert!(entry
+            .storage_key
+            .starts_with(&lmql_storage::segment::project_segment_prefix(
+                &entry.projects[0]
+            )));
+    }
+
+    // Every trace points at the segment of its own project.
+    for (trace_id, project) in by_trace {
+        let locations = trace_index.lookup(trace_id).unwrap().unwrap();
+        assert_eq!(locations.len(), 1);
+        let entry = current
+            .segments()
+            .iter()
+            .find(|e| e.id.to_string() == locations[0].segment_id)
+            .unwrap();
+        assert_eq!(entry.projects, vec![project]);
     }
 }
 
