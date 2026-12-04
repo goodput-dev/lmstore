@@ -701,7 +701,7 @@ pub(crate) fn parse_file_metadata(
 }
 
 /// Hex encoding helper for checksum display
-mod hex {
+pub(crate) mod hex {
     pub fn encode(bytes: impl AsRef<[u8]>) -> String {
         const HEX_CHARS: &[u8; 16] = b"0123456789abcdef";
         let bytes = bytes.as_ref();

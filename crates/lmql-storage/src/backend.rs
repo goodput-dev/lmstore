@@ -156,44 +156,57 @@ impl ObjectStorage for LocalFsBackend {
         Ok(())
     }
 
+    /// List object keys starting with `prefix`, recursively (object-store
+    /// semantics: directories are not keys).
     #[instrument(skip(self), fields(prefix = %prefix))]
     async fn list(&self, prefix: &str) -> Result<Vec<String>> {
         let mut results = Vec::new();
 
-        // For prefix like "test/", we need to look in the "test" directory
-        // For prefix like "test/file", we look in "test" directory for files starting with "file"
-        let prefix_path = self.key_to_path(prefix);
-        let (search_dir, file_prefix) = if prefix.ends_with('/') || prefix_path.is_dir() {
-            // Prefix is a directory path
-            (prefix_path.clone(), String::new())
-        } else {
-            // Prefix is a partial file path
-            let parent = prefix_path.parent().unwrap_or(&self.root).to_path_buf();
-            let file_part = prefix_path
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default();
-            (parent, file_part)
+        // Start at the deepest directory that can contain matching keys:
+        // "a/b/" -> a/b, "a/b/fi" -> a/b, "" -> root.
+        let dir_part = match prefix.rfind('/') {
+            Some(i) => &prefix[..i],
+            None => "",
         };
-
-        if !search_dir.exists() {
+        let start = if dir_part.is_empty() {
+            self.root.clone()
+        } else {
+            self.key_to_path(dir_part)
+        };
+        if !start.is_dir() {
             return Ok(results);
         }
 
-        let mut entries = fs::read_dir(&search_dir).await?;
-        while let Some(entry) = entries.next_entry().await? {
-            let path = entry.path();
-            if let Ok(relative) = path.strip_prefix(&self.root) {
-                let key = relative.to_string_lossy().to_string();
-                // Check if this key starts with the original prefix
-                if key.starts_with(prefix)
-                    || (file_prefix.is_empty() && key.starts_with(prefix.trim_end_matches('/')))
-                {
+        let mut stack = vec![start];
+        while let Some(dir) = stack.pop() {
+            let mut entries = match fs::read_dir(&dir).await {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            while let Some(entry) = entries.next_entry().await? {
+                let path = entry.path();
+                let Ok(relative) = path.strip_prefix(&self.root) else {
+                    continue;
+                };
+                let key = relative
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if entry.file_type().await?.is_dir() {
+                    // Descend only into directories that can hold matches.
+                    let dir_key = format!("{}/", key);
+                    if dir_key.starts_with(prefix) || prefix.starts_with(&dir_key) {
+                        stack.push(path);
+                    }
+                } else if key.starts_with(prefix) {
                     results.push(key);
                 }
             }
         }
 
+        results.sort();
         Ok(results)
     }
 
@@ -368,6 +381,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(backend.get("r3/copy").await.unwrap(), data);
+    }
+
+    #[tokio::test]
+    async fn test_local_fs_list_is_recursive() {
+        let temp = TempDir::new().unwrap();
+        let backend = LocalFsBackend::new(temp.path()).await.unwrap();
+        for key in [
+            "segments/aa/2026/01/02/x.vortex",
+            "segments/aa/2026/01/03/y.vortex",
+            "segments/bb/2026/01/02/z.vortex",
+            "blobs/aa/f00",
+            "top.txt",
+        ] {
+            backend.put(key, Bytes::from_static(b"1")).await.unwrap();
+        }
+        assert_eq!(
+            backend.list("segments/aa/").await.unwrap(),
+            vec![
+                "segments/aa/2026/01/02/x.vortex",
+                "segments/aa/2026/01/03/y.vortex"
+            ]
+        );
+        assert_eq!(backend.list("segments/").await.unwrap().len(), 3);
+        assert_eq!(backend.list("segments/a").await.unwrap().len(), 2);
+        assert_eq!(backend.list("").await.unwrap().len(), 5);
+        assert!(backend.list("missing/").await.unwrap().is_empty());
     }
 
     #[tokio::test]

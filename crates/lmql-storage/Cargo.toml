@@ -22,6 +22,7 @@ bytes = { workspace = true }
 
 # Crypto
 sha2 = { workspace = true }
+base64 = "0.22"
 
 # Storage
 object_store = { workspace = true }
