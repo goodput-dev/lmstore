@@ -139,10 +139,7 @@ impl HashJoinOperator {
             if !is_natural {
                 // For non-NATURAL joins, we can compute keys now
                 let key = self.compute_key(&row, is_right_outer);
-                self.hash_table
-                    .entry(key)
-                    .or_insert_with(Vec::new)
-                    .push(row.clone());
+                self.hash_table.entry(key).or_default().push(row.clone());
             }
             self.build_rows.push(row);
         }
@@ -275,8 +272,7 @@ impl HashJoinOperator {
                     .get(&key)
                     .map(|rows| {
                         rows.iter()
-                            .enumerate()
-                            .map(|(_i, r)| {
+                            .map(|r| {
                                 // Find global index in build_rows
                                 let global_idx =
                                     self.build_rows.iter().position(|br| br == r).unwrap_or(0);
@@ -475,10 +471,7 @@ impl Operator for HashJoinOperator {
                 let is_right_outer = self.join_type == JoinType::RightOuter;
                 for row in &self.build_rows {
                     let key = self.compute_key(row, is_right_outer);
-                    self.hash_table
-                        .entry(key)
-                        .or_insert_with(Vec::new)
-                        .push(row.clone());
+                    self.hash_table.entry(key).or_default().push(row.clone());
                 }
             }
 

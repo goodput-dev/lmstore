@@ -342,7 +342,7 @@ impl TraceIndex {
             let wire = WireTraceLocations {
                 locations: locations.iter().map(|l| l.to_wire()).collect(),
             };
-            let value = wire.to_bytes().map_err(|e| Error::Serialization(e))?;
+            let value = wire.to_bytes().map_err(Error::Serialization)?;
 
             db.insert(key, value).map_err(|e| Error::IndexCorrupted {
                 reason: format!("failed to write trace index: {}", e),
@@ -390,7 +390,7 @@ impl TraceIndex {
             let wire = WireTraceLocations {
                 locations: existing.iter().map(|l| l.to_wire()).collect(),
             };
-            let value = wire.to_bytes().map_err(|e| Error::Serialization(e))?;
+            let value = wire.to_bytes().map_err(Error::Serialization)?;
 
             db.insert(key, value).map_err(|e| Error::IndexCorrupted {
                 reason: format!("failed to write trace index: {}", e),
@@ -456,7 +456,7 @@ impl TraceIndex {
                 let wire = WireTraceLocations {
                     locations: existing.iter().map(|l| l.to_wire()).collect(),
                 };
-                let value = wire.to_bytes().map_err(|e| Error::Serialization(e))?;
+                let value = wire.to_bytes().map_err(Error::Serialization)?;
 
                 batch.insert(key, value);
             }

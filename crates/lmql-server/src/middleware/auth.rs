@@ -175,11 +175,7 @@ where
             let api_key = match auth_header {
                 Some(header) => {
                     // Support both "Bearer <key>" and just "<key>"
-                    if header.starts_with("Bearer ") {
-                        Some(&header[7..])
-                    } else {
-                        Some(header)
-                    }
+                    Some(header.strip_prefix("Bearer ").unwrap_or(header))
                 }
                 None => {
                     // Also check X-API-Key header

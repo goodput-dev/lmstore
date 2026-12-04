@@ -145,7 +145,7 @@ impl Trace {
     /// Check if span_a is an ancestor (direct or indirect parent) of span_b
     pub fn is_ancestor_of(&self, span_a: &Span, span_b: &Span) -> bool {
         let ancestor_id = &span_a.context.span_id;
-        let mut current_id = span_b.parent_span_id.clone();
+        let mut current_id = span_b.parent_span_id;
 
         // Walk up the tree looking for ancestor
         while let Some(parent_id) = current_id {
@@ -154,7 +154,7 @@ impl Trace {
             }
             // Find the parent span and get its parent
             if let Some(parent_span) = self.find_span_by_id(&parent_id) {
-                current_id = parent_span.parent_span_id.clone();
+                current_id = parent_span.parent_span_id;
             } else {
                 break;
             }
@@ -171,12 +171,12 @@ impl Trace {
     /// Get all ancestors of a span (from immediate parent to root)
     pub fn get_ancestors(&self, span: &Span) -> Vec<&Span> {
         let mut ancestors = Vec::new();
-        let mut current_id = span.parent_span_id.clone();
+        let mut current_id = span.parent_span_id;
 
         while let Some(parent_id) = current_id {
             if let Some(parent_span) = self.find_span_by_id(&parent_id) {
                 ancestors.push(parent_span);
-                current_id = parent_span.parent_span_id.clone();
+                current_id = parent_span.parent_span_id;
             } else {
                 break;
             }
@@ -701,14 +701,11 @@ impl QueryExecutor {
         for stage in stages {
             match stage {
                 Stage::Where(where_stage) => {
-                    current_rows = current_rows
-                        .into_iter()
-                        .filter(|row| {
-                            // Evaluate predicate against the row
-                            // For diff results, we need to check delta columns
-                            self.evaluate_row_predicate(row, &where_stage.predicate)
-                        })
-                        .collect();
+                    current_rows.retain(|row| {
+                        // Evaluate predicate against the row
+                        // For diff results, we need to check delta columns
+                        self.evaluate_row_predicate(row, &where_stage.predicate)
+                    });
                 }
                 Stage::Limit(limit_stage) => {
                     current_rows.truncate(limit_stage.count as usize);

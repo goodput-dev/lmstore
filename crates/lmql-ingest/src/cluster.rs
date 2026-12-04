@@ -52,20 +52,15 @@ pub struct NodeInfo {
 }
 
 /// Role of a node in the cluster
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum NodeRole {
     /// Handles span ingestion
     Ingest,
     /// Handles query execution
     Query,
     /// Handles both ingestion and queries
+    #[default]
     Both,
-}
-
-impl Default for NodeRole {
-    fn default() -> Self {
-        NodeRole::Both
-    }
 }
 
 /// Configuration for cluster management

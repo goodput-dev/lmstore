@@ -142,7 +142,7 @@ impl Wal {
             // Check if key exists before adding to batch
             if self
                 .db
-                .contains_key(&key)
+                .contains_key(key)
                 .map_err(|e| Error::WalWriteFailed {
                     reason: e.to_string(),
                 })?

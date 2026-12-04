@@ -49,8 +49,10 @@ mod humantime_serde {
 /// Scale stage representing deployment complexity
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum ScaleStage {
     /// Stage 0: Single-node local mode
+    #[default]
     Stage0,
     /// Stage 1: Single-node with S3 backend
     Stage1,
@@ -79,12 +81,6 @@ impl ScaleStage {
             ScaleStage::Stage2 => "Multi-node with coordinator",
             ScaleStage::Stage3 => "Sharded distributed deployment",
         }
-    }
-}
-
-impl Default for ScaleStage {
-    fn default() -> Self {
-        ScaleStage::Stage0
     }
 }
 
@@ -390,9 +386,7 @@ impl ScaleTriggerService {
 
         if critical_count > 0 || (active_count >= 2 && sustained_active) {
             ScaleAssessment::ScaleUpUrgent
-        } else if active_count > 0 && sustained_active {
-            ScaleAssessment::ScaleUpRecommended
-        } else if warning_count >= 2 {
+        } else if (active_count > 0 && sustained_active) || warning_count >= 2 {
             ScaleAssessment::ScaleUpRecommended
         } else if triggers.iter().all(|t| t.percentage < 30.0) {
             ScaleAssessment::ScaleDownPossible

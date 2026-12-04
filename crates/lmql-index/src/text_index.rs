@@ -13,7 +13,7 @@ use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument};
 
 /// Parse a hex string into bytes
 fn parse_hex_bytes(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     (0..s.len())
@@ -313,8 +313,8 @@ impl TextIndex {
     /// Build a Tantivy document from a TextDocument
     fn build_tantivy_doc(&self, doc: &TextDocument) -> TantivyDocument {
         let mut tantivy_doc = TantivyDocument::new();
-        tantivy_doc.add_text(self.fields.span_id, &doc.span_id.to_string());
-        tantivy_doc.add_text(self.fields.trace_id, &doc.trace_id.to_string());
+        tantivy_doc.add_text(self.fields.span_id, doc.span_id.to_string());
+        tantivy_doc.add_text(self.fields.trace_id, doc.trace_id.to_string());
         tantivy_doc.add_text(self.fields.segment_id, &doc.segment_id);
         tantivy_doc.add_text(self.fields.name, &doc.name);
         tantivy_doc.add_text(self.fields.content, &doc.content);

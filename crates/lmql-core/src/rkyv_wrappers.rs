@@ -46,7 +46,7 @@ where
 
 impl<D: Fallible + ?Sized> DeserializeWith<Archived<i64>, DateTime<Utc>, D> for DateTimeWrapper {
     fn deserialize_with(field: &Archived<i64>, _: &mut D) -> Result<DateTime<Utc>, D::Error> {
-        let millis: i64 = (*field).into();
+        let millis: i64 = *field;
         Ok(Utc
             .timestamp_millis_opt(millis)
             .single()

@@ -142,7 +142,7 @@ impl PartitionIndex {
         // Read existing entries
         let mut entries: Vec<PartitionEntry> = self
             .db
-            .get(&key)
+            .get(key)
             .map_err(|e| Error::IndexCorrupted {
                 reason: format!("failed to read partition index: {}", e),
             })?
@@ -165,7 +165,7 @@ impl PartitionIndex {
             let wire = WirePartitionEntries {
                 entries: entries.iter().map(|e| e.to_wire()).collect(),
             };
-            let value = wire.to_bytes().map_err(|e| Error::Serialization(e))?;
+            let value = wire.to_bytes().map_err(Error::Serialization)?;
             self.db
                 .insert(key, value)
                 .map_err(|e| Error::IndexCorrupted {
@@ -205,7 +205,7 @@ impl PartitionIndex {
                     let wire = WirePartitionEntries {
                         entries: entries.iter().map(|e| e.to_wire()).collect(),
                     };
-                    let value = wire.to_bytes().map_err(|e| Error::Serialization(e))?;
+                    let value = wire.to_bytes().map_err(Error::Serialization)?;
                     self.db
                         .insert(key, value)
                         .map_err(|e| Error::IndexCorrupted {

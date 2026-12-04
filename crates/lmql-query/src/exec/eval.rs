@@ -925,10 +925,8 @@ impl Evaluator {
                     let exp = Self::evaluate_trace(&args[1], trace);
                     match (base, exp) {
                         (Value::Int(b), Value::Int(e)) => {
-                            if e >= 0 && e <= 63 {
+                            if (0..=63).contains(&e) {
                                 Value::Int(b.pow(e as u32))
-                            } else if e < 0 {
-                                Value::Float((b as f64).powi(e as i32))
                             } else {
                                 Value::Float((b as f64).powi(e as i32))
                             }
@@ -1087,10 +1085,10 @@ impl Evaluator {
                     for span1 in &trace.spans {
                         if Self::evaluate_bool(pred1, span1) {
                             for span2 in &trace.spans {
-                                if Self::evaluate_bool(pred2, span2) {
-                                    if trace.is_parent_of(span1, span2) {
-                                        return Value::Bool(true);
-                                    }
+                                if Self::evaluate_bool(pred2, span2)
+                                    && trace.is_parent_of(span1, span2)
+                                {
+                                    return Value::Bool(true);
                                 }
                             }
                         }
@@ -1111,10 +1109,10 @@ impl Evaluator {
                     for span1 in &trace.spans {
                         if Self::evaluate_bool(pred1, span1) {
                             for span2 in &trace.spans {
-                                if Self::evaluate_bool(pred2, span2) {
-                                    if trace.is_child_of(span1, span2) {
-                                        return Value::Bool(true);
-                                    }
+                                if Self::evaluate_bool(pred2, span2)
+                                    && trace.is_child_of(span1, span2)
+                                {
+                                    return Value::Bool(true);
                                 }
                             }
                         }
@@ -1135,10 +1133,10 @@ impl Evaluator {
                     for span1 in &trace.spans {
                         if Self::evaluate_bool(pred1, span1) {
                             for span2 in &trace.spans {
-                                if Self::evaluate_bool(pred2, span2) {
-                                    if trace.is_ancestor_of(span1, span2) {
-                                        return Value::Bool(true);
-                                    }
+                                if Self::evaluate_bool(pred2, span2)
+                                    && trace.is_ancestor_of(span1, span2)
+                                {
+                                    return Value::Bool(true);
                                 }
                             }
                         }
@@ -1159,10 +1157,10 @@ impl Evaluator {
                     for span1 in &trace.spans {
                         if Self::evaluate_bool(pred1, span1) {
                             for span2 in &trace.spans {
-                                if Self::evaluate_bool(pred2, span2) {
-                                    if trace.is_descendant_of(span1, span2) {
-                                        return Value::Bool(true);
-                                    }
+                                if Self::evaluate_bool(pred2, span2)
+                                    && trace.is_descendant_of(span1, span2)
+                                {
+                                    return Value::Bool(true);
                                 }
                             }
                         }
@@ -1251,13 +1249,12 @@ impl Evaluator {
                         return Self::get_attribute(span, attr_path);
                     }
                 }
-                Some("resource") => {
+                Some("resource")
                     // Handle span.resource.X path
-                    if field.parts.len() > 2 {
+                    if field.parts.len() > 2 => {
                         let resource_path = &field.parts[2..];
                         return Self::get_resource(span, resource_path);
                     }
-                }
                 _ => {}
             }
         }
@@ -1275,13 +1272,10 @@ impl Evaluator {
             Self::attr_value_to_value(resource_value)
         } else {
             // Check standard resource fields
-            match path[0].as_str() {
-                "service_name" => {
-                    if let Some(name) = span.resource.service_name() {
-                        return Value::String(name.to_string());
-                    }
+            if path[0].as_str() == "service_name" {
+                if let Some(name) = span.resource.service_name() {
+                    return Value::String(name.to_string());
                 }
-                _ => {}
             }
             Value::Null
         }
@@ -1881,10 +1875,8 @@ impl Evaluator {
                     let exp = Self::evaluate(&args[1], span);
                     match (base, exp) {
                         (Value::Int(b), Value::Int(e)) => {
-                            if e >= 0 && e <= 63 {
+                            if (0..=63).contains(&e) {
                                 Value::Int(b.pow(e as u32))
-                            } else if e < 0 {
-                                Value::Float((b as f64).powi(e as i32))
                             } else {
                                 Value::Float((b as f64).powi(e as i32))
                             }

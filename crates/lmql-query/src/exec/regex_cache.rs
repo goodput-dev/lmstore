@@ -4,7 +4,7 @@ use regex::Regex;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-/// Thread-local cache for compiled regex patterns
+// Thread-local cache for compiled regex patterns
 thread_local! {
     static REGEX_CACHE: RefCell<HashMap<String, Result<Regex, String>>> = RefCell::new(HashMap::new());
 }

@@ -51,23 +51,21 @@ impl PartialAggregate {
                 }
             }
             AggregateKind::Min => {
-                if !value.is_null() {
-                    if self.min.is_none()
+                if !value.is_null()
+                    && (self.min.is_none()
                         || compare_values(value, self.min.as_ref().unwrap())
-                            == std::cmp::Ordering::Less
-                    {
-                        self.min = Some(value.clone());
-                    }
+                            == std::cmp::Ordering::Less)
+                {
+                    self.min = Some(value.clone());
                 }
             }
             AggregateKind::Max => {
-                if !value.is_null() {
-                    if self.max.is_none()
+                if !value.is_null()
+                    && (self.max.is_none()
                         || compare_values(value, self.max.as_ref().unwrap())
-                            == std::cmp::Ordering::Greater
-                    {
-                        self.max = Some(value.clone());
-                    }
+                            == std::cmp::Ordering::Greater)
+                {
+                    self.max = Some(value.clone());
                 }
             }
             AggregateKind::P50 | AggregateKind::P90 | AggregateKind::P95 | AggregateKind::P99 => {

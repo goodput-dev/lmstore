@@ -269,12 +269,12 @@ impl Manifest {
             segments: wire_segments,
         };
 
-        wire.to_bytes().map_err(|e| Error::Serialization(e))
+        wire.to_bytes().map_err(Error::Serialization)
     }
 
     /// Deserialize manifest from rkyv bytes
     pub fn deserialize(data: &[u8]) -> Result<Self> {
-        let wire = WireManifest::from_bytes(data).map_err(|e| Error::Serialization(e))?;
+        let wire = WireManifest::from_bytes(data).map_err(Error::Serialization)?;
 
         if wire.format_version != MANIFEST_FORMAT_VERSION {
             return Err(Error::Serialization(format!(

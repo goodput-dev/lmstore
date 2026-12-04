@@ -97,10 +97,7 @@ impl TraceScanOperator {
 
             // Extract spans and drop segment immediately after
             for span in segment.spans {
-                trace_spans
-                    .entry(span.trace_id())
-                    .or_insert_with(Vec::new)
-                    .push(span);
+                trace_spans.entry(span.trace_id()).or_default().push(span);
             }
             // segment is dropped here, freeing memory
         }

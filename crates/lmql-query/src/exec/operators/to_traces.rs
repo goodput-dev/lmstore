@@ -100,10 +100,7 @@ impl Operator for ToTracesOperator {
             while let Some(batch) = self.input.next_batch().await? {
                 for row in batch {
                     if let Some(span) = Self::extract_span(&row) {
-                        trace_spans
-                            .entry(span.trace_id())
-                            .or_insert_with(Vec::new)
-                            .push(span);
+                        trace_spans.entry(span.trace_id()).or_default().push(span);
                     }
                 }
             }

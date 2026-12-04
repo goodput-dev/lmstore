@@ -25,7 +25,7 @@ use crate::validator::{SpanValidator, ValidationStats};
 use crate::wal_coordinator::WalCoordinatorTrait;
 
 /// Configuration for the distributed ingest pipeline
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DistributedPipelineConfig {
     /// Distributed WAL configuration
     pub wal: DistributedWalConfig,
@@ -38,17 +38,6 @@ pub struct DistributedPipelineConfig {
 
     /// Whether to use strict validation
     pub strict_validation: bool,
-}
-
-impl Default for DistributedPipelineConfig {
-    fn default() -> Self {
-        Self {
-            wal: DistributedWalConfig::default(),
-            cluster: ClusterConfig::default(),
-            compaction: CompactionConfig::default(),
-            strict_validation: false,
-        }
-    }
 }
 
 /// Statistics for the distributed pipeline

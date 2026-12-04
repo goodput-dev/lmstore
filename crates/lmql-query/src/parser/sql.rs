@@ -24,6 +24,8 @@ use crate::ast::{
 use crate::lexer::{Lexer, Span, Token, TokenKind};
 use crate::parser::ParseError;
 
+/// Parsed select list: (projections, named aggregates, has_aggregates)
+type SelectList = (Vec<Projection>, Vec<(String, AggregateExpr)>, bool);
 /// SQL Parser
 pub struct SqlParser {
     tokens: Vec<Token>,
@@ -319,9 +321,7 @@ impl SqlParser {
     }
 
     /// Parse select list, separating regular projections from aggregates
-    fn parse_select_list(
-        &mut self,
-    ) -> Result<(Vec<Projection>, Vec<(String, AggregateExpr)>, bool), ParseError> {
+    fn parse_select_list(&mut self) -> Result<SelectList, ParseError> {
         let mut projections = Vec::new();
         let mut aggregates = Vec::new();
         let mut has_aggregates = false;

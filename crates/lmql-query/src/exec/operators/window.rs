@@ -185,7 +185,7 @@ impl WindowOperator {
                     continue;
                 }
 
-                let windowed_rows = self.windows.entry(window_start).or_insert_with(Vec::new);
+                let windowed_rows = self.windows.entry(window_start).or_default();
 
                 // Add window metadata to the row
                 let mut windowed_row = if i == num_windows - 1 {

@@ -60,6 +60,8 @@ impl CsvReader {
     }
 
     /// Infer schema from the first few rows
+    // Early return of a borrow followed by mutation needs the unwrap (NLL limitation).
+    #[allow(clippy::unnecessary_unwrap)]
     pub fn infer_schema(&mut self) -> Result<&TableSchema> {
         if self.schema.is_some() {
             return Ok(self.schema.as_ref().unwrap());
@@ -99,10 +101,8 @@ impl CsvReader {
             sample_rows.push(self.split_line(&header_line));
         }
 
-        for line_result in lines.take(max_samples) {
-            if let Ok(line) = line_result {
-                sample_rows.push(self.split_line(&line));
-            }
+        for line in lines.take(max_samples).flatten() {
+            sample_rows.push(self.split_line(&line));
         }
 
         // Infer types from sample data
@@ -219,13 +219,12 @@ impl CsvReader {
                 trimmed
                     .parse::<i64>()
                     .ok()
-                    .map(|ns| {
+                    .and_then(|ns| {
                         // Convert nanoseconds to seconds and subsec nanos
                         let secs = ns / 1_000_000_000;
                         let nsecs = (ns % 1_000_000_000) as u32;
                         Utc.timestamp_opt(secs, nsecs).single()
                     })
-                    .flatten()
                     .map(Value::Timestamp)
                     .unwrap_or_else(|| Value::String(trimmed.to_string()))
             }
@@ -459,6 +458,8 @@ impl ParquetReader {
     }
 
     /// Read schema from the Parquet file
+    // Early return of a borrow followed by mutation needs the unwrap (NLL limitation).
+    #[allow(clippy::unnecessary_unwrap)]
     pub fn read_schema(&mut self) -> Result<&TableSchema> {
         if self.schema.is_some() {
             return Ok(self.schema.as_ref().unwrap());

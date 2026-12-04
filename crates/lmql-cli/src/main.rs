@@ -306,8 +306,8 @@ async fn execute_query_with_profile(
             println!("Operator Breakdown:");
             println!("{:-<70}", "");
             println!(
-                "{:<15} {:>10} {:>10} {:>10} {}",
-                "Operator", "Rows In", "Rows Out", "Time (ms)", "Details"
+                "{:<15} {:>10} {:>10} {:>10} Details",
+                "Operator", "Rows In", "Rows Out", "Time (ms)"
             );
             println!("{:-<70}", "");
 

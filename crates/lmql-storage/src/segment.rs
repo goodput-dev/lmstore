@@ -263,7 +263,7 @@ impl Segment {
             error_count: self.stats.error_count as u32,
         };
 
-        wire_file.to_bytes().map_err(|e| Error::Serialization(e))
+        wire_file.to_bytes().map_err(Error::Serialization)
     }
 
     /// Deserialize segment from rkyv bytes and verify checksum
@@ -271,7 +271,7 @@ impl Segment {
         use crate::wire::WireSegmentFile;
         use chrono::{TimeZone, Utc};
 
-        let wire_file = WireSegmentFile::from_bytes(data).map_err(|e| Error::Serialization(e))?;
+        let wire_file = WireSegmentFile::from_bytes(data).map_err(Error::Serialization)?;
 
         if wire_file.version != SEGMENT_FORMAT_VERSION {
             return Err(Error::SegmentCorrupted {

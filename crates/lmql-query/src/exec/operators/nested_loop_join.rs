@@ -235,10 +235,10 @@ impl NestedLoopJoinOperator {
 
                 // Evaluate condition using merged row
                 // Reuse HavingFilterOperator's row evaluation logic
-                match HavingFilterOperator::eval_expr(expr, &merged) {
-                    Value::Bool(true) => true,
-                    _ => false,
-                }
+                matches!(
+                    HavingFilterOperator::eval_expr(expr, &merged),
+                    Value::Bool(true)
+                )
             }
         }
     }
@@ -398,13 +398,12 @@ impl NestedLoopJoinOperator {
 
                     // Done with this probe row
                     // For LEFT OUTER: output unmatched left row with NULLs
-                    if matches!(self.join_type, JoinType::LeftOuter | JoinType::FullOuter) {
-                        if self.left_idx < self.left_matched.len()
-                            && !self.left_matched[self.left_idx]
-                        {
-                            let row = self.merge_rows(probe_row, None);
-                            output.push(row);
-                        }
+                    if matches!(self.join_type, JoinType::LeftOuter | JoinType::FullOuter)
+                        && self.left_idx < self.left_matched.len()
+                        && !self.left_matched[self.left_idx]
+                    {
+                        let row = self.merge_rows(probe_row, None);
+                        output.push(row);
                     }
 
                     // Move to next probe row

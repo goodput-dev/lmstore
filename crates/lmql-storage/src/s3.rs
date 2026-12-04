@@ -140,7 +140,7 @@ impl super::ObjectStorage for S3Backend {
         self.store
             .put(&path, payload)
             .await
-            .map_err(|e| Error::IoError(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+            .map_err(|e| Error::IoError(std::io::Error::other(e)))?;
 
         tracing::debug!("wrote to s3://{}", key);
         Ok(())
@@ -156,14 +156,14 @@ impl super::ObjectStorage for S3Backend {
                     segment_id: key.to_string(),
                 }
             } else {
-                Error::IoError(std::io::Error::new(std::io::ErrorKind::Other, e))
+                Error::IoError(std::io::Error::other(e))
             }
         })?;
 
         let bytes = result
             .bytes()
             .await
-            .map_err(|e| Error::IoError(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+            .map_err(|e| Error::IoError(std::io::Error::other(e)))?;
 
         tracing::debug!("read {} bytes from s3://{}", bytes.len(), key);
         Ok(bytes)
@@ -176,7 +176,7 @@ impl super::ObjectStorage for S3Backend {
         self.store
             .delete(&path)
             .await
-            .map_err(|e| Error::IoError(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+            .map_err(|e| Error::IoError(std::io::Error::other(e)))?;
 
         tracing::debug!("deleted s3://{}", key);
         Ok(())
@@ -189,8 +189,7 @@ impl super::ObjectStorage for S3Backend {
         let mut results = Vec::new();
 
         while let Some(item) = stream.next().await {
-            let meta = item
-                .map_err(|e| Error::IoError(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+            let meta = item.map_err(|e| Error::IoError(std::io::Error::other(e)))?;
             results.push(meta.location.to_string());
         }
 
@@ -205,10 +204,7 @@ impl super::ObjectStorage for S3Backend {
         match self.store.head(&path).await {
             Ok(_) => Ok(true),
             Err(object_store::Error::NotFound { .. }) => Ok(false),
-            Err(e) => Err(Error::IoError(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                e,
-            ))),
+            Err(e) => Err(Error::IoError(std::io::Error::other(e))),
         }
     }
 }

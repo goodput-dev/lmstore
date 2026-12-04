@@ -447,9 +447,7 @@ impl ServerState {
                     endpoint: endpoint.clone(),
                     access_key_id: access_key_id.clone(),
                     secret_access_key: secret_access_key.clone(),
-                    allow_http: endpoint
-                        .as_ref()
-                        .map_or(false, |e| e.starts_with("http://")),
+                    allow_http: endpoint.as_ref().is_some_and(|e| e.starts_with("http://")),
                 };
                 let backend = lmql_storage::S3Backend::new(s3_config)?;
                 Ok(Arc::new(backend))

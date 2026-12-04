@@ -20,6 +20,7 @@ use crate::lexer::{Lexer, Span, Token, TokenKind};
 
 /// Result of parsing - either a regular query or a diff query
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum QueryOrDiff {
     Query(Query),
     Diff(DiffQuery),

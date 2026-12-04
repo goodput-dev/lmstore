@@ -369,11 +369,9 @@ impl WindowFunctionOperator {
 
     /// Get offset argument (for LAG/LEAD)
     fn get_offset_arg(&self, args: &[Expr], arg_idx: usize) -> usize {
-        if let Some(arg) = args.get(arg_idx) {
-            if let Expr::Literal(lit) = arg {
-                if let crate::ast::LiteralKind::Int(n) = &lit.kind {
-                    return *n as usize;
-                }
+        if let Some(Expr::Literal(lit)) = args.get(arg_idx) {
+            if let crate::ast::LiteralKind::Int(n) = &lit.kind {
+                return *n as usize;
             }
         }
         1 // Default offset
@@ -381,17 +379,15 @@ impl WindowFunctionOperator {
 
     /// Get default argument value (for LAG/LEAD)
     fn get_default_arg(&self, args: &[Expr], arg_idx: usize) -> Value {
-        if let Some(arg) = args.get(arg_idx) {
-            if let Expr::Literal(lit) = arg {
-                return match &lit.kind {
-                    crate::ast::LiteralKind::Null => Value::Null,
-                    crate::ast::LiteralKind::Bool(b) => Value::Bool(*b),
-                    crate::ast::LiteralKind::Int(n) => Value::Int(*n),
-                    crate::ast::LiteralKind::Float(f) => Value::Float(*f),
-                    crate::ast::LiteralKind::String(s) => Value::String(s.clone()),
-                    crate::ast::LiteralKind::Duration(d) => Value::Duration(*d),
-                };
-            }
+        if let Some(Expr::Literal(lit)) = args.get(arg_idx) {
+            return match &lit.kind {
+                crate::ast::LiteralKind::Null => Value::Null,
+                crate::ast::LiteralKind::Bool(b) => Value::Bool(*b),
+                crate::ast::LiteralKind::Int(n) => Value::Int(*n),
+                crate::ast::LiteralKind::Float(f) => Value::Float(*f),
+                crate::ast::LiteralKind::String(s) => Value::String(s.clone()),
+                crate::ast::LiteralKind::Duration(d) => Value::Duration(*d),
+            };
         }
         Value::Null
     }
