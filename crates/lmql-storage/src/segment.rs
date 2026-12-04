@@ -621,6 +621,26 @@ impl Segment {
         Ok(())
     }
 
+    /// Split into one segment per project.
+    ///
+    /// v2 segments hold exactly one project so that retention, archival and
+    /// tenant deletion are object moves and deletes. A single-project segment
+    /// is returned unchanged (same id); otherwise each part gets a new id.
+    pub fn split_by_project(self) -> Vec<Segment> {
+        if self.metadata.projects.len() <= 1 {
+            return vec![self];
+        }
+        let mut by_project: std::collections::BTreeMap<String, Vec<Span>> =
+            std::collections::BTreeMap::new();
+        for span in self.spans {
+            by_project
+                .entry(span.project.clone())
+                .or_default()
+                .push(span);
+        }
+        by_project.into_values().map(Segment::new).collect()
+    }
+
     /// Check if segment contains a specific trace
     pub fn contains_trace(&self, trace_id: lmql_core::TraceId) -> bool {
         self.spans.iter().any(|s| s.trace_id() == trace_id)
@@ -726,6 +746,26 @@ mod tests {
 
         let mixed = Segment::new(vec![Span::new("a", "p1"), Span::new("b", "p2")]);
         assert!(mixed.metadata.storage_key().starts_with("segments/_mixed/"));
+    }
+
+    #[test]
+    fn test_split_by_project() {
+        let single = Segment::new(vec![Span::new("a", "p"), Span::new("b", "p")]);
+        let id = single.metadata.id;
+        let parts = single.split_by_project();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].metadata.id, id);
+
+        let mixed = Segment::new(vec![
+            Span::new("a", "p2"),
+            Span::new("b", "p1"),
+            Span::new("c", "p2"),
+        ]);
+        let parts = mixed.split_by_project();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].metadata.projects, vec!["p1".to_string()]);
+        assert_eq!(parts[1].spans.len(), 2);
+        assert!(parts.iter().all(|p| p.verify().is_ok()));
     }
 
     #[test]

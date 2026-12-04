@@ -265,13 +265,22 @@ impl CompactionManager {
             return Vec::new();
         }
 
-        // Split into batches based on config
-        let batch_size = self.config.batch_size;
-        let mut segments = Vec::new();
+        // One project per segment, then split into batches based on config
+        let batch_size = self.config.batch_size.max(1);
+        let mut by_project: std::collections::BTreeMap<String, Vec<Span>> =
+            std::collections::BTreeMap::new();
+        for span in spans {
+            by_project
+                .entry(span.project.clone())
+                .or_default()
+                .push(span);
+        }
 
-        for chunk in spans.chunks(batch_size) {
-            let segment = Segment::new(chunk.to_vec());
-            segments.push(segment);
+        let mut segments = Vec::new();
+        for project_spans in by_project.into_values() {
+            for chunk in project_spans.chunks(batch_size) {
+                segments.push(Segment::new(chunk.to_vec()));
+            }
         }
 
         segments

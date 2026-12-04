@@ -22,6 +22,11 @@ pub struct ExecutionContext {
     pub table_registry: Arc<TableRegistry>,
     /// Numeric range indexes for latency/duration filtering
     pub numeric_indexes: HashMap<String, Arc<NumericRangeIndex>>,
+    /// Push filters and column projection into segment scans (default on).
+    /// Turning it off forces full decodes; results are identical.
+    pub scan_pushdown: bool,
+    /// Include archive-tier segments in scans (default off).
+    pub include_archive: bool,
 }
 
 impl ExecutionContext {
@@ -34,7 +39,21 @@ impl ExecutionContext {
             hot_wal: None,
             table_registry: Arc::new(TableRegistry::new()),
             numeric_indexes: HashMap::new(),
+            scan_pushdown: true,
+            include_archive: false,
         }
+    }
+
+    /// Enable or disable scan pushdown.
+    pub fn with_scan_pushdown(mut self, enabled: bool) -> Self {
+        self.scan_pushdown = enabled;
+        self
+    }
+
+    /// Include archive-tier segments in scans.
+    pub fn with_include_archive(mut self, include: bool) -> Self {
+        self.include_archive = include;
+        self
     }
 
     /// Add a trace index

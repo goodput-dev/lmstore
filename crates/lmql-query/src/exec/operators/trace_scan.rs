@@ -61,45 +61,35 @@ impl TraceScanOperator {
         // First pass: collect segment entries (metadata only)
         let manifest = lmql_storage::ManifestManager::new(self.ctx.storage.clone()).await?;
         let current = manifest.current().await;
+        let (segment_entries, skipped) = super::scan::select_segments(
+            current.segments().iter(),
+            &self.project,
+            &self.time_range,
+            self.ctx.include_archive,
+        );
+        self.segments_skipped_count += skipped;
 
-        let mut segment_entries = Vec::new();
-        for entry in current.segments() {
-            // TIME RANGE FILTER - skip entire segments that don't overlap with query range
-            if let Some(ref time_range) = self.time_range {
-                // Skip if segment starts after query range ends
-                if entry.min_timestamp > time_range.end {
-                    self.segments_skipped_count += 1;
-                    continue;
-                }
-                // Skip if segment ends before query range starts
-                if entry.max_timestamp < time_range.start {
-                    self.segments_skipped_count += 1;
-                    continue;
-                }
-            }
-
-            // PROJECT FILTER - skip segments that don't contain the requested project
-            if let Some(proj) = &self.project {
-                if !entry.projects.contains(proj) {
-                    self.segments_skipped_count += 1;
-                    continue;
-                }
-            }
-
-            segment_entries.push(entry.clone());
-        }
-
-        // Second pass: load segments one at a time and extract spans
+        // Second pass: stream segments one at a time and group spans.
+        // Traces need whole spans, so there is no column projection; only the
+        // source project is pushed down (traces never mix projects).
+        let filter = lmql_storage::segment_reader::ScanFilter {
+            project: self.project.clone(),
+            ..Default::default()
+        };
         for entry in segment_entries {
-            let data = self.ctx.storage.get(&entry.storage_key).await?;
-            let segment = lmql_storage::Segment::deserialize(&data)?;
+            let spans = lmql_storage::segment_reader::SegmentReader::scan_spans(
+                lmql_storage::segment_reader::SegmentSource::object(
+                    self.ctx.storage.clone(),
+                    entry.storage_key.clone(),
+                ),
+                None,
+                &filter,
+            )
+            .await?;
             self.segments_scanned_count += 1;
-
-            // Extract spans and drop segment immediately after
-            for span in segment.spans {
+            for span in spans {
                 trace_spans.entry(span.trace_id()).or_default().push(span);
             }
-            // segment is dropped here, freeing memory
         }
 
         // Convert to Trace objects

@@ -290,6 +290,51 @@ pub struct WireSegmentEntry {
     pub checksum: String,
 }
 
+/// Wire format for a manifest segment entry, manifest format v2.
+///
+/// Adds the storage tier and nanosecond time bounds. v1 entries
+/// ([`WireSegmentEntry`]) are still readable and default to the hot tier.
+#[derive(Clone, Debug, Archive, RkyvSerialize, RkyvDeserialize)]
+#[archive(check_bytes)]
+pub struct WireSegmentEntryV2 {
+    pub id: String,
+    pub storage_key: String,
+    pub created_at_ms: i64,
+    pub span_count: u32,
+    pub min_timestamp_ns: i64,
+    pub max_timestamp_ns: i64,
+    pub size_bytes: u64,
+    pub projects: Vec<String>,
+    pub checksum: String,
+    /// 0 = hot, 1 = archive
+    pub tier: u8,
+}
+
+/// Wire format for manifest format v2 (rkyv-serializable)
+#[derive(Clone, Debug, Archive, RkyvSerialize, RkyvDeserialize)]
+#[archive(check_bytes)]
+pub struct WireManifestV2 {
+    pub format_version: u32,
+    pub version: u64,
+    pub created_at_ms: i64,
+    pub segments: Vec<WireSegmentEntryV2>,
+}
+
+impl WireManifestV2 {
+    pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
+        rkyv::to_bytes::<_, 4096>(self)
+            .map(|v| v.to_vec())
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
+        let archived =
+            rkyv::check_archived_root::<WireManifestV2>(data).map_err(|e| e.to_string())?;
+        rkyv::Deserialize::deserialize(archived, &mut rkyv::Infallible)
+            .map_err(|e: std::convert::Infallible| match e {})
+    }
+}
+
 /// Wire format for manifest (rkyv-serializable)
 #[derive(Clone, Debug, Archive, RkyvSerialize, RkyvDeserialize)]
 #[archive(check_bytes)]

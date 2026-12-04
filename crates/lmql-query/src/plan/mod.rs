@@ -2,4 +2,4 @@
 
 pub mod logical;
 
-pub use logical::{LogicalPlan, PlanNode, Planner, TimeRange};
+pub use logical::{LogicalPlan, PlanNode, Planner, ScanPushdown, TimeRange};

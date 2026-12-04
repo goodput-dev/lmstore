@@ -49,6 +49,11 @@ impl SegmentFlusher {
     /// Flush a single segment to storage
     #[instrument(skip(self, segment), fields(segment_id = %segment.metadata.id, span_count = segment.metadata.span_count))]
     pub async fn flush(&self, segment: Segment) -> Result<FlushStats> {
+        // One project per stored segment: split mixed-project segments.
+        if segment.metadata.projects.len() > 1 {
+            return self.flush_batch(segment.split_by_project()).await;
+        }
+
         // Serialize the segment
         let data = segment.serialize()?;
         let size_bytes = data.len();
@@ -66,17 +71,7 @@ impl SegmentFlusher {
         );
 
         // Create manifest entry
-        let entry = SegmentEntry {
-            id: segment.metadata.id,
-            storage_key,
-            created_at: segment.metadata.created_at,
-            span_count: segment.metadata.span_count,
-            min_timestamp: segment.metadata.min_timestamp,
-            max_timestamp: segment.metadata.max_timestamp,
-            size_bytes,
-            projects: segment.metadata.projects.clone(),
-            checksum: segment.metadata.checksum.clone(),
-        };
+        let entry = SegmentEntry::for_segment(&segment, storage_key, size_bytes);
 
         // Commit to manifest
         let manifest_version = self.manifest.commit_segment(entry).await?;
@@ -103,6 +98,12 @@ impl SegmentFlusher {
         if segments.is_empty() {
             return Ok(FlushStats::default());
         }
+
+        // One project per stored segment.
+        let segments: Vec<Segment> = segments
+            .into_iter()
+            .flat_map(Segment::split_by_project)
+            .collect();
 
         // Phase 1: Parallel serialization (CPU-bound) using rayon
         // Each segment is serialized independently
@@ -145,6 +146,7 @@ impl SegmentFlusher {
                         size_bytes: seg.size_bytes,
                         projects: seg.metadata.projects,
                         checksum: seg.metadata.checksum,
+                        tier: lmql_storage::StorageTier::Hot,
                     })
                 }
             })

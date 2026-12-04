@@ -604,6 +604,7 @@ fn extract_scan_params(
         lmql_query::plan::PlanNode::SpanScan {
             project,
             time_range,
+            ..
         } => (project.clone(), time_range.clone()),
         lmql_query::plan::PlanNode::TraceScan {
             project,

@@ -213,38 +213,44 @@ impl IngestPipeline {
             Some(s) => s,
             None => return Ok(None),
         };
-
-        let segment_id = segment.metadata.id.to_string();
         let wal_end_seq = build_result.wal_end_seq;
 
-        // Prepare index entries in parallel using rayon
-        // Each span -> (trace_id, TraceLocation)
-        let time_bucket = &self.time_bucket;
-        let index_entries: Vec<_> = segment
-            .spans
-            .par_iter()
-            .map(|span| {
-                let bucket = time_bucket.bucket_for(span.start_time);
-                let location = TraceLocation::new(&segment_id, bucket);
-                (span.trace_id(), location)
-            })
-            .collect();
+        // One project per stored segment (v2 layout); index each part under
+        // the id it is stored with.
+        let segments = segment.split_by_project();
 
-        // Batch insert all index entries at once
-        self.trace_index.insert_many(index_entries)?;
+        for segment in &segments {
+            let segment_id = segment.metadata.id.to_string();
 
-        // Update duration index if configured
-        if let Some(duration_index) = &self.duration_index {
-            if let (Some(min_ns), Some(max_ns)) =
-                (segment.stats.duration_min_ns, segment.stats.duration_max_ns)
-            {
-                duration_index.insert(&segment_id, min_ns, max_ns, segment.spans.len())?;
+            // Prepare index entries in parallel using rayon
+            // Each span -> (trace_id, TraceLocation)
+            let time_bucket = &self.time_bucket;
+            let index_entries: Vec<_> = segment
+                .spans
+                .par_iter()
+                .map(|span| {
+                    let bucket = time_bucket.bucket_for(span.start_time);
+                    let location = TraceLocation::new(&segment_id, bucket);
+                    (span.trace_id(), location)
+                })
+                .collect();
+
+            // Batch insert all index entries at once
+            self.trace_index.insert_many(index_entries)?;
+
+            // Update duration index if configured
+            if let Some(duration_index) = &self.duration_index {
+                if let (Some(min_ns), Some(max_ns)) =
+                    (segment.stats.duration_min_ns, segment.stats.duration_max_ns)
+                {
+                    duration_index.insert(&segment_id, min_ns, max_ns, segment.spans.len())?;
+                }
             }
         }
 
-        // Flush to storage
-        let flush_stats = self.flusher.flush(segment).await?;
-        self.stats.segments_created += 1;
+        // Flush to storage (one atomic manifest commit)
+        let flush_stats = self.flusher.flush_batch(segments).await?;
+        self.stats.segments_created += flush_stats.segments as u64;
         self.stats.bytes_written += flush_stats.bytes as u64;
 
         // Truncate WAL up to the flushed sequence

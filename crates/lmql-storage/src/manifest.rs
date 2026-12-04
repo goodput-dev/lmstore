@@ -17,10 +17,45 @@ use std::sync::Arc;
 
 use crate::backend::ObjectStorage;
 use crate::segment::SegmentId;
-use crate::wire::{WireManifest, WireSegmentEntry};
+use crate::wire::{WireManifest, WireManifestV2, WireSegmentEntry, WireSegmentEntryV2};
 
-/// Manifest file format version
-pub const MANIFEST_FORMAT_VERSION: u32 = 1;
+/// Manifest file format version written by this build.
+///
+/// v2 adds a storage tier per segment and nanosecond time bounds.
+/// v1 manifests are still read (every segment is then in the hot tier).
+pub const MANIFEST_FORMAT_VERSION: u32 = 2;
+
+/// Legacy manifest format version (read-only).
+pub const LEGACY_MANIFEST_FORMAT_VERSION: u32 = 1;
+
+/// Storage tier of a segment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StorageTier {
+    /// Queried by default.
+    #[default]
+    Hot,
+    /// Moved under `archive/` (optionally a colder storage class); skipped
+    /// by scans unless the query opts in with `include_archive`.
+    Archive,
+}
+
+impl StorageTier {
+    pub fn as_u8(self) -> u8 {
+        match self {
+            StorageTier::Hot => 0,
+            StorageTier::Archive => 1,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        if v == 1 {
+            StorageTier::Archive
+        } else {
+            StorageTier::Hot
+        }
+    }
+}
 
 /// Entry for a segment in the manifest
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -51,6 +86,37 @@ pub struct SegmentEntry {
 
     /// SHA-256 checksum of segment data
     pub checksum: String,
+
+    /// Storage tier (manifest v2; v1 entries are hot)
+    #[serde(default)]
+    pub tier: StorageTier,
+}
+
+impl SegmentEntry {
+    /// Build a manifest entry for a segment stored at `storage_key`.
+    pub fn for_segment(
+        segment: &crate::segment::Segment,
+        storage_key: impl Into<String>,
+        size_bytes: usize,
+    ) -> Self {
+        Self {
+            id: segment.metadata.id,
+            storage_key: storage_key.into(),
+            created_at: segment.metadata.created_at,
+            span_count: segment.metadata.span_count,
+            min_timestamp: segment.metadata.min_timestamp,
+            max_timestamp: segment.metadata.max_timestamp,
+            size_bytes,
+            projects: segment.metadata.projects.clone(),
+            checksum: segment.metadata.checksum.clone(),
+            tier: StorageTier::Hot,
+        }
+    }
+
+    /// Whether this entry points at a legacy v1 (`.seg`) segment.
+    pub fn is_legacy_format(&self) -> bool {
+        self.storage_key.ends_with(".seg")
+    }
 }
 
 /// Manifest tracking all committed segments
@@ -138,6 +204,12 @@ impl Manifest {
         for entry in entries {
             self.add_segment(entry);
         }
+    }
+
+    /// Mutable access to entries (call [`Manifest::rebuild_indexes`] after
+    /// changing projects or timestamps; `commit_edit` does this).
+    pub fn entries_mut(&mut self) -> &mut Vec<SegmentEntry> {
+        self.segments_mut()
     }
 
     /// Remove segments by ID and rebuild indexes
@@ -244,26 +316,31 @@ impl Manifest {
             .unwrap_or_default()
     }
 
-    /// Serialize manifest to rkyv bytes
+    /// Serialize manifest to rkyv bytes (always format v2)
     pub fn serialize(&self) -> Result<Vec<u8>> {
-        let wire_segments: Vec<WireSegmentEntry> = self
+        let ns = |t: &DateTime<Utc>| {
+            t.timestamp_nanos_opt()
+                .unwrap_or_else(|| t.timestamp_millis().saturating_mul(1_000_000))
+        };
+        let wire_segments: Vec<WireSegmentEntryV2> = self
             .segments()
             .iter()
-            .map(|s| WireSegmentEntry {
+            .map(|s| WireSegmentEntryV2 {
                 id: s.id.to_string(),
                 storage_key: s.storage_key.clone(),
                 created_at_ms: s.created_at.timestamp_millis(),
                 span_count: s.span_count as u32,
-                min_timestamp_ms: s.min_timestamp.timestamp_millis(),
-                max_timestamp_ms: s.max_timestamp.timestamp_millis(),
+                min_timestamp_ns: ns(&s.min_timestamp),
+                max_timestamp_ns: ns(&s.max_timestamp),
                 size_bytes: s.size_bytes as u64,
                 projects: s.projects.clone(),
                 checksum: s.checksum.clone(),
+                tier: s.tier.as_u8(),
             })
             .collect();
 
-        let wire = WireManifest {
-            format_version: self.format_version,
+        let wire = WireManifestV2 {
+            format_version: MANIFEST_FORMAT_VERSION,
             version: self.version,
             created_at_ms: self.created_at.timestamp_millis(),
             segments: wire_segments,
@@ -272,57 +349,113 @@ impl Manifest {
         wire.to_bytes().map_err(Error::Serialization)
     }
 
-    /// Deserialize manifest from rkyv bytes
+    /// Serialize in the legacy v1 layout (tests and fixtures only).
+    #[doc(hidden)]
+    pub fn serialize_v1(&self) -> Result<Vec<u8>> {
+        let wire = WireManifest {
+            format_version: LEGACY_MANIFEST_FORMAT_VERSION,
+            version: self.version,
+            created_at_ms: self.created_at.timestamp_millis(),
+            segments: self
+                .segments()
+                .iter()
+                .map(|s| WireSegmentEntry {
+                    id: s.id.to_string(),
+                    storage_key: s.storage_key.clone(),
+                    created_at_ms: s.created_at.timestamp_millis(),
+                    span_count: s.span_count as u32,
+                    min_timestamp_ms: s.min_timestamp.timestamp_millis(),
+                    max_timestamp_ms: s.max_timestamp.timestamp_millis(),
+                    size_bytes: s.size_bytes as u64,
+                    projects: s.projects.clone(),
+                    checksum: s.checksum.clone(),
+                })
+                .collect(),
+        };
+        wire.to_bytes().map_err(Error::Serialization)
+    }
+
+    /// Deserialize manifest from rkyv bytes (format v2, or legacy v1)
     pub fn deserialize(data: &[u8]) -> Result<Self> {
-        let wire = WireManifest::from_bytes(data).map_err(Error::Serialization)?;
+        let ms = |v: i64| {
+            Utc.timestamp_millis_opt(v)
+                .single()
+                .unwrap_or_else(Utc::now)
+        };
+        let parse_id = |id: &str| {
+            id.parse::<uuid::Uuid>()
+                .map(SegmentId::from_uuid)
+                .unwrap_or_else(|_| SegmentId::new())
+        };
 
-        if wire.format_version != MANIFEST_FORMAT_VERSION {
-            return Err(Error::Serialization(format!(
-                "unsupported manifest version: expected {}, got {}",
-                MANIFEST_FORMAT_VERSION, wire.format_version
-            )));
-        }
-
-        let segments: Vec<SegmentEntry> = wire
-            .segments
-            .into_iter()
-            .map(|ws| {
-                let id = ws
-                    .id
-                    .parse::<uuid::Uuid>()
-                    .map(SegmentId::from_uuid)
-                    .unwrap_or_else(|_| SegmentId::new());
-
-                SegmentEntry {
-                    id,
-                    storage_key: ws.storage_key,
-                    created_at: Utc
-                        .timestamp_millis_opt(ws.created_at_ms)
-                        .single()
-                        .unwrap_or_else(Utc::now),
-                    span_count: ws.span_count as usize,
-                    min_timestamp: Utc
-                        .timestamp_millis_opt(ws.min_timestamp_ms)
-                        .single()
-                        .unwrap_or_else(Utc::now),
-                    max_timestamp: Utc
-                        .timestamp_millis_opt(ws.max_timestamp_ms)
-                        .single()
-                        .unwrap_or_else(Utc::now),
-                    size_bytes: ws.size_bytes as usize,
-                    projects: ws.projects,
-                    checksum: ws.checksum,
+        let (format_version, version, created_at_ms, segments) =
+            match WireManifestV2::from_bytes(data) {
+                Ok(wire) if wire.format_version == MANIFEST_FORMAT_VERSION => {
+                    let segments: Vec<SegmentEntry> = wire
+                        .segments
+                        .into_iter()
+                        .map(|ws| SegmentEntry {
+                            id: parse_id(&ws.id),
+                            storage_key: ws.storage_key,
+                            created_at: ms(ws.created_at_ms),
+                            span_count: ws.span_count as usize,
+                            min_timestamp: Utc.timestamp_nanos(ws.min_timestamp_ns),
+                            max_timestamp: Utc.timestamp_nanos(ws.max_timestamp_ns),
+                            size_bytes: ws.size_bytes as usize,
+                            projects: ws.projects,
+                            checksum: ws.checksum,
+                            tier: StorageTier::from_u8(ws.tier),
+                        })
+                        .collect();
+                    (
+                        wire.format_version,
+                        wire.version,
+                        wire.created_at_ms,
+                        segments,
+                    )
                 }
-            })
-            .collect();
+                _ => {
+                    let wire = WireManifest::from_bytes(data).map_err(Error::Serialization)?;
+                    if wire.format_version != LEGACY_MANIFEST_FORMAT_VERSION {
+                        return Err(Error::Serialization(format!(
+                            "unsupported manifest version: expected {} or {}, got {}",
+                            MANIFEST_FORMAT_VERSION,
+                            LEGACY_MANIFEST_FORMAT_VERSION,
+                            wire.format_version
+                        )));
+                    }
+                    let segments: Vec<SegmentEntry> = wire
+                        .segments
+                        .into_iter()
+                        .map(|ws| SegmentEntry {
+                            id: parse_id(&ws.id),
+                            storage_key: ws.storage_key,
+                            created_at: ms(ws.created_at_ms),
+                            span_count: ws.span_count as usize,
+                            min_timestamp: ms(ws.min_timestamp_ms),
+                            // v1 stored milliseconds: round the upper bound up so
+                            // time pruning never drops sub-millisecond data.
+                            max_timestamp: ms(ws.max_timestamp_ms)
+                                + chrono::Duration::nanoseconds(999_999),
+                            size_bytes: ws.size_bytes as usize,
+                            projects: ws.projects,
+                            checksum: ws.checksum,
+                            tier: StorageTier::Hot,
+                        })
+                        .collect();
+                    (
+                        wire.format_version,
+                        wire.version,
+                        wire.created_at_ms,
+                        segments,
+                    )
+                }
+            };
 
         let mut manifest = Self {
-            format_version: wire.format_version,
-            version: wire.version,
-            created_at: Utc
-                .timestamp_millis_opt(wire.created_at_ms)
-                .single()
-                .unwrap_or_else(Utc::now),
+            format_version,
+            version,
+            created_at: ms(created_at_ms),
             segments: Arc::new(segments),
             project_index: HashMap::new(),
             time_index: BTreeMap::new(),
@@ -548,6 +681,46 @@ impl ManifestManager {
         Ok(new_version)
     }
 
+    /// Apply an arbitrary edit atomically as one new manifest version.
+    ///
+    /// Used by retention (tier changes, removals), project deletion and
+    /// migration (replace entries). Returns the new version.
+    pub async fn commit_edit<F>(&self, edit: F) -> Result<u64>
+    where
+        F: FnOnce(&mut Manifest),
+    {
+        let mut manifest = self.current.write().await;
+        let new_version = manifest.version + 1;
+        let mut new_manifest = manifest.clone();
+        new_manifest.version = new_version;
+        new_manifest.created_at = Utc::now();
+        edit(&mut new_manifest);
+        new_manifest.rebuild_indexes();
+
+        let manifest_data = new_manifest.serialize()?;
+        self.storage
+            .put(
+                &Manifest::version_key(new_version),
+                bytes::Bytes::from(manifest_data),
+            )
+            .await?;
+        self.storage
+            .put(
+                &Manifest::current_key(),
+                bytes::Bytes::from(new_version.to_string()),
+            )
+            .await?;
+        *manifest = new_manifest;
+        Ok(new_version)
+    }
+
+    /// Reload the manifest from storage (picks up commits by other processes).
+    pub async fn reload(&self) -> Result<()> {
+        let latest = Self::load_latest(&*self.storage).await?;
+        *self.current.write().await = latest;
+        Ok(())
+    }
+
     /// List all manifest versions (for debugging/cleanup)
     pub async fn list_versions(&self) -> Result<Vec<u64>> {
         let keys = self.storage.list("manifests/v").await?;
@@ -606,7 +779,61 @@ mod tests {
             size_bytes: 1024,
             projects: vec!["test-project".to_string()],
             checksum: "abc123".to_string(),
+            tier: StorageTier::Hot,
         }
+    }
+
+    #[test]
+    fn test_manifest_v2_roundtrip_with_tier() {
+        let mut m = Manifest::new();
+        let mut archived = create_test_entry(SegmentId::new());
+        archived.tier = StorageTier::Archive;
+        archived.min_timestamp = Utc.timestamp_nanos(1_700_000_000_000_000_123);
+        m.add_segment(create_test_entry(SegmentId::new()));
+        m.add_segment(archived.clone());
+        let back = Manifest::deserialize(&m.serialize().unwrap()).unwrap();
+        assert_eq!(back.format_version, MANIFEST_FORMAT_VERSION);
+        assert_eq!(back.segments()[0].tier, StorageTier::Hot);
+        assert_eq!(back.segments()[1].tier, StorageTier::Archive);
+        assert_eq!(back.segments()[1].min_timestamp, archived.min_timestamp);
+    }
+
+    #[tokio::test]
+    async fn test_v1_manifest_still_readable() {
+        let storage = Arc::new(MemoryBackend::new());
+        let mut m = Manifest::new();
+        m.version = 7;
+        let entry = create_test_entry(SegmentId::new());
+        m.add_segment(entry.clone());
+        storage
+            .put(
+                &Manifest::version_key(7),
+                bytes::Bytes::from(m.serialize_v1().unwrap()),
+            )
+            .await
+            .unwrap();
+        storage
+            .put(&Manifest::current_key(), bytes::Bytes::from("7"))
+            .await
+            .unwrap();
+
+        let mgr = ManifestManager::new(storage.clone()).await.unwrap();
+        {
+            let cur = mgr.current().await;
+            assert_eq!(cur.format_version, LEGACY_MANIFEST_FORMAT_VERSION);
+            assert_eq!(cur.version, 7);
+            assert_eq!(cur.segments().len(), 1);
+            assert_eq!(cur.segments()[0].id, entry.id);
+            assert_eq!(cur.segments()[0].tier, StorageTier::Hot);
+        }
+        // The next commit upgrades the manifest to v2.
+        mgr.commit_edit(|m| m.entries_mut()[0].tier = StorageTier::Archive)
+            .await
+            .unwrap();
+        let mgr2 = ManifestManager::new(storage).await.unwrap();
+        let cur = mgr2.current().await;
+        assert_eq!(cur.version, 8);
+        assert_eq!(cur.segments()[0].tier, StorageTier::Archive);
     }
 
     #[test]

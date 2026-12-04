@@ -138,9 +138,11 @@ impl Compactor {
         let age_threshold =
             Duration::from_std(self.policy.age_threshold).unwrap_or_else(|_| Duration::hours(1));
 
-        // Group segments by time bucket (6-hour windows)
+        // Group segments by (time bucket of 6 hours, project set, tier).
+        // Segments of different projects are never merged together, and
+        // archived segments are never merged with hot ones.
         let bucket_duration = Duration::hours(6);
-        let mut buckets: HashMap<u64, Vec<SegmentEntry>> = HashMap::new();
+        let mut buckets: HashMap<(u64, Vec<String>, u8), Vec<SegmentEntry>> = HashMap::new();
 
         for segment in manifest.segments() {
             // Only consider segments older than age threshold
@@ -150,13 +152,18 @@ impl Compactor {
 
             // Calculate time bucket
             let bucket = (segment.min_timestamp.timestamp() / bucket_duration.num_seconds()) as u64;
-            buckets.entry(bucket).or_default().push(segment.clone());
+            let mut projects = segment.projects.clone();
+            projects.sort();
+            buckets
+                .entry((bucket, projects, segment.tier.as_u8()))
+                .or_default()
+                .push(segment.clone());
         }
 
         // Find buckets with enough segments to compact
         let mut tasks = Vec::new();
 
-        for (bucket, segments) in buckets {
+        for ((bucket, _, _), segments) in buckets {
             if segments.len() < self.policy.min_segments_to_merge {
                 continue;
             }
@@ -210,7 +217,7 @@ impl Compactor {
     /// 4. Atomically update manifest (add new, remove old)
     /// 5. Delete old segment files
     #[instrument(skip(self, task), fields(source_count = task.source_segments.len()))]
-    pub async fn compact(&self, task: CompactionTask) -> Result<(SegmentEntry, MergeStats)> {
+    pub async fn compact(&self, task: CompactionTask) -> Result<(Vec<SegmentEntry>, MergeStats)> {
         let source_ids = task.source_ids();
         let source_count = task.source_segments.len();
 
@@ -220,7 +227,7 @@ impl Compactor {
             "starting compaction"
         );
 
-        // Phase 1: Load source segments
+        // Phase 1: Load source segments (v1 or v2)
         let mut segments = Vec::with_capacity(source_count);
         for entry in &task.source_segments {
             let data = self.storage.get(&entry.storage_key).await?;
@@ -228,33 +235,26 @@ impl Compactor {
             segments.push(segment);
         }
 
-        // Phase 2: Merge segments
-        let (merged, merge_stats) = SegmentMerger::merge(segments)?;
+        // Phase 2: Merge, one output segment per project
+        let (merged, merge_stats) = SegmentMerger::merge_by_project(segments)?;
 
-        // Phase 3: Serialize and write merged segment
-        let merged_data = merged.serialize()?;
-        let storage_key = merged.metadata.storage_key();
-
-        self.storage
-            .put(&storage_key, Bytes::from(merged_data.clone()))
-            .await?;
-
-        // Create manifest entry for merged segment
-        let new_entry = SegmentEntry {
-            id: merged.metadata.id,
-            storage_key: storage_key.clone(),
-            created_at: merged.metadata.created_at,
-            span_count: merged.metadata.span_count,
-            min_timestamp: merged.metadata.min_timestamp,
-            max_timestamp: merged.metadata.max_timestamp,
-            size_bytes: merged_data.len(),
-            projects: merged.metadata.projects.clone(),
-            checksum: merged.metadata.checksum.clone(),
-        };
+        // Phase 3: Serialize (always v2) and write merged segments
+        let mut new_entries = Vec::with_capacity(merged.len());
+        for segment in &merged {
+            let data = segment.serialize()?;
+            let storage_key = segment.metadata.storage_key();
+            let size = data.len();
+            self.storage.put(&storage_key, Bytes::from(data)).await?;
+            new_entries.push(SegmentEntry::for_segment(segment, storage_key, size));
+        }
 
         // Phase 4: Atomic manifest update
+        let added = new_entries.clone();
         self.manifest
-            .commit_compaction(new_entry.clone(), source_ids.clone())
+            .commit_edit(move |m| {
+                m.remove_segments_by_id(&source_ids);
+                m.add_segments(added);
+            })
             .await?;
 
         // Phase 5: Delete old segment files (best effort)
@@ -269,12 +269,12 @@ impl Compactor {
         }
 
         tracing::info!(
-            merged_size = new_entry.size_bytes,
-            merged_span_count = new_entry.span_count,
+            merged_segments = new_entries.len(),
+            merged_span_count = merge_stats.total_spans,
             "compaction complete"
         );
 
-        Ok((new_entry, merge_stats))
+        Ok((new_entries, merge_stats))
     }
 
     /// Run a full compaction cycle
@@ -302,12 +302,13 @@ impl Compactor {
             let source_count = task.source_segments.len();
 
             match self.compact(task).await {
-                Ok((entry, merge_stats)) => {
+                Ok((entries, merge_stats)) => {
+                    let new_size: usize = entries.iter().map(|e| e.size_bytes).sum();
                     stats.tasks_completed += 1;
                     stats.segments_merged += source_count;
-                    stats.segments_created += 1;
+                    stats.segments_created += entries.len();
                     stats.spans_processed += merge_stats.total_spans;
-                    stats.bytes_freed += source_size as i64 - entry.size_bytes as i64;
+                    stats.bytes_freed += source_size as i64 - new_size as i64;
                 }
                 Err(e) => {
                     tracing::error!(error = %e, "compaction task failed");
@@ -388,17 +389,7 @@ mod tests {
             .await
             .unwrap();
 
-        let entry = SegmentEntry {
-            id: segment.metadata.id,
-            storage_key,
-            created_at: segment.metadata.created_at,
-            span_count: segment.metadata.span_count,
-            min_timestamp: segment.metadata.min_timestamp,
-            max_timestamp: segment.metadata.max_timestamp,
-            size_bytes: data.len(),
-            projects: segment.metadata.projects,
-            checksum: segment.metadata.checksum,
-        };
+        let entry = SegmentEntry::for_segment(&segment, storage_key, data.len());
 
         manifest.commit_segment(entry).await.unwrap();
     }
@@ -440,10 +431,12 @@ mod tests {
         let task = tasks.into_iter().next().unwrap();
         let source_count = task.source_segments.len();
 
-        let (entry, merge_stats) = compactor.compact(task).await.unwrap();
+        let (entries, merge_stats) = compactor.compact(task).await.unwrap();
 
         assert_eq!(merge_stats.source_segments, source_count);
-        assert!(entry.span_count > 0);
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].span_count > 0);
+        assert!(entries[0].storage_key.ends_with(".vortex"));
     }
 
     #[tokio::test]
@@ -476,5 +469,70 @@ mod tests {
 
         // Now should need compaction
         assert!(compactor.should_compact().await);
+    }
+
+    #[tokio::test]
+    async fn test_mixed_v1_v2_compaction_writes_v2_per_project() {
+        let (compactor, storage, manifest) = create_test_compactor().await;
+
+        // Two legacy v1 segments: one mixed-project, one single-project.
+        let legacy = [
+            Segment::new(vec![
+                Span::new("a", "test-project"),
+                Span::new("b", "other-project"),
+            ]),
+            Segment::new(vec![Span::new("c", "test-project")]),
+        ];
+        let mut expected_spans: Vec<Span> = Vec::new();
+        for seg in &legacy {
+            let key = seg.metadata.legacy_storage_key();
+            let data = seg.serialize_v1().unwrap();
+            storage.put(&key, Bytes::from(data.clone())).await.unwrap();
+            manifest
+                .commit_segment(SegmentEntry::for_segment(seg, key, data.len()))
+                .await
+                .unwrap();
+            expected_spans.extend(seg.spans.iter().cloned());
+        }
+        // Plus two v2 segments.
+        for _ in 0..2 {
+            add_segment(&storage, &manifest, 3).await;
+        }
+
+        // Compact everything as one task regardless of grouping.
+        let entries = manifest.current().await.segments().to_vec();
+        let task = CompactionTask {
+            estimated_size: entries.iter().map(|e| e.size_bytes).sum(),
+            source_segments: entries,
+            time_bucket: None,
+        };
+        let (new_entries, stats) = compactor.compact(task).await.unwrap();
+        assert_eq!(stats.source_segments, 4);
+        assert_eq!(stats.total_spans, 3 + 6);
+        assert_eq!(new_entries.len(), 2, "one output segment per project");
+
+        let current = manifest.current().await;
+        assert_eq!(current.segments().len(), 2);
+        let mut total = 0;
+        for entry in current.segments() {
+            assert!(entry.storage_key.ends_with(".vortex"));
+            assert_eq!(entry.projects.len(), 1);
+            let data = storage.get(&entry.storage_key).await.unwrap();
+            assert_eq!(
+                crate::segment::SegmentFormat::detect(&data),
+                crate::segment::SegmentFormat::V2Vortex
+            );
+            let seg = Segment::deserialize(&data).unwrap();
+            assert!(seg.spans.iter().all(|s| s.project == entry.projects[0]));
+            total += seg.spans.len();
+        }
+        assert_eq!(total, 9);
+        // Legacy objects were deleted.
+        for seg in &legacy {
+            assert!(!storage
+                .exists(&seg.metadata.legacy_storage_key())
+                .await
+                .unwrap());
+        }
     }
 }

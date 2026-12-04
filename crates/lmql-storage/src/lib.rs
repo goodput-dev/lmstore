@@ -24,7 +24,7 @@ pub mod wire;
 pub use backend::{LocalFsBackend, MemoryBackend, ObjectStorage};
 pub use background::{BackgroundCompactor, BackgroundCompactorBuilder, CompactionRunStats};
 pub use compactor::{CompactionPolicy, CompactionStats, CompactionTask, Compactor};
-pub use manifest::{Manifest, ManifestManager, SegmentEntry};
+pub use manifest::{Manifest, ManifestManager, SegmentEntry, StorageTier};
 pub use s3::{S3Backend, S3Config};
 pub use segment::{ColumnStats, Segment, SegmentId, SegmentMetadata};
 pub use segment_merger::{MergeStats, SegmentMerger};

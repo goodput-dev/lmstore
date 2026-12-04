@@ -64,6 +64,33 @@ impl SegmentMerger {
         Ok((merged, stats))
     }
 
+    /// Merge segments and split the result by project.
+    ///
+    /// Produces one segment per project (v2 segments hold exactly one
+    /// project), each sorted by `(project, start_time)`. Sources may be v1 or
+    /// v2; the outputs are always written as v2 by the caller.
+    pub fn merge_by_project(segments: Vec<Segment>) -> Result<(Vec<Segment>, MergeStats)> {
+        let source_count = segments.len();
+        let all_spans: Vec<Span> = segments.into_par_iter().flat_map(|s| s.spans).collect();
+        let total_spans = all_spans.len();
+
+        let mut by_project: std::collections::BTreeMap<String, Vec<Span>> =
+            std::collections::BTreeMap::new();
+        for span in all_spans {
+            by_project
+                .entry(span.project.clone())
+                .or_default()
+                .push(span);
+        }
+        let merged: Vec<Segment> = by_project.into_values().map(Segment::new).collect();
+        let stats = MergeStats {
+            source_segments: source_count,
+            total_spans,
+            merged_size_bytes: merged.iter().map(|s| s.metadata.size_bytes).sum(),
+        };
+        Ok((merged, stats))
+    }
+
     /// Merge column stats from multiple segments
     ///
     /// Useful when you only need combined stats without merging spans.
@@ -209,5 +236,18 @@ mod tests {
         assert_eq!(merged.error_count, 3);
         assert_eq!(merged.duration_min_ns, Some(50_000));
         assert_eq!(merged.duration_max_ns, Some(800_000));
+    }
+
+    #[test]
+    fn test_merge_by_project() {
+        let seg1 = Segment::new(vec![Span::new("a", "p1"), Span::new("b", "p2")]);
+        let seg2 = Segment::new(vec![Span::new("c", "p1")]);
+        let (merged, stats) = SegmentMerger::merge_by_project(vec![seg1, seg2]).unwrap();
+        assert_eq!(stats.source_segments, 2);
+        assert_eq!(stats.total_spans, 3);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].metadata.projects, vec!["p1".to_string()]);
+        assert_eq!(merged[0].spans.len(), 2);
+        assert_eq!(merged[1].metadata.projects, vec!["p2".to_string()]);
     }
 }

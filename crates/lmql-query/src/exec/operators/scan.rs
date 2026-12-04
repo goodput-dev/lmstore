@@ -1,31 +1,44 @@
 //! Span scan operator
 
 use async_trait::async_trait;
+use futures::stream::BoxStream;
+use futures::StreamExt;
 use lmql_core::Result;
+use lmql_storage::segment_reader::{ScanFilter, SegmentReader, SegmentSource, CORE_COLUMNS};
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::exec::context::ExecutionContext;
 use crate::exec::operators::{Operator, OperatorStats, OperatorTimer};
 use crate::exec::{fields, Row, Value};
-use crate::plan::TimeRange;
+use crate::plan::{ScanPushdown, TimeRange};
+
+type BatchStream = BoxStream<'static, Result<arrow::record_batch::RecordBatch>>;
 
 /// Operator that scans spans from storage
 ///
-/// Uses lazy segment loading - only one segment is loaded at a time,
-/// reducing memory usage from O(all segments) to O(one segment).
+/// Segments are read one at a time through [`SegmentReader`], which streams
+/// Arrow record batches. For v2 (Vortex) segments the plan's [`ScanPushdown`]
+/// is applied inside the scan: the row filter (project, time lower bounds,
+/// name, service, status) and, for queries that only touch core span fields,
+/// a column projection that skips attribute lists, events, links and media.
+/// The plan's `Filter` node still runs above this operator, so results are
+/// identical with or without pushdown.
 pub struct SpanScanOperator {
     ctx: Arc<ExecutionContext>,
     project: Option<String>,
     time_range: Option<TimeRange>,
+    pushdown: ScanPushdown,
     /// Current position in segment entries (manifest metadata)
     segment_index: usize,
     /// Segment entries from manifest (metadata only, no segment data)
     segment_entries: Vec<lmql_storage::SegmentEntry>,
-    /// Currently loaded segment (only ONE at a time for memory efficiency)
-    current_segment: Option<lmql_storage::Segment>,
-    /// Current position in current segment
-    span_index: usize,
+    /// Record batch stream of the segment being read. Wrapped in a `Mutex`
+    /// only to make the operator `Sync`; it is accessed via `get_mut`.
+    current_stream: Option<std::sync::Mutex<BatchStream>>,
+    /// Decoded spans not yet emitted
+    pending: VecDeque<lmql_core::Span>,
     /// Batch size
     batch_size: usize,
     /// Whether we've loaded segment entries
@@ -48,14 +61,24 @@ impl SpanScanOperator {
         project: Option<String>,
         time_range: Option<TimeRange>,
     ) -> Self {
+        Self::with_pushdown(ctx, project, time_range, ScanPushdown::default())
+    }
+
+    pub fn with_pushdown(
+        ctx: Arc<ExecutionContext>,
+        project: Option<String>,
+        time_range: Option<TimeRange>,
+        pushdown: ScanPushdown,
+    ) -> Self {
         Self {
             ctx,
             project,
             time_range,
+            pushdown,
             segment_index: 0,
             segment_entries: Vec::new(),
-            current_segment: None,
-            span_index: 0,
+            current_stream: None,
+            pending: VecDeque::new(),
             batch_size: 1000,
             started: false,
             segments_scanned_count: 0,
@@ -66,55 +89,70 @@ impl SpanScanOperator {
         }
     }
 
+    /// The row filter for segment scans.
+    ///
+    /// The source project (`from spans in "p"`) always filters rows, matching
+    /// the hot (WAL) scan. Other conditions only apply when pushdown is enabled.
+    pub(crate) fn scan_filter(
+        project: &Option<String>,
+        pushdown: &ScanPushdown,
+        enabled: bool,
+    ) -> ScanFilter {
+        let mut filter = ScanFilter {
+            project: project.clone(),
+            ..Default::default()
+        };
+        if enabled {
+            if filter.project.is_none() {
+                filter.project = pushdown.project.clone();
+            }
+            filter.start_time_min_ns = pushdown
+                .start_time_min
+                .map(|t| t.timestamp_nanos_opt().unwrap_or(i64::MIN));
+            filter.end_time_min_ns = pushdown
+                .end_time_min
+                .map(|t| t.timestamp_nanos_opt().unwrap_or(i64::MIN));
+            filter.name = pushdown.name.clone();
+            filter.service_name = pushdown.service_name.clone();
+            filter.status_code = pushdown.status_code;
+        }
+        filter
+    }
+
     /// Load segment entries (metadata only) from manifest.
     /// Actual segment data is loaded lazily in next_batch().
     async fn load_segment_entries(&mut self) -> Result<()> {
-        // Get manifest to find all segments
         let manifest = lmql_storage::ManifestManager::new(self.ctx.storage.clone()).await?;
         let current = manifest.current().await;
-
-        for entry in current.segments() {
-            // TIME RANGE FILTER - skip entire segments that don't overlap with query range
-            if let Some(ref time_range) = self.time_range {
-                // Skip if segment starts after query range ends
-                if entry.min_timestamp > time_range.end {
-                    self.segments_skipped_count += 1;
-                    continue;
-                }
-                // Skip if segment ends before query range starts
-                if entry.max_timestamp < time_range.start {
-                    self.segments_skipped_count += 1;
-                    continue;
-                }
-            }
-
-            // PROJECT FILTER - skip segments that don't contain the requested project
-            if let Some(proj) = &self.project {
-                if !entry.projects.contains(proj) {
-                    self.segments_skipped_count += 1;
-                    continue;
-                }
-            }
-
-            // Only store entry metadata, don't load segment data yet (lazy loading)
-            self.segment_entries.push(entry.clone());
-        }
-
+        let (entries, skipped) = select_segments(
+            current.segments().iter(),
+            &self.project,
+            &self.time_range,
+            self.ctx.include_archive,
+        );
+        self.segment_entries = entries;
+        self.segments_skipped_count += skipped;
         self.started = true;
         Ok(())
     }
 
-    /// Load segment data for the current segment entry.
-    async fn load_current_segment(&mut self) -> Result<bool> {
+    /// Open the record batch stream of the next segment.
+    async fn open_next_segment(&mut self) -> Result<bool> {
         if self.segment_index >= self.segment_entries.len() {
             return Ok(false);
         }
-
         let entry = &self.segment_entries[self.segment_index];
-        let data = self.ctx.storage.get(&entry.storage_key).await?;
-        let segment = lmql_storage::Segment::deserialize(&data)?;
-        self.current_segment = Some(segment);
-        self.span_index = 0;
+        self.segment_index += 1;
+        let enabled = self.ctx.scan_pushdown;
+        let filter = Self::scan_filter(&self.project, &self.pushdown, enabled);
+        let projection = (enabled && self.pushdown.core_columns_only).then_some(CORE_COLUMNS);
+        let stream = SegmentReader::scan(
+            SegmentSource::object(self.ctx.storage.clone(), entry.storage_key.clone()),
+            projection,
+            &filter,
+        )
+        .await?;
+        self.current_stream = Some(std::sync::Mutex::new(stream));
         self.segments_scanned_count += 1;
         Ok(true)
     }
@@ -226,36 +264,29 @@ impl Operator for SpanScanOperator {
 
         let mut batch = Vec::with_capacity(self.batch_size);
 
-        loop {
-            // Load next segment if we don't have one
-            if self.current_segment.is_none() {
-                if self.segment_index >= self.segment_entries.len() {
-                    // No more segments
-                    break;
-                }
-                self.load_current_segment().await?;
+        while batch.len() < self.batch_size {
+            if let Some(span) = self.pending.pop_front() {
+                batch.push(Self::span_to_row(&span));
+                continue;
             }
-
-            // Process current segment
-            if let Some(ref segment) = self.current_segment {
-                while self.span_index < segment.spans.len() && batch.len() < self.batch_size {
-                    let span = &segment.spans[self.span_index];
-                    self.span_index += 1;
-
-                    // Convert span to row
-                    let row = Self::span_to_row(span);
-                    batch.push(row);
-                }
-
-                // Move to next segment if current is exhausted
-                if self.span_index >= segment.spans.len() {
-                    self.current_segment = None; // Drop current segment to free memory
-                    self.segment_index += 1;
-                }
-
-                // Return batch if full
-                if batch.len() >= self.batch_size {
-                    break;
+            // Refill from the current segment stream, or open the next one.
+            match self.current_stream.as_mut() {
+                Some(stream) => match stream
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .next()
+                    .await
+                {
+                    Some(record_batch) => {
+                        let spans = lmql_storage::columnar::record_batch_to_spans(&record_batch?)?;
+                        self.pending.extend(spans);
+                    }
+                    None => self.current_stream = None,
+                },
+                None => {
+                    if !self.open_next_segment().await? {
+                        break;
+                    }
                 }
             }
         }
@@ -305,4 +336,40 @@ impl Operator for SpanScanOperator {
     fn operator_type(&self) -> &'static str {
         "Scan"
     }
+}
+
+/// Choose the segments a scan must read (manifest-level pruning).
+///
+/// Returns the selected entries and how many were skipped. Archive-tier
+/// segments are skipped unless `include_archive` is set.
+pub(crate) fn select_segments<'a>(
+    entries: impl Iterator<Item = &'a lmql_storage::SegmentEntry>,
+    project: &Option<String>,
+    time_range: &Option<TimeRange>,
+    include_archive: bool,
+) -> (Vec<lmql_storage::SegmentEntry>, usize) {
+    let mut selected = Vec::new();
+    let mut skipped = 0;
+    for entry in entries {
+        if !include_archive && entry.tier == lmql_storage::manifest::StorageTier::Archive {
+            skipped += 1;
+            continue;
+        }
+        // TIME RANGE FILTER - skip entire segments that don't overlap with query range
+        if let Some(ref tr) = time_range {
+            if entry.min_timestamp > tr.end || entry.max_timestamp < tr.start {
+                skipped += 1;
+                continue;
+            }
+        }
+        // PROJECT FILTER - skip segments that don't contain the requested project
+        if let Some(proj) = project {
+            if !entry.projects.contains(proj) {
+                skipped += 1;
+                continue;
+            }
+        }
+        selected.push(entry.clone());
+    }
+    (selected, skipped)
 }

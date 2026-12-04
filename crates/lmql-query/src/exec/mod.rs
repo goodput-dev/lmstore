@@ -945,27 +945,25 @@ impl QueryExecutor {
             PlanNode::SpanScan {
                 project,
                 time_range,
+                pushdown,
             } => {
+                let cold_scan = Box::new(SpanScanOperator::with_pushdown(
+                    self.ctx.clone(),
+                    project.clone(),
+                    time_range.clone(),
+                    pushdown.clone(),
+                ));
                 // If hot WAL is configured, use unified scan (hot + cold)
                 if let Some(ref hot_wal) = self.ctx.hot_wal {
                     let hot_scan =
                         HotScanOperator::new(hot_wal.clone(), project.clone(), time_range.clone());
-                    let cold_scan = Box::new(SpanScanOperator::new(
-                        self.ctx.clone(),
-                        project.clone(),
-                        time_range.clone(),
-                    ));
                     Ok(Box::new(UnifiedScanOperator::new(
                         Some(hot_scan),
                         cold_scan,
                     )))
                 } else {
                     // Cold-only fallback (no hot WAL)
-                    Ok(Box::new(SpanScanOperator::new(
-                        self.ctx.clone(),
-                        project.clone(),
-                        time_range.clone(),
-                    )))
+                    Ok(cold_scan)
                 }
             }
             PlanNode::TraceScan {

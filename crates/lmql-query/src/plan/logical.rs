@@ -48,6 +48,7 @@ impl LogicalPlan {
             PlanNode::SpanScan {
                 project,
                 time_range,
+                pushdown,
             } => {
                 output.push_str(&format!("{}SpanScan", prefix));
                 if let Some(p) = project {
@@ -55,6 +56,10 @@ impl LogicalPlan {
                 }
                 if let Some(tr) = time_range {
                     output.push_str(&format!(" time_range=[{}, {}]", tr.start, tr.end));
+                }
+                let pd = pushdown.describe();
+                if !pd.is_empty() {
+                    output.push_str(&format!(" pushdown=[{}]", pd));
                 }
                 output.push('\n');
             }
@@ -230,6 +235,9 @@ pub enum PlanNode {
     SpanScan {
         project: Option<String>,
         time_range: Option<TimeRange>,
+        /// Row filters and column projection pushed into the segment scan
+        #[serde(default)]
+        pushdown: ScanPushdown,
     },
     /// Scan traces from storage
     TraceScan {
@@ -387,6 +395,78 @@ impl TimeRange {
     }
 }
 
+/// Filters and projection the planner proves safe to push into a span scan.
+///
+/// Pushdown only ever *narrows* what the scan returns to a superset of what
+/// the query keeps: the original `Filter` node stays in the plan and is still
+/// evaluated on every row. Conditions are taken only from top-level `AND`
+/// conjuncts of the leading `WHERE` stages (before any limit, sort, select or
+/// aggregation), and time bounds only as lower bounds, because `now()`/`ago()`
+/// are re-evaluated later at execution time and move forward.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScanPushdown {
+    /// Lower bound on `span.start_time` (inclusive)
+    pub start_time_min: Option<DateTime<Utc>>,
+    /// Lower bound on `span.end_time` (inclusive)
+    pub end_time_min: Option<DateTime<Utc>>,
+    /// `span.project = '...'`
+    pub project: Option<String>,
+    /// `span.name = '...'`
+    pub name: Option<String>,
+    /// `span.resource.service.name = '...'`
+    pub service_name: Option<String>,
+    /// `span.status = 'ok'` (1) or `'unset'` (0)
+    pub status_code: Option<u8>,
+    /// Only the core span columns are needed (no attribute lists, events,
+    /// links or media): the query projects or aggregates, and never reads
+    /// attributes, resource attributes, events, links or whole spans.
+    pub core_columns_only: bool,
+}
+
+impl ScanPushdown {
+    /// Human-readable summary for EXPLAIN.
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(t) = &self.start_time_min {
+            parts.push(format!("start_time>={}", t));
+        }
+        if let Some(t) = &self.end_time_min {
+            parts.push(format!("end_time>={}", t));
+        }
+        if let Some(p) = &self.project {
+            parts.push(format!("project={}", p));
+        }
+        if let Some(n) = &self.name {
+            parts.push(format!("name={}", n));
+        }
+        if let Some(s) = &self.service_name {
+            parts.push(format!("service={}", s));
+        }
+        if let Some(c) = self.status_code {
+            parts.push(format!("status_code={}", c));
+        }
+        if self.core_columns_only {
+            parts.push("columns=core".to_string());
+        }
+        parts.join(", ")
+    }
+}
+
+/// Core span fields readable without attribute/event/link columns.
+const CORE_SPAN_FIELDS: &[&str] = &[
+    "name",
+    "project",
+    "trace_id",
+    "span_id",
+    "parent_id",
+    "start_time",
+    "end_time",
+    "duration_ms",
+    "duration_ns",
+    "status",
+    "kind",
+];
+
 /// Context for let bindings during planning
 pub struct LetBindingContext {
     /// Span patterns by name
@@ -462,10 +542,12 @@ impl Planner {
         let time_range = Self::extract_time_range_from_stages(&query.stages);
 
         // Start with a scan node for the primary source
+        let pushdown = Self::extract_scan_pushdown(query);
         let mut root = Self::plan_source(
             &query.source.kind,
             query.source.project.clone(),
             time_range.clone(),
+            pushdown,
             cte_names,
         );
 
@@ -554,12 +636,14 @@ impl Planner {
         kind: &SourceKind,
         project: Option<String>,
         time_range: Option<TimeRange>,
+        pushdown: ScanPushdown,
         cte_names: &HashSet<String>,
     ) -> PlanNode {
         match kind {
             SourceKind::Spans => PlanNode::SpanScan {
                 project,
                 time_range,
+                pushdown,
             },
             SourceKind::Traces => PlanNode::TraceScan {
                 project,
@@ -584,6 +668,7 @@ impl Planner {
             SourceKind::Spans => PlanNode::SpanScan {
                 project: None,
                 time_range: None,
+                pushdown: ScanPushdown::default(),
             },
             SourceKind::Traces => PlanNode::TraceScan {
                 project: None,
@@ -1073,6 +1158,172 @@ impl Planner {
             },
             other => other,
         }
+    }
+
+    /// Derive scan pushdown (row filters + column projection) for a query.
+    pub fn extract_scan_pushdown(query: &Query) -> ScanPushdown {
+        let mut pd = ScanPushdown::default();
+        if !query.joins.is_empty() {
+            return pd;
+        }
+
+        // Row filters: top-level AND conjuncts of the leading WHERE stages.
+        for stage in &query.stages {
+            let Stage::Where(where_stage) = stage else {
+                break;
+            };
+            let mut conjuncts = Vec::new();
+            Self::collect_conjuncts(&where_stage.predicate, &mut conjuncts);
+            for c in conjuncts {
+                Self::apply_pushdown_conjunct(c, &mut pd);
+            }
+        }
+
+        pd.core_columns_only = Self::needs_only_core_columns(query);
+        pd
+    }
+
+    fn collect_conjuncts<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+        match expr {
+            Expr::Binary(bin) if bin.op == BinaryOp::And => {
+                Self::collect_conjuncts(&bin.left, out);
+                Self::collect_conjuncts(&bin.right, out);
+            }
+            other => out.push(other),
+        }
+    }
+
+    fn span_field(expr: &Expr) -> Option<Vec<&str>> {
+        match expr {
+            Expr::FieldRef(f) if f.parts.first().map(|p| p.as_str()) == Some("span") => {
+                Some(f.parts.iter().skip(1).map(|s| s.as_str()).collect())
+            }
+            _ => None,
+        }
+    }
+
+    fn string_literal(expr: &Expr) -> Option<&str> {
+        match expr {
+            Expr::Literal(lit) => match &lit.kind {
+                LiteralKind::String(s) => Some(s.as_str()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn apply_pushdown_conjunct(expr: &Expr, pd: &mut ScanPushdown) {
+        let Expr::Binary(bin) = expr else {
+            return;
+        };
+        // Normalise to (field, op, value) with the field on the left.
+        let (field, op, value) = match (Self::span_field(&bin.left), Self::span_field(&bin.right)) {
+            (Some(f), None) => (f, bin.op, &bin.right),
+            (None, Some(f)) => {
+                let flipped = match bin.op {
+                    BinaryOp::Lt => BinaryOp::Gt,
+                    BinaryOp::Lte => BinaryOp::Gte,
+                    BinaryOp::Gt => BinaryOp::Lt,
+                    BinaryOp::Gte => BinaryOp::Lte,
+                    other => other,
+                };
+                (f, flipped, &bin.left)
+            }
+            _ => return,
+        };
+
+        match (field.as_slice(), op) {
+            (["start_time"], BinaryOp::Gt | BinaryOp::Gte) => {
+                if let Some(ts) = Self::evaluate_constant_time(value) {
+                    pd.start_time_min = Some(pd.start_time_min.map_or(ts, |t| t.max(ts)));
+                }
+            }
+            (["end_time"], BinaryOp::Gt | BinaryOp::Gte) => {
+                if let Some(ts) = Self::evaluate_constant_time(value) {
+                    pd.end_time_min = Some(pd.end_time_min.map_or(ts, |t| t.max(ts)));
+                }
+            }
+            (["name"], BinaryOp::Eq) => {
+                if let Some(v) = Self::string_literal(value) {
+                    pd.name.get_or_insert_with(|| v.to_string());
+                }
+            }
+            (["project"], BinaryOp::Eq) => {
+                if let Some(v) = Self::string_literal(value) {
+                    pd.project.get_or_insert_with(|| v.to_string());
+                }
+            }
+            (["resource", "service", "name"], BinaryOp::Eq) => {
+                if let Some(v) = Self::string_literal(value) {
+                    pd.service_name.get_or_insert_with(|| v.to_string());
+                }
+            }
+            (["status"], BinaryOp::Eq) => {
+                // span.status renders as "unset", "ok" or "error: <message>";
+                // only the first two compare exactly to a status code.
+                let code = match Self::string_literal(value) {
+                    Some("ok") => Some(1),
+                    Some("unset") => Some(0),
+                    _ => None,
+                };
+                if let Some(code) = code {
+                    pd.status_code.get_or_insert(code);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the query can be answered from the core span columns.
+    fn needs_only_core_columns(query: &Query) -> bool {
+        if !query.ctes.is_empty()
+            || !query.let_bindings.is_empty()
+            || !query.joins.is_empty()
+            || query.set_operation.is_some()
+        {
+            return false;
+        }
+        // Rows leave the scan carrying every attribute as a column; only a
+        // projection or an aggregation guarantees those columns are dropped.
+        let mut shaped = false;
+        for stage in &query.stages {
+            match stage {
+                Stage::Select(_) | Stage::Summarize(_) => shaped = true,
+                Stage::Where(_) | Stage::Limit(_) | Stage::Sort(_) | Stage::Having(_) => {}
+                _ => return false,
+            }
+        }
+        if !shaped {
+            return false;
+        }
+        // Every field reference anywhere in the query must be a core span
+        // field, or not refer to spans at all (aliases of computed columns).
+        let Ok(json) = serde_json::to_value(&query.stages) else {
+            return false;
+        };
+        fn walk(v: &serde_json::Value, ok: &mut bool) {
+            match v {
+                serde_json::Value::Object(map) => {
+                    if let Some(serde_json::Value::Array(parts)) = map.get("parts") {
+                        let parts: Vec<&str> = parts.iter().filter_map(|p| p.as_str()).collect();
+                        let allowed = match parts.as_slice() {
+                            ["*", ..] => false,
+                            ["span"] => false,
+                            ["span", field] => CORE_SPAN_FIELDS.contains(field),
+                            ["span", ..] => false,
+                            _ => true,
+                        };
+                        *ok &= allowed;
+                    }
+                    map.values().for_each(|v| walk(v, ok));
+                }
+                serde_json::Value::Array(items) => items.iter().for_each(|v| walk(v, ok)),
+                _ => {}
+            }
+        }
+        let mut ok = true;
+        walk(&json, &mut ok);
+        ok
     }
 
     /// Extract time range from WHERE stages
