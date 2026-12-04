@@ -10,12 +10,14 @@
 
 pub mod numeric_range_index;
 pub mod partition_index;
+pub mod segment_hooks;
 pub mod text_index;
 pub mod time_bucket;
 pub mod trace_index;
 
 pub use numeric_range_index::{NumericIndexEntry, NumericRangeIndex};
 pub use partition_index::PartitionIndex;
+pub use segment_hooks::IndexSet;
 pub use text_index::{TextDocument, TextIndex, TextIndexConfig, TextIndexStats, TextSearchResult};
 pub use time_bucket::{BucketRange, TimeBucket};
 pub use trace_index::{IndexStats, TraceIndex, TraceLocation};

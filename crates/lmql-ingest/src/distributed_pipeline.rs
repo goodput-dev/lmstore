@@ -38,6 +38,10 @@ pub struct DistributedPipelineConfig {
 
     /// Whether to use strict validation
     pub strict_validation: bool,
+
+    /// Inline media larger than this is moved to blob storage at ingest
+    /// (`None` uses the default, 64 KiB).
+    pub inline_media_threshold: Option<usize>,
 }
 
 /// Statistics for the distributed pipeline
@@ -89,6 +93,12 @@ pub struct DistributedIngestPipeline {
 
     /// Background task handles
     background_tasks: Vec<tokio::task::JoinHandle<()>>,
+
+    /// Object storage for media blobs offloaded from inline payloads
+    blob_storage: Arc<dyn ObjectStorage>,
+
+    /// Inline media size above which payloads are offloaded
+    inline_media_threshold: usize,
 }
 
 impl DistributedIngestPipeline {
@@ -155,6 +165,10 @@ impl DistributedIngestPipeline {
             config: core_config,
             stats: DistributedPipelineStats::default(),
             background_tasks: Vec::new(),
+            blob_storage: storage,
+            inline_media_threshold: config
+                .inline_media_threshold
+                .unwrap_or(lmql_storage::blobs::DEFAULT_INLINE_MEDIA_THRESHOLD),
         })
     }
 
@@ -205,6 +219,15 @@ impl DistributedIngestPipeline {
         }
 
         let count = valid_spans.len();
+
+        // Move large inline media payloads to blob storage first.
+        let mut valid_spans = valid_spans;
+        lmql_storage::blobs::offload_inline_media_batch(
+            &*self.blob_storage,
+            &mut valid_spans,
+            self.inline_media_threshold,
+        )
+        .await?;
 
         // Step 2: Append to hot WAL (immediately queryable)
         self.hot_wal.append(valid_spans).await?;

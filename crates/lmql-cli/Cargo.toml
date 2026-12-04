@@ -27,6 +27,7 @@ dirs = "5.0"
 # Serialization
 serde = { workspace = true }
 serde_json = { workspace = true }
+chrono = { workspace = true }
 
 # Error handling
 anyhow = { workspace = true }
@@ -40,3 +41,7 @@ reqwest = { workspace = true }
 
 # Memory allocator
 mimalloc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+bytes = { workspace = true }

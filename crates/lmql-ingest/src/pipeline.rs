@@ -37,6 +37,9 @@ pub struct PipelineConfig {
     pub flush_threshold: usize,
     /// Whether to use strict validation
     pub strict_validation: bool,
+    /// Inline media (`lmql.media` entries with `data_base64`) larger than
+    /// this many bytes is moved to blob storage at ingest.
+    pub inline_media_threshold: usize,
 }
 
 impl Default for PipelineConfig {
@@ -44,6 +47,7 @@ impl Default for PipelineConfig {
         Self {
             flush_threshold: 10_000,
             strict_validation: false,
+            inline_media_threshold: lmql_storage::blobs::DEFAULT_INLINE_MEDIA_THRESHOLD,
         }
     }
 }
@@ -73,6 +77,12 @@ pub struct IngestPipeline {
 
     /// Pipeline statistics
     stats: PipelineStats,
+
+    /// Object storage for media blobs offloaded from inline payloads
+    blob_storage: Arc<dyn ObjectStorage>,
+
+    /// Inline media size above which payloads are offloaded
+    inline_media_threshold: usize,
 }
 
 impl IngestPipeline {
@@ -84,6 +94,7 @@ impl IngestPipeline {
         config: Arc<Config>,
     ) -> Result<Self> {
         let manifest = Arc::new(ManifestManager::new(storage.clone()).await?);
+        let blob_storage = storage.clone();
         let flusher = SegmentFlusher::new(storage, manifest);
         let builder = SegmentBuilder::new(wal.clone(), config.clone());
 
@@ -99,6 +110,8 @@ impl IngestPipeline {
             duration_index: None,
             time_bucket,
             stats: PipelineStats::default(),
+            blob_storage,
+            inline_media_threshold: PipelineConfig::default().inline_media_threshold,
         })
     }
 
@@ -111,6 +124,7 @@ impl IngestPipeline {
         pipeline_config: PipelineConfig,
     ) -> Result<Self> {
         let manifest = Arc::new(ManifestManager::new(storage.clone()).await?);
+        let blob_storage = storage.clone();
         let flusher = SegmentFlusher::new(storage, manifest);
         let builder = SegmentBuilder::new(wal.clone(), config.clone());
 
@@ -131,6 +145,8 @@ impl IngestPipeline {
             duration_index: None,
             time_bucket,
             stats: PipelineStats::default(),
+            blob_storage,
+            inline_media_threshold: pipeline_config.inline_media_threshold,
         })
     }
 
@@ -172,6 +188,16 @@ impl IngestPipeline {
                 ..Default::default()
             });
         }
+
+        // Step 1b: Move large inline media payloads to blob storage so that
+        // neither the WAL nor segments carry media bytes.
+        let mut valid_spans = valid_spans;
+        lmql_storage::blobs::offload_inline_media_batch(
+            &*self.blob_storage,
+            &mut valid_spans,
+            self.inline_media_threshold,
+        )
+        .await?;
 
         // Step 2: Write to WAL
         let wal_seq = self.wal.append(&valid_spans)?;
@@ -410,6 +436,55 @@ mod tests {
         let locations = trace_index.lookup(trace_id).unwrap();
         assert!(locations.is_some());
         assert_eq!(locations.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_inline_media_moved_to_blob_storage() {
+        use lmql_storage::media::{span_media, MEDIA_ATTRIBUTE};
+        use lmql_storage::{ObjectStorage, Segment};
+
+        let temp = TempDir::new().unwrap();
+        let wal = Arc::new(Wal::open(temp.path().join("wal")).unwrap());
+        let storage = Arc::new(MemoryBackend::new());
+        let trace_index = Arc::new(TraceIndex::new());
+        let mut config = Config::default();
+        config.ingest.max_batch_size = 1;
+        let mut pipeline = IngestPipeline::with_config(
+            wal,
+            storage.clone(),
+            trace_index,
+            Arc::new(config),
+            PipelineConfig {
+                inline_media_threshold: 1024,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // "QUFB" is base64 for "AAA": 3000 bytes of payload.
+        let payload = "QUFB".repeat(1000);
+        let media = format!(
+            r#"[{{"direction":"input","mime":"image/png","data_base64":"{}"}}]"#,
+            payload
+        );
+        let span = Span::new("vision", "proj").with_attribute(MEDIA_ATTRIBUTE, media);
+        pipeline.ingest(vec![span]).await.unwrap();
+
+        let blob_prefix = lmql_storage::blobs::project_blob_prefix("proj");
+        let blobs = storage.list(&blob_prefix).await.unwrap();
+        assert_eq!(blobs.len(), 1);
+        assert_eq!(storage.get(&blobs[0]).await.unwrap().len(), 3000);
+
+        // The stored segment references the blob and carries no payload.
+        let segments = storage.list("segments/").await.unwrap();
+        assert_eq!(segments.len(), 1);
+        let segment = Segment::deserialize(&storage.get(&segments[0]).await.unwrap()).unwrap();
+        let refs = span_media(&segment.spans[0]);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].blob_key.as_deref(), Some(blobs[0].as_str()));
+        assert_eq!(refs[0].size_bytes, Some(3000));
+        assert!(refs[0].data_base64.is_none());
     }
 
     #[tokio::test]

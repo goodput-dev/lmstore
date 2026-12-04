@@ -12,6 +12,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
+mod storage_cmd;
+
 #[derive(Parser)]
 #[command(name = "lmql")]
 #[command(about = "LMQL - Trace-native query language for AI observability")]
@@ -89,11 +91,46 @@ enum StorageCommands {
         data_dir: Option<PathBuf>,
     },
 
-    /// Verify segment integrity
+    /// Verify segment integrity (both formats; all segments by default)
     Verify {
-        /// Segment path/pattern
+        /// Segment file path, or a storage key / segment id substring
         #[arg(long)]
-        segment: String,
+        segment: Option<String>,
+
+        /// Data directory
+        #[arg(long, short = 'd')]
+        data_dir: Option<PathBuf>,
+    },
+
+    /// Rewrite legacy v1 (.seg) segments as v2 (.vortex), one per project
+    Migrate {
+        /// Show what would be migrated without changing anything
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Data directory
+        #[arg(long, short = 'd')]
+        data_dir: Option<PathBuf>,
+    },
+
+    /// Retention: move old segments to the archive tier and delete expired ones
+    Retention {
+        #[command(subcommand)]
+        command: storage_cmd::RetentionCommands,
+    },
+
+    /// Delete all data of a project (segments, blobs, index entries)
+    DeleteProject {
+        /// Project name
+        project: String,
+
+        /// Show what would be deleted without changing anything
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Data directory
+        #[arg(long, short = 'd')]
+        data_dir: Option<PathBuf>,
     },
 }
 
@@ -860,8 +897,12 @@ async fn list_segments(data_dir: &std::path::Path) -> anyhow::Result<()> {
 
     for entry in current.segments() {
         println!(
-            "  {} ({} spans, {} bytes)",
-            entry.storage_key, entry.span_count, entry.size_bytes
+            "  {} ({} spans, {} bytes, {}, {})",
+            entry.storage_key,
+            entry.span_count,
+            entry.size_bytes,
+            if entry.is_legacy_format() { "v1" } else { "v2" },
+            storage_cmd::tier_label(entry.tier)
         );
         if !entry.projects.is_empty() {
             println!("    Projects: {:?}", entry.projects);
@@ -1587,8 +1628,27 @@ async fn main() -> anyhow::Result<()> {
                 let data_dir = data_dir.unwrap_or_else(default_data_dir);
                 list_segments(&data_dir).await?;
             }
-            StorageCommands::Verify { segment } => {
-                println!("Storage verify not yet implemented (segment: {})", segment);
+            StorageCommands::Verify { segment, data_dir } => {
+                let data_dir = data_dir.unwrap_or_else(default_data_dir);
+                storage_cmd::verify(&data_dir, segment.as_deref()).await?;
+            }
+            StorageCommands::Migrate { dry_run, data_dir } => {
+                let data_dir = data_dir.unwrap_or_else(default_data_dir);
+                storage_cmd::migrate(&data_dir, dry_run).await?;
+            }
+            StorageCommands::Retention { command } => match command {
+                storage_cmd::RetentionCommands::Apply(args) => {
+                    let data_dir = args.data_dir.clone().unwrap_or_else(default_data_dir);
+                    storage_cmd::retention_apply(args, &data_dir).await?;
+                }
+            },
+            StorageCommands::DeleteProject {
+                project,
+                dry_run,
+                data_dir,
+            } => {
+                let data_dir = data_dir.unwrap_or_else(default_data_dir);
+                storage_cmd::delete_project(&data_dir, &project, dry_run).await?;
             }
         },
 
