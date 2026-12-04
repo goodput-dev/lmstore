@@ -27,6 +27,7 @@ sha2 = { workspace = true }
 object_store = { workspace = true }
 parquet = { workspace = true }
 arrow = { workspace = true }
+vortex = { workspace = true }
 
 # Error handling
 thiserror = { workspace = true }

@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures::StreamExt;
 use lmql_core::{Error, Result};
-use object_store::{aws::AmazonS3Builder, path::Path, ObjectStore, PutPayload};
+use object_store::{aws::AmazonS3Builder, path::Path, ObjectStore, ObjectStoreExt, PutPayload};
 use std::sync::Arc;
 use tracing::instrument;
 

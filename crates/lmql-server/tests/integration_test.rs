@@ -23,6 +23,18 @@ async fn test_state() -> (Arc<RwLock<ServerState>>, TempDir) {
     (Arc::new(RwLock::new(state)), temp)
 }
 
+/// Build the API router with authentication disabled.
+///
+/// Auth is enabled by default (see `AuthConfig::default`); these tests exercise
+/// the API handlers themselves, so they opt out explicitly.
+fn test_router(state: Arc<RwLock<ServerState>>) -> axum::Router {
+    let auth = lmql_server::middleware::AuthConfig {
+        enabled: false,
+        ..Default::default()
+    };
+    api::router_with_config(state, lmql_server::middleware::RateLimitConfig::default(), auth)
+}
+
 /// Ingest test spans into the server
 async fn ingest_test_spans(state: &Arc<RwLock<ServerState>>, spans: Vec<Span>) {
     use lmql_server::state::PipelineMode;
@@ -48,7 +60,7 @@ async fn ingest_test_spans(state: &Arc<RwLock<ServerState>>, spans: Vec<Span>) {
 #[tokio::test]
 async fn test_health_endpoint() {
     let (state, _temp) = test_state().await;
-    let app = api::router(state);
+    let app = test_router(state);
 
     let response = app
         .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
@@ -67,7 +79,7 @@ async fn test_health_endpoint() {
 #[tokio::test]
 async fn test_status_endpoint() {
     let (state, _temp) = test_state().await;
-    let app = api::router(state);
+    let app = test_router(state);
 
     let response = app
         .oneshot(
@@ -93,7 +105,7 @@ async fn test_status_endpoint() {
 #[tokio::test]
 async fn test_metrics_endpoint() {
     let (state, _temp) = test_state().await;
-    let app = api::router(state);
+    let app = test_router(state);
 
     let response = app
         .oneshot(
@@ -119,7 +131,7 @@ async fn test_metrics_endpoint() {
 #[tokio::test]
 async fn test_query_explain_endpoint() {
     let (state, _temp) = test_state().await;
-    let app = api::router(state);
+    let app = test_router(state);
 
     let response = app
         .oneshot(
@@ -151,7 +163,7 @@ async fn test_query_explain_endpoint() {
 #[tokio::test]
 async fn test_query_parse_error() {
     let (state, _temp) = test_state().await;
-    let app = api::router(state);
+    let app = test_router(state);
 
     let response = app
         .oneshot(
@@ -182,7 +194,7 @@ async fn test_query_parse_error() {
 #[tokio::test]
 async fn test_query_empty_result() {
     let (state, _temp) = test_state().await;
-    let app = api::router(state);
+    let app = test_router(state);
 
     let response = app
         .oneshot(
@@ -223,7 +235,7 @@ async fn test_query_with_data() {
     ];
     ingest_test_spans(&state, spans).await;
 
-    let app = api::router(state);
+    let app = test_router(state);
 
     let response = app
         .oneshot(
@@ -264,7 +276,7 @@ async fn test_query_with_filter() {
     ];
     ingest_test_spans(&state, spans).await;
 
-    let app = api::router(state);
+    let app = test_router(state);
 
     let response = app
         .oneshot(
@@ -302,7 +314,7 @@ async fn test_query_with_limit() {
         .collect();
     ingest_test_spans(&state, spans).await;
 
-    let app = api::router(state);
+    let app = test_router(state);
 
     let response = app
         .oneshot(
