@@ -1,15 +1,95 @@
 //! Segment format for storing spans
+//!
+//! - **v2 (current, written)**: a Vortex file (`.vortex`), one row per span with
+//!   the columnar schema from [`crate::columnar`]. Segment metadata, the
+//!   semantic checksum and [`ColumnStats`] live in a Vortex metadata segment
+//!   ([`SEGMENT_METADATA_KEY`]). See `docs/segment-format-v2.md`.
+//! - **v1 (legacy, read-only)**: a single rkyv blob (`.seg`), see
+//!   [`crate::segment_v1`].
+//!
+//! [`Segment::deserialize`] detects the format from the bytes, so callers do
+//! not need to know which one they hold.
 
+use crate::columnar;
+use crate::vortex_io;
 use chrono::{DateTime, Utc};
-use lmql_core::{Error, Result, Span};
+use lmql_core::{AttributeValue, Error, Result, Span, SpanStatus};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use uuid::Uuid;
 
-/// Segment file format version
-pub const SEGMENT_FORMAT_VERSION: u32 = 1;
+/// Segment file format version written by this build.
+pub const SEGMENT_FORMAT_VERSION: u32 = 2;
+
+/// The legacy rkyv format version (read-only).
+pub const LEGACY_SEGMENT_FORMAT_VERSION: u32 = crate::segment_v1::V1_FORMAT_VERSION;
+
+/// Storage key extension of v2 segments.
+pub const SEGMENT_EXTENSION: &str = "vortex";
+
+/// Storage key extension of legacy v1 segments.
+pub const LEGACY_SEGMENT_EXTENSION: &str = "seg";
+
+/// Vortex metadata segment holding [`SegmentFileMetadata`] (JSON).
+pub const SEGMENT_METADATA_KEY: &str = "lmql.segment";
+
+/// Physical format of a serialized segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentFormat {
+    /// Legacy rkyv blob.
+    V1Rkyv,
+    /// Vortex columnar file.
+    V2Vortex,
+}
+
+impl SegmentFormat {
+    /// Detect the format from serialized bytes (Vortex files end in `VTXF`).
+    pub fn detect(data: &[u8]) -> Self {
+        if data.len() >= 8 && &data[data.len() - 4..] == b"VTXF" {
+            SegmentFormat::V2Vortex
+        } else {
+            SegmentFormat::V1Rkyv
+        }
+    }
+
+    /// Infer the format from a storage key's extension.
+    pub fn from_key(key: &str) -> Option<Self> {
+        if key.ends_with(".vortex") {
+            Some(SegmentFormat::V2Vortex)
+        } else if key.ends_with(".seg") {
+            Some(SegmentFormat::V1Rkyv)
+        } else {
+            None
+        }
+    }
+
+    pub fn version(self) -> u32 {
+        match self {
+            SegmentFormat::V1Rkyv => LEGACY_SEGMENT_FORMAT_VERSION,
+            SegmentFormat::V2Vortex => SEGMENT_FORMAT_VERSION,
+        }
+    }
+}
+
+/// Short stable hash of a project name, used in storage keys.
+///
+/// Keys never contain raw project names (which may hold arbitrary
+/// characters or tenant identifiers).
+pub fn project_hash(project: &str) -> String {
+    let digest = Sha256::digest(project.as_bytes());
+    hex::encode(&digest[..8])
+}
+
+/// Prefix holding all segments of a project: `segments/{project_hash}/`.
+pub fn project_segment_prefix(project: &str) -> String {
+    format!("segments/{}/", project_hash(project))
+}
+
+/// Path component used for segments that hold more than one project
+/// (legacy data; v2 writers always partition by project).
+pub const MIXED_PROJECT_DIR: &str = "_mixed";
 
 /// Unique segment identifier
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -173,14 +253,48 @@ impl SegmentMetadata {
         }
     }
 
-    /// Get the object storage key for this segment
+    /// Get the object storage key for this segment (v2):
+    /// `segments/{project_hash}/%Y/%m/%d/{uuid}.vortex`.
     pub fn storage_key(&self) -> String {
+        let dir = match self.projects.as_slice() {
+            [project] => project_hash(project),
+            _ => MIXED_PROJECT_DIR.to_string(),
+        };
         format!(
-            "segments/{}/{}.seg",
+            "segments/{}/{}/{}.{}",
+            dir,
             self.created_at.format("%Y/%m/%d"),
-            self.id
+            self.id,
+            SEGMENT_EXTENSION
         )
     }
+
+    /// The legacy v1 key layout (`segments/%Y/%m/%d/{uuid}.seg`).
+    pub fn legacy_storage_key(&self) -> String {
+        format!(
+            "segments/{}/{}.{}",
+            self.created_at.format("%Y/%m/%d"),
+            self.id,
+            LEGACY_SEGMENT_EXTENSION
+        )
+    }
+}
+
+/// Metadata stored inside a v2 segment file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SegmentFileMetadata {
+    pub format_version: u32,
+    pub segment_id: String,
+    pub created_at: DateTime<Utc>,
+    pub span_count: usize,
+    pub min_timestamp: DateTime<Utc>,
+    pub max_timestamp: DateTime<Utc>,
+    pub projects: Vec<String>,
+    /// Semantic checksum (same definition as v1, see [`Segment::compute_checksum`]).
+    pub checksum: String,
+    /// Checksum over every span field (v2 only, see [`Segment::compute_content_checksum`]).
+    pub content_checksum: String,
+    pub stats: ColumnStats,
 }
 
 /// A segment containing a batch of spans
@@ -195,8 +309,11 @@ pub struct Segment {
 }
 
 impl Segment {
-    /// Create a new segment from spans
-    pub fn new(spans: Vec<Span>) -> Self {
+    /// Create a new segment from spans.
+    ///
+    /// Spans are sorted by `(project, start_time)`, the row order of v2 files.
+    pub fn new(mut spans: Vec<Span>) -> Self {
+        columnar::sort_spans(&mut spans);
         let id = SegmentId::new();
         let stats = ColumnStats::from_spans(&spans);
         let checksum = Self::compute_checksum(&spans);
@@ -213,14 +330,13 @@ impl Segment {
         }
     }
 
-    /// Compute SHA-256 checksum of span data
+    /// Compute the semantic checksum of span data.
     ///
-    /// Uses millisecond timestamps for consistency with rkyv wire format.
-    fn compute_checksum(spans: &[Span]) -> String {
+    /// Covers trace id, span id, name, project and millisecond timestamps. The
+    /// definition is identical for v1 and v2 so a segment keeps its checksum
+    /// across migration. Uses milliseconds because v1 stores milliseconds.
+    pub fn compute_checksum(spans: &[Span]) -> String {
         let mut hasher = Sha256::new();
-
-        // Hash span data deterministically
-        // Note: Using milliseconds for consistency with wire format
         for span in spans {
             hasher.update(span.trace_id().as_bytes());
             hasher.update(span.span_id().as_bytes());
@@ -229,138 +345,268 @@ impl Segment {
             hasher.update(span.start_time.timestamp_millis().to_le_bytes());
             hasher.update(span.end_time.timestamp_millis().to_le_bytes());
         }
-
-        let result = hasher.finalize();
-        hex::encode(result)
+        hex::encode(hasher.finalize())
     }
 
-    /// Serialize segment to bytes using rkyv (zero-copy format)
-    pub fn serialize(&self) -> Result<Vec<u8>> {
-        use crate::wire::{WireNameCount, WireSegmentFile, WireSpan};
-
-        let wire_spans: Vec<WireSpan> = self.spans.iter().map(WireSpan::from).collect();
-
-        let wire_file = WireSegmentFile {
-            version: SEGMENT_FORMAT_VERSION,
-            segment_id: self.metadata.id.to_string(),
-            created_at_ms: self.metadata.created_at.timestamp_millis(),
-            span_count: self.metadata.span_count as u32,
-            min_timestamp_ms: self.metadata.min_timestamp.timestamp_millis(),
-            max_timestamp_ms: self.metadata.max_timestamp.timestamp_millis(),
-            projects: self.metadata.projects.clone(),
-            checksum: self.metadata.checksum.clone(),
-            spans: wire_spans,
-            service_names: self.stats.service_names.iter().cloned().collect(),
-            span_name_counts: self
-                .stats
-                .span_name_counts
-                .iter()
-                .map(|(k, v)| WireNameCount {
-                    name: k.clone(),
-                    count: *v as u32,
-                })
-                .collect(),
-            error_count: self.stats.error_count as u32,
-        };
-
-        wire_file.to_bytes().map_err(Error::Serialization)
-    }
-
-    /// Deserialize segment from rkyv bytes and verify checksum
-    pub fn deserialize(data: &[u8]) -> Result<Self> {
-        use crate::wire::WireSegmentFile;
-        use chrono::{TimeZone, Utc};
-
-        let wire_file = WireSegmentFile::from_bytes(data).map_err(Error::Serialization)?;
-
-        if wire_file.version != SEGMENT_FORMAT_VERSION {
-            return Err(Error::SegmentCorrupted {
-                segment_id: wire_file.segment_id.clone(),
-                reason: format!(
-                    "version mismatch: expected {}, got {}",
-                    SEGMENT_FORMAT_VERSION, wire_file.version
-                ),
-            });
+    /// Checksum over every field of every span (nanosecond timestamps,
+    /// attributes, resource, events, links, status, kind).
+    ///
+    /// Stored in v2 files and checked on full decode so corruption anywhere
+    /// in the data, not just in the fields of the semantic checksum, is detected.
+    pub fn compute_content_checksum(spans: &[Span]) -> String {
+        fn attrs(h: &mut Sha256, a: &HashMap<String, AttributeValue>) {
+            let mut keys: Vec<&String> = a.keys().collect();
+            keys.sort();
+            h.update((keys.len() as u64).to_le_bytes());
+            for k in keys {
+                h.update((k.len() as u64).to_le_bytes());
+                h.update(k.as_bytes());
+                match &a[k] {
+                    AttributeValue::String(s) => {
+                        h.update([0]);
+                        h.update((s.len() as u64).to_le_bytes());
+                        h.update(s.as_bytes());
+                    }
+                    AttributeValue::Int(i) => {
+                        h.update([1]);
+                        h.update(i.to_le_bytes());
+                    }
+                    AttributeValue::Float(f) => {
+                        h.update([2]);
+                        h.update(f.to_bits().to_le_bytes());
+                    }
+                    AttributeValue::Bool(b) => h.update([3, *b as u8]),
+                    AttributeValue::StringArray(v) => {
+                        h.update([4]);
+                        h.update((v.len() as u64).to_le_bytes());
+                        for s in v {
+                            h.update((s.len() as u64).to_le_bytes());
+                            h.update(s.as_bytes());
+                        }
+                    }
+                    AttributeValue::IntArray(v) => {
+                        h.update([5]);
+                        h.update((v.len() as u64).to_le_bytes());
+                        v.iter().for_each(|i| h.update(i.to_le_bytes()));
+                    }
+                    AttributeValue::FloatArray(v) => {
+                        h.update([6]);
+                        h.update((v.len() as u64).to_le_bytes());
+                        v.iter().for_each(|f| h.update(f.to_bits().to_le_bytes()));
+                    }
+                    AttributeValue::BoolArray(v) => {
+                        h.update([7]);
+                        h.update((v.len() as u64).to_le_bytes());
+                        v.iter().for_each(|b| h.update([*b as u8]));
+                    }
+                }
+            }
+        }
+        fn text(h: &mut Sha256, s: &str) {
+            h.update((s.len() as u64).to_le_bytes());
+            h.update(s.as_bytes());
+        }
+        fn ns(t: &DateTime<Utc>) -> i64 {
+            t.timestamp_nanos_opt().unwrap_or(i64::MIN)
         }
 
-        // Parse segment ID
-        let segment_id = wire_file
-            .segment_id
-            .parse::<uuid::Uuid>()
-            .map(SegmentId::from_uuid)
-            .map_err(|e| Error::Serialization(format!("invalid segment id: {}", e)))?;
-
-        // Convert wire spans to spans
-        let spans: Vec<Span> = wire_file
-            .spans
-            .into_iter()
-            .map(|ws| ws.into_span())
-            .collect();
-
-        // Reconstruct stats (recompute duration from spans)
-        let (duration_min_ns, duration_max_ns) = if spans.is_empty() {
-            (None, None)
-        } else {
-            let mut min = i64::MAX;
-            let mut max = i64::MIN;
-            for span in &spans {
-                let duration_ns = (span.end_time - span.start_time)
-                    .num_nanoseconds()
-                    .unwrap_or(0);
-                min = min.min(duration_ns);
-                max = max.max(duration_ns);
+        let mut h = Sha256::new();
+        h.update((spans.len() as u64).to_le_bytes());
+        for span in spans {
+            h.update(span.context.trace_id.as_bytes());
+            h.update(span.context.span_id.as_bytes());
+            h.update([span.context.trace_flags]);
+            text(&mut h, &span.context.trace_state);
+            match &span.parent_span_id {
+                Some(p) => {
+                    h.update([1]);
+                    h.update(p.as_bytes());
+                }
+                None => h.update([0]),
             }
-            (Some(min), Some(max))
-        };
+            text(&mut h, &span.name);
+            text(&mut h, &span.project);
+            h.update([columnar::kind_to_u8(span.kind)]);
+            h.update([columnar::status_code(&span.status)]);
+            if let SpanStatus::Error { message } = &span.status {
+                text(&mut h, message);
+            }
+            h.update(ns(&span.start_time).to_le_bytes());
+            h.update(ns(&span.end_time).to_le_bytes());
+            attrs(&mut h, &span.attributes);
+            attrs(&mut h, &span.resource.attributes);
+            h.update((span.events.len() as u64).to_le_bytes());
+            for e in &span.events {
+                text(&mut h, &e.name);
+                h.update(ns(&e.timestamp).to_le_bytes());
+                attrs(&mut h, &e.attributes);
+            }
+            h.update((span.links.len() as u64).to_le_bytes());
+            for l in &span.links {
+                h.update(l.context.trace_id.as_bytes());
+                h.update(l.context.span_id.as_bytes());
+                h.update([l.context.trace_flags]);
+                text(&mut h, &l.context.trace_state);
+                attrs(&mut h, &l.attributes);
+            }
+        }
+        hex::encode(h.finalize())
+    }
 
-        let stats = ColumnStats {
-            min_timestamp: Utc
-                .timestamp_millis_opt(wire_file.min_timestamp_ms)
-                .single()
-                .unwrap_or_else(Utc::now),
-            max_timestamp: Utc
-                .timestamp_millis_opt(wire_file.max_timestamp_ms)
-                .single()
-                .unwrap_or_else(Utc::now),
-            span_name_counts: wire_file
-                .span_name_counts
-                .into_iter()
-                .map(|nc| (nc.name, nc.count as usize))
-                .collect(),
-            service_names: wire_file.service_names.into_iter().collect(),
-            error_count: wire_file.error_count as usize,
-            duration_min_ns,
-            duration_max_ns,
-        };
+    /// The metadata stored inside a v2 file for this segment.
+    pub fn file_metadata(&self) -> SegmentFileMetadata {
+        SegmentFileMetadata {
+            format_version: SEGMENT_FORMAT_VERSION,
+            segment_id: self.metadata.id.to_string(),
+            created_at: self.metadata.created_at,
+            span_count: self.spans.len(),
+            min_timestamp: self.metadata.min_timestamp,
+            max_timestamp: self.metadata.max_timestamp,
+            projects: self.metadata.projects.clone(),
+            checksum: self.metadata.checksum.clone(),
+            content_checksum: Self::compute_content_checksum(&self.spans),
+            stats: self.stats.clone(),
+        }
+    }
 
-        // Reconstruct metadata
-        let metadata = SegmentMetadata {
-            id: segment_id,
-            created_at: Utc
-                .timestamp_millis_opt(wire_file.created_at_ms)
-                .single()
-                .unwrap_or_else(Utc::now),
-            span_count: wire_file.span_count as usize,
-            min_timestamp: stats.min_timestamp,
-            max_timestamp: stats.max_timestamp,
-            size_bytes: data.len(),
-            projects: wire_file.projects,
-            checksum: wire_file.checksum,
-        };
+    /// Serialize the segment as a v2 Vortex file.
+    pub fn serialize(&self) -> Result<Vec<u8>> {
+        self.serialize_with_metadata(&self.file_metadata())
+    }
 
-        let segment = Self {
-            metadata,
-            stats,
-            spans,
-        };
+    fn serialize_with_metadata(&self, meta: &SegmentFileMetadata) -> Result<Vec<u8>> {
+        use vortex::file::WriteOptionsSessionExt;
 
-        // Verify checksum
+        let batch = columnar::spans_to_record_batch(&self.spans)?;
+        let batch = columnar::to_storage_batch(&batch)?;
+        let array = vortex::arrow::convert::from_arrow_batch(&batch, false)
+            .map_err(|e| vortex_io::from_vortex_err("arrow -> vortex", e))?;
+        let meta = serde_json::to_vec(meta).map_err(|e| Error::Serialization(e.to_string()))?;
+
+        let session = vortex_io::blocking_session();
+        let mut out: Vec<u8> = Vec::new();
+        vortex_io::block_on(
+            session
+                .write_options()
+                .with_metadata_segment(
+                    SEGMENT_METADATA_KEY,
+                    vortex::buffer::ByteBuffer::copy_from(meta),
+                )
+                .write(&mut out, array.to_array_stream()),
+        )
+        .map_err(|e| vortex_io::from_vortex_err("writing vortex segment", e))?;
+        Ok(out)
+    }
+
+    /// Serialize in the legacy v1 format (tests, benches and fixtures only).
+    #[doc(hidden)]
+    pub fn serialize_v1(&self) -> Result<Vec<u8>> {
+        crate::segment_v1::encode(self)
+    }
+
+    /// Deserialize a segment (v1 or v2, detected from the bytes) and verify
+    /// its checksums.
+    pub fn deserialize(data: &[u8]) -> Result<Self> {
+        let segment = match SegmentFormat::detect(data) {
+            SegmentFormat::V1Rkyv => crate::segment_v1::decode(data)?,
+            SegmentFormat::V2Vortex => {
+                // Vortex validates structure but has no data checksums, and
+                // some corrupted inputs make its decoders panic. Treat a panic
+                // as corruption instead of taking the process down.
+                let (segment, content_checksum) = catch_decode_panic(|| Self::decode_v2(data))?;
+                let computed = Self::compute_content_checksum(&segment.spans);
+                if computed != content_checksum {
+                    return Err(Error::SegmentCorrupted {
+                        segment_id: segment.metadata.id.to_string(),
+                        reason: format!(
+                            "content checksum mismatch: expected {}, computed {}",
+                            content_checksum, computed
+                        ),
+                    });
+                }
+                segment
+            }
+        };
         segment.verify()?;
-
         Ok(segment)
     }
 
-    /// Verify segment integrity by checking checksum
+    /// Read only the v2 file metadata (no span data is decoded).
+    pub fn read_file_metadata(data: &[u8]) -> Result<SegmentFileMetadata> {
+        catch_decode_panic(|| Self::read_file_metadata_inner(data))
+    }
+
+    fn read_file_metadata_inner(data: &[u8]) -> Result<SegmentFileMetadata> {
+        use vortex::file::OpenOptionsSessionExt;
+        let file = vortex_io::blocking_session()
+            .open_options()
+            .include_metadata()
+            .open_buffer(vortex::buffer::ByteBuffer::copy_from(data))
+            .map_err(|e| corrupted("unknown", format!("invalid vortex file: {}", e)))?;
+        parse_file_metadata(file.metadata_segment(SEGMENT_METADATA_KEY))
+    }
+
+    fn decode_v2(data: &[u8]) -> Result<(Self, String)> {
+        use vortex::file::OpenOptionsSessionExt;
+
+        let session = vortex_io::blocking_session();
+        let file = session
+            .open_options()
+            .include_metadata()
+            .open_buffer(vortex::buffer::ByteBuffer::copy_from(data))
+            .map_err(|e| corrupted("unknown", format!("invalid vortex file: {}", e)))?;
+        let meta = parse_file_metadata(file.metadata_segment(SEGMENT_METADATA_KEY))?;
+
+        let reader = file
+            .scan()
+            .and_then(|scan| {
+                scan.into_record_batch_reader(
+                    columnar::storage_schema(),
+                    vortex_io::blocking_runtime(),
+                )
+            })
+            .map_err(|e| corrupted(&meta.segment_id, format!("scan: {}", e)))?;
+
+        let mut spans = Vec::with_capacity(meta.span_count);
+        for batch in reader {
+            let batch = batch.map_err(|e| corrupted(&meta.segment_id, format!("decode: {}", e)))?;
+            let batch = columnar::from_storage_batch(&batch)?;
+            spans.extend(columnar::record_batch_to_spans(&batch)?);
+        }
+        if spans.len() != meta.span_count {
+            return Err(corrupted(
+                &meta.segment_id,
+                format!(
+                    "span count mismatch: expected {}, got {}",
+                    meta.span_count,
+                    spans.len()
+                ),
+            ));
+        }
+
+        let id = meta
+            .segment_id
+            .parse::<Uuid>()
+            .map(SegmentId::from_uuid)
+            .map_err(|e| Error::Serialization(format!("invalid segment id: {}", e)))?;
+        let segment = Segment {
+            metadata: SegmentMetadata {
+                id,
+                created_at: meta.created_at,
+                span_count: meta.span_count,
+                min_timestamp: meta.min_timestamp,
+                max_timestamp: meta.max_timestamp,
+                size_bytes: data.len(),
+                projects: meta.projects,
+                checksum: meta.checksum,
+            },
+            stats: meta.stats,
+            spans,
+        };
+        Ok((segment, meta.content_checksum))
+    }
+
+    /// Verify segment integrity by checking the semantic checksum
     pub fn verify(&self) -> Result<()> {
         let computed = Self::compute_checksum(&self.spans);
         if computed != self.metadata.checksum {
@@ -392,6 +638,46 @@ impl Segment {
     pub fn trace_ids(&self) -> HashSet<lmql_core::TraceId> {
         self.spans.iter().map(|s| s.trace_id()).collect()
     }
+}
+
+/// Run a decode closure, converting a panic into [`Error::SegmentCorrupted`].
+pub(crate) fn catch_decode_panic<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(result) => result,
+        Err(panic) => {
+            let msg = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "unknown panic".to_string());
+            Err(corrupted("unknown", format!("decoder panicked: {}", msg)))
+        }
+    }
+}
+
+fn corrupted(segment_id: &str, reason: String) -> Error {
+    Error::SegmentCorrupted {
+        segment_id: segment_id.to_string(),
+        reason,
+    }
+}
+
+pub(crate) fn parse_file_metadata(
+    buf: Option<&vortex::buffer::ByteBuffer>,
+) -> Result<SegmentFileMetadata> {
+    let buf = buf.ok_or_else(|| corrupted("unknown", "missing lmql.segment metadata".into()))?;
+    let meta: SegmentFileMetadata = serde_json::from_slice(buf.as_slice())
+        .map_err(|e| corrupted("unknown", format!("invalid segment metadata: {}", e)))?;
+    if meta.format_version != SEGMENT_FORMAT_VERSION {
+        return Err(corrupted(
+            &meta.segment_id,
+            format!(
+                "version mismatch: expected {}, got {}",
+                SEGMENT_FORMAT_VERSION, meta.format_version
+            ),
+        ));
+    }
+    Ok(meta)
 }
 
 /// Hex encoding helper for checksum display
@@ -433,8 +719,13 @@ mod tests {
         let segment = Segment::new(spans);
 
         let key = segment.metadata.storage_key();
-        assert!(key.starts_with("segments/"));
-        assert!(key.ends_with(".seg"));
+        assert!(key.starts_with(&format!("segments/{}/", project_hash("proj"))));
+        assert!(key.ends_with(".vortex"));
+        assert_eq!(SegmentFormat::from_key(&key), Some(SegmentFormat::V2Vortex));
+        assert!(segment.metadata.legacy_storage_key().ends_with(".seg"));
+
+        let mixed = Segment::new(vec![Span::new("a", "p1"), Span::new("b", "p2")]);
+        assert!(mixed.metadata.storage_key().starts_with("segments/_mixed/"));
     }
 
     #[test]
@@ -553,5 +844,156 @@ mod tests {
 
         assert_eq!(segment.spans.len(), restored.spans.len());
         assert_eq!(segment.metadata.checksum, restored.metadata.checksum);
+    }
+
+    fn rich_spans() -> Vec<Span> {
+        use chrono::{Duration, TimeZone};
+        use lmql_core::{Resource, SpanContext, SpanEvent, SpanId, SpanKind, SpanLink, TraceId};
+        let base = Utc.timestamp_nanos(1_700_000_000_000_000_001);
+        let mut spans = Vec::new();
+        for i in 0..50i64 {
+            let mut span = Span::new(format!("llm.call.{}", i % 7), format!("proj-{}", i % 2))
+                .with_start_time(base + Duration::nanoseconds(i * 1_234_567))
+                .with_end_time(base + Duration::nanoseconds(i * 1_234_567 + 999))
+                .with_kind(SpanKind::Client)
+                .with_attribute("s", format!("值-{}", i))
+                .with_attribute("i", i)
+                .with_attribute("f", i as f64 / 3.0)
+                .with_attribute("b", i % 2 == 0)
+                .with_attribute("gen_ai.request.model", "gpt-4o")
+                .with_attribute("gen_ai.usage.input_tokens", i * 10)
+                .with_resource(Resource::new().with_attribute("service.name", "svc"))
+                .with_event(SpanEvent::new("e").with_attribute("x", 1i64));
+            span.attributes
+                .insert("sa".into(), AttributeValue::StringArray(vec!["a".into()]));
+            span.attributes
+                .insert("ia".into(), AttributeValue::IntArray(vec![1, 2]));
+            span.attributes
+                .insert("fa".into(), AttributeValue::FloatArray(vec![1.5]));
+            span.attributes
+                .insert("ba".into(), AttributeValue::BoolArray(vec![true]));
+            span.links.push(SpanLink::new(SpanContext::new(
+                TraceId::new(),
+                SpanId::new(),
+            )));
+            if i % 5 == 0 {
+                span = span.with_error("bad");
+            }
+            if i % 3 == 0 {
+                span = span.with_parent(SpanId::new());
+            }
+            spans.push(span);
+        }
+        spans
+    }
+
+    #[test]
+    fn test_v2_roundtrip_lossless() {
+        let segment = Segment::new(rich_spans());
+        let bytes = segment.serialize().unwrap();
+        assert_eq!(SegmentFormat::detect(&bytes), SegmentFormat::V2Vortex);
+        let restored = Segment::deserialize(&bytes).unwrap();
+        assert_eq!(restored.spans, segment.spans);
+        assert_eq!(restored.metadata.id, segment.metadata.id);
+        assert_eq!(restored.metadata.checksum, segment.metadata.checksum);
+        assert_eq!(restored.metadata.projects, segment.metadata.projects);
+        assert_eq!(restored.stats.error_count, segment.stats.error_count);
+        assert_eq!(restored.stats.service_names, segment.stats.service_names);
+        // Nanosecond precision survives (v1 truncated to milliseconds).
+        assert_eq!(
+            restored.spans[0].start_time.timestamp_subsec_nanos() % 1_000_000,
+            segment.spans[0].start_time.timestamp_subsec_nanos() % 1_000_000
+        );
+        assert_ne!(
+            segment.spans[0].start_time.timestamp_subsec_nanos() % 1_000_000,
+            0
+        );
+        // Rows are sorted by (project, start_time).
+        let mut sorted = segment.spans.clone();
+        crate::columnar::sort_spans(&mut sorted);
+        assert_eq!(sorted, restored.spans);
+    }
+
+    #[test]
+    fn test_v2_empty_segment() {
+        let segment = Segment::new(vec![]);
+        let bytes = segment.serialize().unwrap();
+        let restored = Segment::deserialize(&bytes).unwrap();
+        assert!(restored.spans.is_empty());
+        assert_eq!(restored.metadata.span_count, 0);
+    }
+
+    #[test]
+    fn test_v2_file_metadata() {
+        let segment = Segment::new(rich_spans());
+        let bytes = segment.serialize().unwrap();
+        let meta = Segment::read_file_metadata(&bytes).unwrap();
+        assert_eq!(meta.format_version, SEGMENT_FORMAT_VERSION);
+        assert_eq!(meta.segment_id, segment.metadata.id.to_string());
+        assert_eq!(meta.span_count, 50);
+        assert_eq!(meta.checksum, segment.metadata.checksum);
+    }
+
+    #[test]
+    fn test_legacy_v1_still_decodes() {
+        let segment = Segment::new(rich_spans());
+        let v1 = segment.serialize_v1().unwrap();
+        assert_eq!(SegmentFormat::detect(&v1), SegmentFormat::V1Rkyv);
+        let restored = Segment::deserialize(&v1).unwrap();
+        assert_eq!(restored.metadata.id, segment.metadata.id);
+        assert_eq!(restored.metadata.checksum, segment.metadata.checksum);
+        assert_eq!(restored.spans.len(), segment.spans.len());
+        assert_eq!(restored.spans[3].attributes, segment.spans[3].attributes);
+
+        // Migrating v1 -> v2 keeps the semantic checksum.
+        let v2 = restored.serialize().unwrap();
+        let migrated = Segment::deserialize(&v2).unwrap();
+        assert_eq!(migrated.metadata.checksum, segment.metadata.checksum);
+        assert_eq!(migrated.spans, restored.spans);
+    }
+
+    #[test]
+    fn test_v2_corruption_detected() {
+        let segment = Segment::new(rich_spans());
+        let bytes = segment.serialize().unwrap();
+        let mut detected = 0;
+        let positions: Vec<usize> = (0..bytes.len() - 8).step_by(bytes.len() / 64).collect();
+        for &pos in &positions {
+            let mut corrupt = bytes.clone();
+            corrupt[pos] ^= 0x5A;
+            match Segment::deserialize(&corrupt) {
+                Err(_) => detected += 1,
+                Ok(seg) => {
+                    // A flip in padding or unused bytes is harmless only if the
+                    // decoded data is identical.
+                    assert_eq!(seg.spans, segment.spans, "undetected corruption at {}", pos);
+                }
+            }
+        }
+        assert!(
+            detected > positions.len() / 2,
+            "{} / {}",
+            detected,
+            positions.len()
+        );
+
+        // Truncation is always detected.
+        assert!(Segment::deserialize(&bytes[..bytes.len() / 2]).is_err());
+    }
+
+    #[test]
+    fn test_v2_attribute_tampering_detected() {
+        // Attributes are not covered by the semantic checksum; the v2 content
+        // checksum must catch a change there.
+        let segment = Segment::new(rich_spans());
+        let mut tampered = segment.clone();
+        tampered.spans[0]
+            .attributes
+            .insert("i".into(), AttributeValue::Int(12345));
+        let bytes = tampered
+            .serialize_with_metadata(&segment.file_metadata())
+            .unwrap();
+        let err = Segment::deserialize(&bytes).unwrap_err();
+        assert!(err.to_string().contains("content checksum"), "{}", err);
     }
 }

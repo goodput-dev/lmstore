@@ -9,11 +9,16 @@
 
 pub mod backend;
 pub mod background;
+pub mod columnar;
 pub mod compactor;
 pub mod manifest;
+pub mod media;
 pub mod s3;
 pub mod segment;
 pub mod segment_merger;
+pub mod segment_reader;
+pub mod segment_v1;
+pub mod vortex_io;
 pub mod wire;
 
 pub use backend::{LocalFsBackend, MemoryBackend, ObjectStorage};

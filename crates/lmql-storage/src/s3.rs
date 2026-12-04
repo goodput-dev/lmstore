@@ -7,7 +7,11 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures::StreamExt;
 use lmql_core::{Error, Result};
-use object_store::{aws::AmazonS3Builder, path::Path, ObjectStore, ObjectStoreExt, PutPayload};
+use object_store::{
+    aws::AmazonS3Builder, path::Path, Attribute, Attributes, ObjectStore, ObjectStoreExt,
+    PutOptions, PutPayload,
+};
+use std::ops::Range;
 use std::sync::Arc;
 use tracing::instrument;
 
@@ -119,6 +123,14 @@ impl S3Backend {
         })
     }
 
+    /// Wrap an existing `object_store` implementation.
+    ///
+    /// Used by tests to exercise the S3 code paths against
+    /// `object_store::memory::InMemory`.
+    pub fn from_store(store: Arc<dyn ObjectStore>) -> Self {
+        Self { store }
+    }
+
     /// Create from environment variables
     pub fn from_env() -> Result<Self> {
         Self::new(S3Config::from_env())
@@ -197,6 +209,56 @@ impl super::ObjectStorage for S3Backend {
         Ok(results)
     }
 
+    #[instrument(skip(self), fields(key = %key, start = range.start, end = range.end))]
+    async fn get_range(&self, key: &str, range: Range<u64>) -> Result<Bytes> {
+        let path = Path::from(key);
+        if range.start == range.end {
+            return Ok(Bytes::new());
+        }
+        self.store
+            .get_range(&path, range)
+            .await
+            .map_err(|e| map_err(key, e))
+    }
+
+    #[instrument(skip(self), fields(key = %key))]
+    async fn size(&self, key: &str) -> Result<u64> {
+        let path = Path::from(key);
+        let meta = self.store.head(&path).await.map_err(|e| map_err(key, e))?;
+        Ok(meta.size)
+    }
+
+    #[instrument(skip(self), fields(src = %src, dst = %dst))]
+    async fn copy(&self, src: &str, dst: &str) -> Result<()> {
+        self.store
+            .copy(&Path::from(src), &Path::from(dst))
+            .await
+            .map_err(|e| map_err(src, e))
+    }
+
+    #[instrument(skip(self, data), fields(key = %key, size = data.len()))]
+    async fn put_with_class(
+        &self,
+        key: &str,
+        data: Bytes,
+        storage_class: Option<&str>,
+    ) -> Result<()> {
+        let Some(class) = storage_class else {
+            return self.put(key, data).await;
+        };
+        let mut attributes = Attributes::new();
+        attributes.insert(Attribute::StorageClass, class.to_string().into());
+        let opts = PutOptions {
+            attributes,
+            ..Default::default()
+        };
+        self.store
+            .put_opts(&Path::from(key), PutPayload::from_bytes(data), opts)
+            .await
+            .map_err(|e| map_err(key, e))?;
+        Ok(())
+    }
+
     #[instrument(skip(self), fields(key = %key))]
     async fn exists(&self, key: &str) -> Result<bool> {
         let path = Path::from(key);
@@ -206,6 +268,16 @@ impl super::ObjectStorage for S3Backend {
             Err(object_store::Error::NotFound { .. }) => Ok(false),
             Err(e) => Err(Error::IoError(std::io::Error::other(e))),
         }
+    }
+}
+
+fn map_err(key: &str, e: object_store::Error) -> Error {
+    if matches!(e, object_store::Error::NotFound { .. }) {
+        Error::SegmentNotFound {
+            segment_id: key.to_string(),
+        }
+    } else {
+        Error::IoError(std::io::Error::other(e))
     }
 }
 
@@ -238,5 +310,54 @@ mod tests {
         let config = S3Config::minio("http://localhost:9000", "test", "key", "secret");
         let backend = S3Backend::new(config);
         assert!(backend.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_s3_backend_ranged_reads_in_memory_store() {
+        use crate::ObjectStorage;
+        let backend = S3Backend::from_store(Arc::new(object_store::memory::InMemory::new()));
+        let data = Bytes::from_static(b"0123456789abcdef");
+        backend.put("r/obj", data.clone()).await.unwrap();
+        assert_eq!(backend.size("r/obj").await.unwrap(), 16);
+        assert_eq!(&backend.get_range("r/obj", 2..5).await.unwrap()[..], b"234");
+        assert!(backend.get_range("r/obj", 3..3).await.unwrap().is_empty());
+        assert!(matches!(
+            backend.size("r/missing").await,
+            Err(Error::SegmentNotFound { .. })
+        ));
+        backend.copy("r/obj", "r/copy").await.unwrap();
+        assert_eq!(backend.get("r/copy").await.unwrap(), data);
+        backend
+            .copy_with_class("r/obj", "archive/r/obj", Some("GLACIER_IR"))
+            .await
+            .unwrap();
+        assert_eq!(backend.get("archive/r/obj").await.unwrap(), data);
+    }
+
+    /// Runs against a real S3/MinIO endpoint when `LMQL_TEST_S3_ENDPOINT` is set
+    /// (plus `LMQL_TEST_S3_BUCKET`, `LMQL_TEST_S3_ACCESS_KEY`, `LMQL_TEST_S3_SECRET_KEY`).
+    #[tokio::test]
+    #[ignore = "requires MinIO/S3 (set LMQL_TEST_S3_ENDPOINT)"]
+    async fn test_s3_backend_ranged_reads_minio() {
+        use crate::ObjectStorage;
+        let Ok(endpoint) = std::env::var("LMQL_TEST_S3_ENDPOINT") else {
+            return;
+        };
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
+        let backend = S3Backend::minio(
+            &endpoint,
+            &env("LMQL_TEST_S3_BUCKET", "lmql-test"),
+            &env("LMQL_TEST_S3_ACCESS_KEY", "minioadmin"),
+            &env("LMQL_TEST_S3_SECRET_KEY", "minioadmin"),
+        )
+        .unwrap();
+        let key = format!("ranged-test/{}", uuid::Uuid::new_v4());
+        backend
+            .put(&key, Bytes::from_static(b"0123456789"))
+            .await
+            .unwrap();
+        assert_eq!(backend.size(&key).await.unwrap(), 10);
+        assert_eq!(&backend.get_range(&key, 7..10).await.unwrap()[..], b"789");
+        backend.delete(&key).await.unwrap();
     }
 }

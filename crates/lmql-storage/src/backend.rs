@@ -3,8 +3,10 @@
 use async_trait::async_trait;
 use bytes::Bytes;
 use lmql_core::{Error, Result};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use tokio::fs;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tracing::instrument;
 
 /// Object storage abstraction
@@ -24,6 +26,81 @@ pub trait ObjectStorage: Send + Sync {
 
     /// Check if object exists
     async fn exists(&self, key: &str) -> Result<bool>;
+
+    /// Read a byte range of an object.
+    ///
+    /// Columnar (v2) segment reads use this to fetch only the footer and the
+    /// column chunks a query needs. The default implementation reads the
+    /// whole object; every built-in backend overrides it with a real ranged read.
+    async fn get_range(&self, key: &str, range: Range<u64>) -> Result<Bytes> {
+        let data = self.get(key).await?;
+        slice_range(key, &data, range)
+    }
+
+    /// Size of an object in bytes.
+    async fn size(&self, key: &str) -> Result<u64> {
+        Ok(self.get(key).await?.len() as u64)
+    }
+
+    /// Copy an object to a new key.
+    async fn copy(&self, src: &str, dst: &str) -> Result<()> {
+        let data = self.get(src).await?;
+        self.put(dst, data).await
+    }
+
+    /// Put an object with an optional storage class (e.g. `GLACIER_IR`).
+    ///
+    /// Backends without storage classes ignore the class.
+    async fn put_with_class(
+        &self,
+        key: &str,
+        data: Bytes,
+        storage_class: Option<&str>,
+    ) -> Result<()> {
+        let _ = storage_class;
+        self.put(key, data).await
+    }
+
+    /// Copy an object with an optional storage class for the destination.
+    async fn copy_with_class(
+        &self,
+        src: &str,
+        dst: &str,
+        storage_class: Option<&str>,
+    ) -> Result<()> {
+        match storage_class {
+            None => self.copy(src, dst).await,
+            Some(class) => {
+                let data = self.get(src).await?;
+                self.put_with_class(dst, data, Some(class)).await
+            }
+        }
+    }
+}
+
+/// Slice `range` out of a whole object, with bounds checking.
+pub(crate) fn slice_range(key: &str, data: &Bytes, range: Range<u64>) -> Result<Bytes> {
+    if range.start > range.end || range.end > data.len() as u64 {
+        return Err(Error::ObjectStorageError {
+            message: format!(
+                "range {:?} out of bounds for {} ({} bytes)",
+                range,
+                key,
+                data.len()
+            ),
+        });
+    }
+    Ok(data.slice(range.start as usize..range.end as usize))
+}
+
+fn not_found(key: &str, e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        Error::SegmentNotFound {
+            segment_id: key.to_string(),
+        }
+    } else {
+        Error::IoError(e)
+    }
 }
 
 /// Local filesystem backend
@@ -125,6 +202,44 @@ impl ObjectStorage for LocalFsBackend {
         let path = self.key_to_path(key);
         Ok(path.exists())
     }
+
+    #[instrument(skip(self), fields(key = %key, start = range.start, end = range.end))]
+    async fn get_range(&self, key: &str, range: Range<u64>) -> Result<Bytes> {
+        let path = self.key_to_path(key);
+        let mut file = fs::File::open(&path).await.map_err(|e| not_found(key, e))?;
+        let len = file.metadata().await?.len();
+        if range.start > range.end || range.end > len {
+            return Err(Error::ObjectStorageError {
+                message: format!(
+                    "range {:?} out of bounds for {} ({} bytes)",
+                    range, key, len
+                ),
+            });
+        }
+        file.seek(std::io::SeekFrom::Start(range.start)).await?;
+        let mut buf = vec![0u8; (range.end - range.start) as usize];
+        file.read_exact(&mut buf).await?;
+        Ok(Bytes::from(buf))
+    }
+
+    async fn size(&self, key: &str) -> Result<u64> {
+        let path = self.key_to_path(key);
+        Ok(fs::metadata(&path)
+            .await
+            .map_err(|e| not_found(key, e))?
+            .len())
+    }
+
+    async fn copy(&self, src: &str, dst: &str) -> Result<()> {
+        let dst_path = self.key_to_path(dst);
+        if let Some(parent) = dst_path.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+        fs::copy(self.key_to_path(src), &dst_path)
+            .await
+            .map_err(|e| not_found(src, e))?;
+        Ok(())
+    }
 }
 
 /// In-memory backend for testing
@@ -179,6 +294,21 @@ impl ObjectStorage for MemoryBackend {
     async fn exists(&self, key: &str) -> Result<bool> {
         Ok(self.data.read().unwrap().contains_key(key))
     }
+
+    async fn get_range(&self, key: &str, range: Range<u64>) -> Result<Bytes> {
+        let data = self.get(key).await?;
+        slice_range(key, &data, range)
+    }
+
+    async fn size(&self, key: &str) -> Result<u64> {
+        Ok(self.get(key).await?.len() as u64)
+    }
+
+    async fn copy(&self, src: &str, dst: &str) -> Result<()> {
+        let data = self.get(src).await?;
+        self.data.write().unwrap().insert(dst.to_string(), data);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -211,5 +341,44 @@ mod tests {
         // Delete
         backend.delete("test/file.txt").await.unwrap();
         assert!(!backend.exists("test/file.txt").await.unwrap());
+    }
+
+    async fn check_ranged_reads(backend: &dyn ObjectStorage) {
+        let data = Bytes::from_static(b"0123456789abcdef");
+        backend.put("r/obj", data.clone()).await.unwrap();
+        assert_eq!(backend.size("r/obj").await.unwrap(), 16);
+        assert_eq!(
+            &backend.get_range("r/obj", 0..4).await.unwrap()[..],
+            b"0123"
+        );
+        assert_eq!(
+            &backend.get_range("r/obj", 10..16).await.unwrap()[..],
+            b"abcdef"
+        );
+        assert!(backend.get_range("r/obj", 4..4).await.unwrap().is_empty());
+        assert!(backend.get_range("r/obj", 10..17).await.is_err());
+        assert!(matches!(
+            backend.size("r/missing").await,
+            Err(Error::SegmentNotFound { .. })
+        ));
+        backend.copy("r/obj", "r2/nested/copy").await.unwrap();
+        assert_eq!(backend.get("r2/nested/copy").await.unwrap(), data);
+        backend
+            .copy_with_class("r/obj", "r3/copy", Some("GLACIER_IR"))
+            .await
+            .unwrap();
+        assert_eq!(backend.get("r3/copy").await.unwrap(), data);
+    }
+
+    #[tokio::test]
+    async fn test_ranged_reads_local_fs() {
+        let temp = TempDir::new().unwrap();
+        let backend = LocalFsBackend::new(temp.path()).await.unwrap();
+        check_ranged_reads(&backend).await;
+    }
+
+    #[tokio::test]
+    async fn test_ranged_reads_memory() {
+        check_ranged_reads(&MemoryBackend::new()).await;
     }
 }
