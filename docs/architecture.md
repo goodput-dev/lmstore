@@ -12,8 +12,9 @@
 
 1. `bf-tree` powers hot mutable indexes for trace and attribute candidate retrieval.
 2. `sled` stores node-local durable operational metadata, WAL buffers, and recovery pointers.
-3. `rkyv` encodes internal records for low-overhead read paths (index payloads, manifests, cache entries).
-4. `async-nng` carries distributed control and data-plane messages between coordinator and workers.
+3. `rkyv` encodes internal records for low-overhead read paths (WAL entries, manifests, index payloads, cache entries). It no longer encodes span segments.
+4. `vortex` (pinned `=0.96.0`) is the columnar file format of span segments (format v2, `.vortex`); see [segment-format-v2.md](segment-format-v2.md).
+5. `async-nng` carries distributed control and data-plane messages between coordinator and workers.
 
 ## 2. Ingestion model
 
@@ -37,12 +38,20 @@
 
 ### 3.1 Segment format
 
-Each immutable segment contains:
-- columnar span/resource/trace fields,
-- nested payload sidecars for large blobs,
-- per-column statistics,
-- optional bloom filters/page-level indexes,
-- integrity metadata and version markers.
+Segments are immutable Vortex files (format v2, `segments/{project_hash}/YYYY/MM/DD/{id}.vortex`).
+The full schema and rationale are in [segment-format-v2.md](segment-format-v2.md). Each segment contains:
+- one row per span with columnar trace/span/resource fields (typed GenAI columns, attribute lists, events, links),
+- media references only (`modality`, `media` columns); media bytes live in content-addressed blobs under `blobs/{project_hash}/{sha256}`,
+- per-column statistics (zone maps) maintained by Vortex and used for pruning,
+- a metadata segment (`lmql.segment`) with the segment id, time bounds, projects, column stats, a semantic checksum and a content checksum over every field.
+
+Each segment holds exactly one project, so retention, archival and tenant deletion are object moves and deletes.
+Readers open only the file tail and then fetch the byte ranges of the columns and chunks a scan needs (projection and filter pushdown).
+Legacy format v1 segments (`.seg`, one rkyv blob) remain readable; compaction and `lmql storage migrate` rewrite them as v2.
+
+### 3.1.1 Tiers and retention
+
+Manifest v2 records a tier per segment (`hot` or `archive`). Retention policies (`hot_days`, `archive_days`, `delete_after_days`, per project with a default) move expired hot segments under `archive/` (optionally to a colder storage class) and delete expired segments together with blobs no remaining segment references. Scans skip archived segments unless the query context sets `include_archive`.
 
 ### 3.2 Partitioning
 
@@ -148,7 +157,7 @@ LMQL pipelines MAY compile selected stages to SQL + table functions internally, 
 
 1. Collector sends OTLP batches.
 2. Ingest gateway validates, routes by tenant/project, appends WAL state in `sled`, and stages accepted data durably in object-storage-backed ingest state.
-3. Segment builder serializes internal records with `rkyv` and flushes immutable segment files to object storage.
+3. Segment builder groups spans by project, encodes them as Vortex segment files (format v2), and flushes them to object storage; inline media above a size threshold is moved to the blob store first.
 4. Indexer updates `bf-tree` hot indexes and publishes a new snapshot manifest.
 5. Query planner resolves snapshot and generates optimized physical plan with index-first candidate generation.
 6. Executor uses `async-nng` for distributed operator execution, targeted reads, and streaming results.

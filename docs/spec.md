@@ -42,7 +42,7 @@ LMQL is explicitly designed to exceed BTQL-style clause pipelines in these areas
 ## 4. Assumptions
 
 1. Telemetry is ingested via a collector (OpenTelemetry-compatible pipeline).
-2. Trace payloads are written to object storage as immutable segments.
+2. Trace payloads are written to object storage as immutable columnar segments (Vortex, format v2), one project per segment.
 3. A query service maintains hot metadata and index state for fast filtering.
 4. Multi-tenant isolation is required.
 5. Cost posture favors object storage durability and a small always-on server footprint with elastic scaling for ingest/query bursts.
@@ -53,7 +53,7 @@ The reference LMQL architecture for this project MUST use:
 
 1. `bf-tree` as the hot mutable indexing structure for selective query acceleration.
 2. `sled` as the local embedded durable store for metadata, WAL bookkeeping, and operational state.
-3. `rkyv` as the canonical serialization format for internal records that require fast decode/zero-copy access.
+3. `rkyv` as the canonical serialization format for internal records that require fast decode/zero-copy access (WAL entries, manifests, index payloads). Span segments use the columnar Vortex format instead (see FR-18 and [segment-format-v2.md](segment-format-v2.md)).
 4. `async-nng` as the inter-node transport for query-plan distribution and batch/result streaming.
 
 ## 5. Personas and core jobs
@@ -144,9 +144,11 @@ The query execution stack MUST route selective predicate planning through `bf-tr
 
 The system MUST persist metadata state needed for crash recovery and operational continuity in `sled`.
 
-### FR-18 rkyv integration
+### FR-18 rkyv and columnar segment integration
 
-The system MUST use `rkyv`-encoded payloads for internal index/record representations on critical scan and lookup paths.
+The system MUST use `rkyv`-encoded payloads for internal index/record representations on critical lookup paths (WAL, manifest, index entries).
+
+Span segments MUST use the columnar segment format v2 (Vortex files, [segment-format-v2.md](segment-format-v2.md)) so that scans can push projections and filters into the reader and fetch only the byte ranges they need. Legacy rkyv segments (format v1) MUST remain readable until migrated (`lmql storage migrate`); all writers (ingest, compaction, migration) produce v2.
 
 ### FR-19 async-nng integration
 
@@ -168,6 +170,8 @@ The system SHOULD sustain sustained ingest without dropping accepted spans, subj
 ### NFR-3 Storage efficiency
 
 The system SHOULD use columnar compression and predicate pushdown metadata to minimize scanned bytes.
+
+Segment format v2 meets this with Vortex's adaptive columnar encodings, per-chunk statistics (zone maps) and ranged reads: a projected, filtered scan fetches the file tail plus only the column chunks it needs. Measured sizes and scan costs against format v1 and Parquet are in [performance.md](performance.md) §4.7. Segments hold one project each and media bytes are stored once per project as content-addressed blobs, never inside segments.
 
 ### NFR-4 Observability
 
@@ -196,7 +200,7 @@ The system MUST optimize for object-storage-backed durability with minimal alway
 1. Exact UDF sandbox and security model.
 2. Cross-tenant federation semantics.
 3. Cost-based optimizer details for mixed index + scan plans.
-4. `rkyv` schema evolution and backward compatibility policy for persisted records.
+4. `rkyv` schema evolution and backward compatibility policy for persisted records (WAL, manifest, index). Segment compatibility is defined in [segment-format-v2.md](segment-format-v2.md).
 5. `async-nng` delivery guarantees and retry model for distributed operators.
 
 Note: `bf-tree` recovery strategy is addressed in [Architecture Specification](architecture.md) section 11.11.

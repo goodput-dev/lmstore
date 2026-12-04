@@ -1,6 +1,11 @@
-//! Storage backend comparison benchmarks
+//! Storage benchmarks
 //!
-//! Compares memory vs S3 backend performance for raw storage operations.
+//! - Segment formats: rkyv v1 vs Vortex v2, with Parquet (arrow-rs, zstd) as
+//!   a reference: encoded size, encode, full decode, and a filtered,
+//!   projected scan. Sizes and the bytes a ranged v2 scan fetches are
+//!   printed once to stderr (`segment_format_sizes`).
+//! - Backends: memory vs S3 (MinIO, when `LMQL_MINIO_*` is reachable) for raw
+//!   put/get/list.
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -222,8 +227,297 @@ fn storage_list_benchmark(c: &mut Criterion) {
     group.finish();
 }
 
+// ============================================================================
+// Segment format comparison
+// ============================================================================
+
+mod formats {
+    use super::*;
+    use lmql_core::{AttributeValue, Span};
+    use lmql_storage::columnar;
+    use lmql_storage::segment_reader::{ScanFilter, SegmentReader, SegmentSource, CORE_COLUMNS};
+    use lmql_storage::Segment;
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use parquet::arrow::{ArrowWriter, ProjectionMask};
+    use parquet::basic::{Compression, ZstdLevel};
+    use parquet::file::properties::WriterProperties;
+
+    pub const SPANS: usize = 10_000;
+
+    /// Datagen spans plus typical GenAI attributes.
+    pub fn dataset() -> Vec<Span> {
+        let mut generator = lmql_bench::SpanGenerator::new(lmql_bench::GeneratorConfig {
+            span_count: SPANS,
+            ..Default::default()
+        });
+        let mut spans = generator.generate_batch(SPANS);
+        let models = ["gpt-4o", "claude-sonnet", "llama-3-70b"];
+        for (i, span) in spans.iter_mut().enumerate() {
+            if i % 2 == 0 {
+                span.attributes.insert(
+                    "gen_ai.request.model".into(),
+                    AttributeValue::String(models[i % 3].into()),
+                );
+                span.attributes.insert(
+                    "gen_ai.usage.input_tokens".into(),
+                    AttributeValue::Int((i as i64 * 37) % 4000),
+                );
+                span.attributes.insert(
+                    "gen_ai.usage.output_tokens".into(),
+                    AttributeValue::Int((i as i64 * 11) % 1000),
+                );
+            }
+        }
+        spans
+    }
+
+    /// `name = <frequent name> AND start_time >= median` on the core columns.
+    pub fn filter(segment: &Segment) -> ScanFilter {
+        let mut starts: Vec<i64> = segment
+            .spans
+            .iter()
+            .map(|s| s.start_time.timestamp_nanos_opt().unwrap())
+            .collect();
+        starts.sort();
+        ScanFilter {
+            name: Some(segment.spans[0].name.clone()),
+            start_time_min_ns: Some(starts[starts.len() / 2]),
+            ..Default::default()
+        }
+    }
+
+    pub fn parquet_encode(spans: &[Span]) -> Vec<u8> {
+        let batch = columnar::spans_to_record_batch(spans).unwrap();
+        let props = WriterProperties::builder()
+            .set_compression(Compression::ZSTD(ZstdLevel::default()))
+            .build();
+        let mut out = Vec::new();
+        let mut writer = ArrowWriter::try_new(&mut out, batch.schema(), Some(props)).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        out
+    }
+
+    pub fn parquet_decode(data: &Bytes) -> Vec<Span> {
+        let reader = ParquetRecordBatchReaderBuilder::try_new(data.clone())
+            .unwrap()
+            .build()
+            .unwrap();
+        let mut spans = Vec::new();
+        for batch in reader {
+            spans.extend(columnar::record_batch_to_spans(&batch.unwrap()).unwrap());
+        }
+        spans
+    }
+
+    /// Parquet reference scan: column projection, then row filtering on the
+    /// decoded rows (no row-group pruning or late materialization).
+    pub fn parquet_scan(data: &Bytes, filter: &ScanFilter) -> usize {
+        let builder = ParquetRecordBatchReaderBuilder::try_new(data.clone()).unwrap();
+        let schema = builder.schema().clone();
+        let indices: Vec<usize> = CORE_COLUMNS
+            .iter()
+            .map(|c| schema.index_of(c).unwrap())
+            .collect();
+        let mask = ProjectionMask::roots(builder.parquet_schema(), indices);
+        let reader = builder.with_projection(mask).build().unwrap();
+        let mut n = 0;
+        for batch in reader {
+            n += columnar::record_batch_to_spans(&batch.unwrap())
+                .unwrap()
+                .iter()
+                .filter(|s| filter.matches(s))
+                .count();
+        }
+        n
+    }
+
+    /// Memory backend that counts ranged/whole reads.
+    #[derive(Default)]
+    pub struct CountingStorage {
+        inner: MemoryBackend,
+        requests: std::sync::atomic::AtomicU64,
+        bytes: std::sync::atomic::AtomicU64,
+    }
+
+    impl CountingStorage {
+        pub fn reset(&self) {
+            self.requests.store(0, std::sync::atomic::Ordering::Relaxed);
+            self.bytes.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        pub fn counts(&self) -> (u64, u64) {
+            (
+                self.requests.load(std::sync::atomic::Ordering::Relaxed),
+                self.bytes.load(std::sync::atomic::Ordering::Relaxed),
+            )
+        }
+
+        fn record(&self, n: usize) {
+            self.requests
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.bytes
+                .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ObjectStorage for CountingStorage {
+        async fn put(&self, key: &str, data: Bytes) -> lmql_core::Result<()> {
+            self.inner.put(key, data).await
+        }
+        async fn get(&self, key: &str) -> lmql_core::Result<Bytes> {
+            let data = self.inner.get(key).await?;
+            self.record(data.len());
+            Ok(data)
+        }
+        async fn delete(&self, key: &str) -> lmql_core::Result<()> {
+            self.inner.delete(key).await
+        }
+        async fn list(&self, prefix: &str) -> lmql_core::Result<Vec<String>> {
+            self.inner.list(prefix).await
+        }
+        async fn exists(&self, key: &str) -> lmql_core::Result<bool> {
+            self.inner.exists(key).await
+        }
+        async fn get_range(
+            &self,
+            key: &str,
+            range: std::ops::Range<u64>,
+        ) -> lmql_core::Result<Bytes> {
+            let data = self.inner.get_range(key, range).await?;
+            self.record(data.len());
+            Ok(data)
+        }
+        async fn size(&self, key: &str) -> lmql_core::Result<u64> {
+            self.inner.size(key).await
+        }
+    }
+
+    pub async fn segment_scan(source: SegmentSource, filter: &ScanFilter) -> usize {
+        SegmentReader::scan_spans(source, Some(CORE_COLUMNS), filter)
+            .await
+            .unwrap()
+            .len()
+    }
+}
+
+fn segment_format_benchmark(c: &mut Criterion) {
+    use lmql_storage::Segment;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let spans = formats::dataset();
+    let segment = Segment::new(spans);
+    let filter = formats::filter(&segment);
+
+    let v1 = Bytes::from(segment.serialize_v1().unwrap());
+    let v2 = Bytes::from(segment.serialize().unwrap());
+    let pq = Bytes::from(formats::parquet_encode(&segment.spans));
+
+    // Results must agree before timing anything.
+    let expected = segment.spans.iter().filter(|s| filter.matches(s)).count();
+    let v1_hits = rt.block_on(formats::segment_scan(
+        lmql_storage::segment_reader::SegmentSource::Bytes(v1.clone()),
+        &filter,
+    ));
+    let v2_hits = rt.block_on(formats::segment_scan(
+        lmql_storage::segment_reader::SegmentSource::Bytes(v2.clone()),
+        &filter,
+    ));
+    let pq_hits = formats::parquet_scan(&pq, &filter);
+    assert!(expected > 0);
+    // v1 holds millisecond timestamps, so the time bound can differ slightly.
+    assert_eq!(v2_hits, expected);
+    assert_eq!(pq_hits, expected);
+    assert!(
+        v1_hits.abs_diff(expected) <= 2,
+        "{} vs {}",
+        v1_hits,
+        expected
+    );
+
+    // Ranged v2 scan from object storage: bytes actually fetched.
+    let counting = Arc::new(formats::CountingStorage::default());
+    rt.block_on(counting.put("bench/seg.vortex", v2.clone()))
+        .unwrap();
+    let store: Arc<dyn ObjectStorage> = counting.clone();
+    counting.reset();
+    let ranged_hits = rt.block_on(formats::segment_scan(
+        lmql_storage::segment_reader::SegmentSource::object(store.clone(), "bench/seg.vortex"),
+        &filter,
+    ));
+    assert_eq!(ranged_hits, expected);
+    let (requests, fetched) = counting.counts();
+
+    eprintln!(
+        "\nsegment_format_sizes ({} spans): v1_rkyv={} B, v2_vortex={} B, parquet_zstd={} B; \
+         filtered scan matches {} rows; v2 ranged scan fetched {} B in {} requests ({:.1}% of file)",
+        formats::SPANS,
+        v1.len(),
+        v2.len(),
+        pq.len(),
+        expected,
+        fetched,
+        requests,
+        100.0 * fetched as f64 / v2.len() as f64
+    );
+
+    let mut group = c.benchmark_group("segment_encode");
+    group.throughput(Throughput::Elements(formats::SPANS as u64));
+    group.bench_function("v1_rkyv", |b| b.iter(|| segment.serialize_v1().unwrap()));
+    group.bench_function("v2_vortex", |b| b.iter(|| segment.serialize().unwrap()));
+    group.bench_function("parquet_zstd", |b| {
+        b.iter(|| formats::parquet_encode(&segment.spans))
+    });
+    group.finish();
+
+    let mut group = c.benchmark_group("segment_decode");
+    group.throughput(Throughput::Elements(formats::SPANS as u64));
+    group.bench_function("v1_rkyv", |b| b.iter(|| Segment::deserialize(&v1).unwrap()));
+    group.bench_function("v2_vortex", |b| {
+        b.iter(|| Segment::deserialize(&v2).unwrap())
+    });
+    group.bench_function("parquet_zstd", |b| b.iter(|| formats::parquet_decode(&pq)));
+    group.finish();
+
+    let mut group = c.benchmark_group("segment_filtered_scan");
+    group.throughput(Throughput::Elements(formats::SPANS as u64));
+    group.bench_function("v1_rkyv", |b| {
+        b.iter(|| {
+            rt.block_on(formats::segment_scan(
+                lmql_storage::segment_reader::SegmentSource::Bytes(v1.clone()),
+                &filter,
+            ))
+        })
+    });
+    group.bench_function("v2_vortex", |b| {
+        b.iter(|| {
+            rt.block_on(formats::segment_scan(
+                lmql_storage::segment_reader::SegmentSource::Bytes(v2.clone()),
+                &filter,
+            ))
+        })
+    });
+    group.bench_function("v2_vortex_ranged_reads", |b| {
+        b.iter(|| {
+            rt.block_on(formats::segment_scan(
+                lmql_storage::segment_reader::SegmentSource::object(
+                    store.clone(),
+                    "bench/seg.vortex",
+                ),
+                &filter,
+            ))
+        })
+    });
+    group.bench_function("parquet_zstd", |b| {
+        b.iter(|| formats::parquet_scan(&pq, &filter))
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
+    segment_format_benchmark,
     storage_put_benchmark,
     storage_get_benchmark,
     storage_list_benchmark

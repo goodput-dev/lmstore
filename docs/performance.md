@@ -45,17 +45,25 @@ Engine MUST push down:
 - projected columns,
 - time-range filters.
 
+Implementation (segment format v2): `ScanPushdown` pushes a core-column projection and conjunctive filters on start/end time lower bounds, project, span name, service name and status (ok/unset) into the Vortex scan; `EXPLAIN` prints them as `pushdown=[...]`. The Filter operator still runs, so pushdown only narrows the input, and an equivalence test compares results with pushdown on and off. See [segment-format-v2.md](segment-format-v2.md) §3 for the exact rules.
+
 ### 4.2 Scope-aware filtering
 
 Scope-qualified fields must map directly to physical columns when available.
+
+v2 maps `span.name`, `span.kind`, `span.status`, `span.start_time`, `span.end_time`, `span.duration_*`, `span.project` and `span.resource.service.name` to physical columns.
 
 ### 4.3 Dedicated columns
 
 Frequently queried scoped attributes SHOULD use dedicated physical columns.
 
+v2 has dedicated columns for `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `error.message`, `service.name`, and the derived media `modality`. Values move out of the generic attribute lists, so they are stored once.
+
 ### 4.4 Scan minimization
 
 Planner MUST prioritize plans that minimize bytes scanned, not just rows returned.
+
+v2 segments are read with ranged requests: the file tail, then only the byte ranges of projected columns in chunks whose zone maps can match. Archived segments are skipped unless the query opts in, and one project per segment lets project filters skip whole objects using the manifest.
 
 ### 4.5 Cost model inputs
 
@@ -69,8 +77,32 @@ Cost estimation SHOULD include:
 
 1. `bf-tree`: candidate generation and hot index probes MUST stay on the low-latency path for selective predicates.
 2. `sled`: metadata/WAL reads and writes MUST not become the dominant share of end-to-end query latency.
-3. `rkyv`: decode overhead for indexed payloads SHOULD remain negligible relative to remote/object-store read time.
-4. `async-nng`: coordinator/worker transport overhead MUST be visible in profile output and bounded in benchmark runs.
+3. `rkyv`: decode overhead for indexed payloads (WAL, manifest, index entries) SHOULD remain negligible relative to remote/object-store read time.
+4. `vortex` (segments): projected, filtered scans SHOULD fetch only the columns and chunks they need; §4.7 records measured sizes and costs.
+5. `async-nng`: coordinator/worker transport overhead MUST be visible in profile output and bounded in benchmark runs.
+
+### 4.7 Segment format measurements
+
+`cargo bench -p lmql-bench --bench storage` (criterion, warm-up 1 s, measurement 5 s), 10,000 datagen spans in one project (3-10 attributes each, events, half with GenAI model/token attributes). Run on an Intel i9-12950HX, rustc 1.97.1, with release profile overrides `CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` (the workspace default is fat LTO with 1 codegen unit). Data held in memory; no network.
+
+| | v1 (rkyv) | v2 (Vortex) | Parquet (zstd, reference) |
+|---|---|---|---|
+| Size | 6,161,376 B | 1,185,226 B (5.2x smaller than v1) | 903,516 B |
+| Encode (median) | 23.1 ms | 205.5 ms | 74.6 ms |
+| Full decode to spans (median) | 26.7 ms | 52.2 ms | 36.3 ms |
+| Filtered, projected scan (median) | 32.8 ms | 2.70 ms (in memory), 2.92 ms (ranged reads from object storage) | 5.55 ms |
+
+Filtered scan: `name = <frequent name> AND start_time >= median`, projected to the 14 core columns, 94 matching rows; all three formats return the same rows. The v2 ranged scan fetched 353,051 B in 2 requests (29.8% of the file, most of it the minimum ~64 KiB tail read plus the projected columns). The v1 path must fetch and decode the whole object. The Parquet path uses projection only (no row-group pruning or row filter), decoding projected rows and filtering them.
+
+Reading the numbers:
+- v2 encode is about 9x slower than v1 and 2.8x slower than Parquet. It includes Vortex's sampling compressor, the content checksum and the Arrow conversion. Encoding runs once per segment in background flush/compaction, off the query path.
+- Full decode includes both checksum verifications for v2 (semantic + content checksum over every field); the v1 and Parquet decodes verify less (v1 semantic checksum only, Parquet none).
+- The scan is the query path: v2 is 12x faster than v1 and about 2x faster than the projection-only Parquet reference here, and reads under a third of the bytes.
+- Parquet+zstd files are about 24% smaller than v2 on this data, the opposite of Vortex's published ~3% advantage ([vortex.dev](https://vortex.dev/)). Ids stored as Binary instead of FixedSizeBinary (see [segment-format-v2.md](segment-format-v2.md) §8) and the JSON events column likely contribute; this has not been tuned.
+
+Not measured: S3/MinIO latency (the MinIO backend benches skip when `LMQL_MINIO_*` is not reachable; none was available), cold-cache runs, and multi-segment end-to-end query latency.
+
+
 
 ## 5. Explain/profile output contract
 

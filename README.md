@@ -222,7 +222,8 @@ LMStore is built on a carefully chosen foundation:
 
 - **[bf-tree](https://github.com/microsoft/bf-tree)** — Hot mutable indexing and candidate generation
 - **[sled](https://sled.rs)** — Local durable metadata and WAL
-- **[rkyv](https://rkyv.org)** — Zero-copy binary serialization
+- **[rkyv](https://rkyv.org)** — Zero-copy binary serialization (WAL, manifests, index entries)
+- **[Vortex](https://vortex.dev)** — Columnar segment files with ranged reads and scan pushdown ([format v2](docs/segment-format-v2.md))
 - **[async-nng](https://docs.rs/async-nng)** — Distributed messaging
 
 ## Contributing

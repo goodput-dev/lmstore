@@ -40,13 +40,19 @@ Implementation roadmap for LMQL: MVP-first approach with dev focus initially, op
 
 #### 0.2 Storage Layer
 - [x] Segment format implementation (columnar spans)
-  - rkyv-encoded records
-  - Per-column statistics
-  - Integrity checksums
+  - v1: rkyv-encoded records (legacy, read-only)
+  - v2: Vortex columnar files, one project per segment ([segment-format-v2.md](segment-format-v2.md))
+  - Per-column statistics (Vortex zone maps + segment metadata)
+  - Integrity checksums (semantic + content checksum)
 - [x] Object storage abstraction (S3/GCS/MinIO/local)
+  - Ranged reads (`get_range`, `size`), `copy`, storage class on put/copy
 - [x] Manifest/snapshot protocol
   - Atomic commits
   - Garbage collection
+  - Manifest v2: per-segment tier (hot/archive); v1 manifests still readable
+- [x] Scan pushdown (projection + time/project/name/service/status filters) with an equivalence test against full decode
+- [x] Retention (hot -> archive -> delete), project deletion, content-addressed media blobs
+- [x] `lmql storage verify | migrate | retention apply | delete-project`
 
 #### 0.3 Ingest Pipeline
 - [x] OTLP/gRPC receiver
@@ -85,12 +91,15 @@ cargo run --bin lmql-test-gen -- \
 sleep 15
 
 # 4. Verify segments in object storage
-lmql-cli storage list --bucket lmql-segments
-# Expected: Shows segment files like seg_<timestamp>_<uuid>.parquet
+lmql storage list
+# Expected: segments/<project_hash>/YYYY/MM/DD/<uuid>.vortex (v2, hot)
 
-# 5. Verify segment integrity
-lmql-cli storage verify --segment seg_*.parquet
-# Expected: "Checksum OK, 1000 spans, 100 traces"
+# 5. Verify segment integrity (all segments, or --segment <path|key|id>)
+lmql storage verify
+# Expected: "Checked N segments (0 v1, N v2): N ok, 0 failed"
+
+# 5b. Rewrite legacy v1 (.seg) segments as v2
+lmql storage migrate --dry-run
 
 # 6. Test trace_id lookup via index
 lmql-cli index lookup --trace-id <trace_id_from_step_2>

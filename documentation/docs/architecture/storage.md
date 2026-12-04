@@ -25,52 +25,39 @@ LMStore uses a tiered storage architecture with object storage as the source of 
 
 ## Segment Format
 
-Each immutable segment contains:
+Segments are immutable [Vortex](https://vortex.dev/) files (segment format v2, extension `.vortex`). Each file holds the spans of exactly one project, one row per span. The full schema, design rationale and compatibility rules are in `docs/segment-format-v2.md` in the repository.
 
-- **Columnar span/resource/trace fields**: Efficient compression and scanning
-- **Nested payload sidecars**: Large blobs stored separately
-- **Per-column statistics**: Min/max values for pruning
-- **Bloom filters**: Optional per-column filters
-- **Page-level indexes**: Skip scanning for selective queries
-- **Integrity metadata**: Checksums and version markers
+Each segment contains:
+
+- **Columnar span fields**: ids, name, kind, status, nanosecond timestamps, duration, service, typed GenAI columns (`gen_ai_request_model`, token counts, ...), attribute and resource-attribute lists, events and links
+- **Media references, not media**: a per-span `modality` column and a `media` list column. The bytes live in content-addressed blobs (`blobs/{project_hash}/{sha256}`)
+- **Per-chunk statistics**: Vortex zone maps (min/max, null counts) used to prune chunks during filtered scans
+- **Adaptive encodings**: a sampling (BtrBlocks-style) compressor picks encodings per column chunk, such as dictionary, run-end, frame-of-reference with FastLanes bit-packing, FSST for strings and ALP for floats
+- **Integrity metadata**: a metadata segment (`lmql.segment`) with the segment id, time bounds, project, column stats, a semantic checksum and a content checksum over every field. Corruption is reported as an error, never as wrong data
 
 ### Segment Layout
 
 ```
 ┌────────────────────────────────────┐
-│           Segment Header           │
-│  - Version, flags, row count       │
-│  - Column offsets and types        │
+│   Data segments (column chunks)    │
+│  trace_id | span_id | name | ...   │  <- ranged reads fetch only the
+│  start_time_ns | duration_ns | ... │     columns/chunks a scan needs
+│  attributes (list<struct>) | ...   │
 ├────────────────────────────────────┤
-│         Column: span_id            │
-│  - Compressed data pages           │
-│  - Page index                      │
+│   Zone maps (per-chunk statistics) │
 ├────────────────────────────────────┤
-│        Column: trace_id            │
-│  - Compressed data pages           │
-│  - Page index                      │
+│   Metadata segment "lmql.segment"  │
+│  - format_version = 2, id, project │
+│  - time bounds, stats, checksums   │
 ├────────────────────────────────────┤
-│       Column: start_time           │
-│  - Compressed data pages           │
-│  - Statistics (min, max)           │
-├────────────────────────────────────┤
-│       Column: duration_ms          │
-│  - Compressed data pages           │
-│  - Statistics (min, max)           │
-├────────────────────────────────────┤
-│         Column: name               │
-│  - Dictionary encoded              │
-│  - Bloom filter                    │
-├────────────────────────────────────┤
-│       Column: attributes           │
-│  - Nested structure                │
-│  - Per-key bloom filters           │
-├────────────────────────────────────┤
-│           Footer                   │
-│  - Column metadata                 │
-│  - Checksum                        │
+│   Footer: layout + dtype           │
+│   Postscript + "VTXF" magic        │
 └────────────────────────────────────┘
 ```
+
+A reader fetches the file tail (postscript and footer), then only the byte ranges of the projected columns in chunks that can match the filter. Queries push down a column projection and filters on time, project, span name, service and status; the query's own filter still runs afterwards, so pushdown never changes results.
+
+Legacy segments in format v1 (`.seg`, a single rkyv blob, millisecond timestamps) remain readable. Compaction always writes v2, and `lmql storage migrate` rewrites any remaining v1 segments.
 
 ## Partitioning
 
@@ -111,23 +98,31 @@ Object storage is the source of truth for persisted telemetry.
 ### Object Layout
 
 ```
-s3://bucket/
+bucket/
 ├── manifests/
-│   ├── current                    # Pointer to latest manifest
-│   ├── manifest-00001.json        # Snapshot manifests
-│   └── manifest-00002.json
+│   ├── CURRENT                       # Pointer to latest manifest version
+│   └── v0000000042.manifest          # Snapshot manifests (rkyv, format v2)
 ├── segments/
-│   ├── tenant-a/
-│   │   ├── 2024-01-15T00/
-│   │   │   ├── seg-0001.parquet
-│   │   │   └── seg-0002.parquet
-│   │   └── 2024-01-15T06/
-│   │       └── seg-0003.parquet
-│   └── tenant-b/
-│       └── ...
-└── wal/
-    └── pending/                   # Staged but not yet committed
+│   └── {project_hash}/               # first 8 bytes of sha256(project), hex
+│       └── YYYY/MM/DD/
+│           └── {segment_uuid}.vortex
+├── blobs/
+│   └── {project_hash}/{sha256}       # media payloads, content addressed
+├── archive/                          # retention: archived segments and blobs
+│   ├── segments/{project_hash}/...
+│   └── blobs/{project_hash}/...
+└── wal/                              # distributed hot WAL (if enabled)
 ```
+
+Project names never appear in object keys. Because every segment and blob of a project shares one prefix, archival and tenant deletion are prefix moves and deletes.
+
+### Tiers and Retention
+
+The manifest records a tier per segment: `hot` (queried by default) or `archive` (moved under `archive/`, optionally to a colder storage class such as `GLACIER_IR`; queries include it only when they opt in).
+
+A retention policy has `hot_days`, `archive_days` and `delete_after_days`, with a default and per-project overrides. `lmql storage retention apply [--dry-run]` archives and deletes segments accordingly, and moves or deletes the media blobs those segments referenced. Blobs still referenced by a remaining segment are kept. Every action is listed in an audit report.
+
+`lmql storage delete-project <project> [--dry-run]` removes a project's segments (both tiers), manifest entries, blobs and index entries.
 
 ### Manifest Protocol
 
@@ -178,10 +173,11 @@ Benefits:
 
 ```
 1. Segment builder collects spans from WAL
+   (inline media above 64 KiB was already moved to blob storage at ingest)
 2. When threshold reached (size or time):
-   a. Sort by partition key
-   b. Encode columns with compression
-   c. Generate statistics and bloom filters
+   a. Split by project (one segment per project)
+   b. Sort by (project, start_time)
+   c. Encode as a Vortex file (adaptive columnar encodings + zone maps)
 3. Write segment to object storage
 4. Update manifest (atomic commit)
 5. Update bf-tree indexes
@@ -198,9 +194,9 @@ Data is acknowledged only after:
 
 Background compaction maintains optimal segment sizes:
 
-1. Identify small segments in same partition
-2. Read and merge into larger segment
-3. Write new segment to object storage
+1. Identify small segments in same partition (time bucket, project, tier)
+2. Read (v1 or v2) and merge into larger segment, one per project
+3. Write new segment to object storage (always format v2)
 4. Update manifest atomically
 5. Schedule old segments for garbage collection
 
