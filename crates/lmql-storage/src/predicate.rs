@@ -744,10 +744,7 @@ impl AttrMatch {
 
     /// "Some list element has this key and satisfies `test`", false (not
     /// null) for spans without attributes.
-    fn any_element(
-        &self,
-        test: &ElementTest,
-    ) -> Option<Expression> {
+    fn any_element(&self, test: &ElementTest) -> Option<Expression> {
         let item = var("a");
         let field = |name: &str| get_item(name, item.clone());
         let element = and(eq(field("key"), lit(self.key.as_str())), test(&field)?);

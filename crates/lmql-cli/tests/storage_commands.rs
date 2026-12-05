@@ -101,7 +101,11 @@ async fn storage_commands_end_to_end() {
         "{}",
         out
     );
-    assert!(!out.contains("lack v2 range or footer checksums"), "{}", out);
+    assert!(
+        !out.contains("lack v2 range or footer checksums"),
+        "{}",
+        out
+    );
 
     // Every file now has range and footer checksums.
     let (ok, out) = lmql(&["storage", "migrate", "--checksums", "-d", dir]);
