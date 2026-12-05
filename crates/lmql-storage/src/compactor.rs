@@ -303,9 +303,13 @@ impl Compactor {
         let added = new_entries.clone();
         let commit = self
             .manifest
-            .commit_edit(move |m| {
+            .try_commit_edit(|m| {
+                // Inputs removed meanwhile (retention, another compactor):
+                // committing would resurrect their spans.
+                crate::manifest::require_present(m, &source_ids)?;
                 m.remove_segments_by_id(&source_ids);
-                m.add_segments(added);
+                m.add_segments(added.clone());
+                Ok(())
             })
             .await;
         if let Err(e) = commit {

@@ -617,10 +617,11 @@ async fn migrate_one(
     let commit_entries = new_entries.clone();
     let commit = manifest
         .commit_edit(|m| {
+            replaced = false;
             let entries = m.entries_mut();
             if let Some(pos) = entries.iter().position(|e| e.id == old_id) {
                 entries.remove(pos);
-                entries.extend(commit_entries);
+                entries.extend(commit_entries.iter().cloned());
                 replaced = true;
             }
         })

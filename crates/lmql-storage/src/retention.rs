@@ -570,7 +570,7 @@ pub async fn delete_project(
         .commit_edit(|m| {
             let entries = m.entries_mut();
             entries.retain(|e| !removed.contains(&e.id));
-            entries.extend(new_entries);
+            entries.extend(new_entries.iter().cloned());
         })
         .await;
     if let Err(e) = commit {

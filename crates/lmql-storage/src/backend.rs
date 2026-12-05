@@ -16,6 +16,21 @@ pub trait ObjectStorage: Send + Sync {
     /// Put an object
     async fn put(&self, key: &str, data: Bytes) -> Result<()>;
 
+    /// Create an object only if no object exists under `key`.
+    ///
+    /// Returns `Ok(true)` when this call created the object and `Ok(false)`
+    /// when an object already existed (and was left untouched). The check and
+    /// the write are one atomic step, also across processes and hosts: it is
+    /// the primitive behind manifest commits and maintenance leases. Backends
+    /// that cannot do this atomically must return an error, never emulate it.
+    async fn put_if_absent(&self, key: &str, data: Bytes) -> Result<bool> {
+        let _ = (key, data);
+        Err(Error::ObjectStorageError {
+            message: "conditional writes (create-if-absent) are not supported by this backend"
+                .into(),
+        })
+    }
+
     /// Get an object
     async fn get(&self, key: &str) -> Result<Bytes>;
 
@@ -113,7 +128,15 @@ fn not_found(key: &str, e: std::io::Error) -> Error {
     }
 }
 
+/// Directory (under the root) for temporary files of atomic writes. It is
+/// not part of the key space: `list` skips it.
+const LOCAL_TMP_DIR: &str = ".lmql-tmp";
+
 /// Local filesystem backend
+///
+/// Writes are atomic: data goes to a temporary file that is then renamed
+/// (`put`) or hard-linked (`put_if_absent`, which fails if the target
+/// exists) into place, so readers never see a partial object.
 pub struct LocalFsBackend {
     root: PathBuf,
 }
@@ -128,6 +151,18 @@ impl LocalFsBackend {
 
     fn key_to_path(&self, key: &str) -> PathBuf {
         self.root.join(key)
+    }
+
+    /// Write `data` to a fresh temporary file on the same filesystem, so it
+    /// can be published atomically with `rename` or `hard_link`.
+    async fn write_temp(&self, data: &[u8]) -> Result<PathBuf> {
+        let dir = self.root.join(LOCAL_TMP_DIR);
+        fs::create_dir_all(&dir).await?;
+        let tmp = dir.join(uuid::Uuid::new_v4().to_string());
+        let mut file = fs::File::create(&tmp).await?;
+        tokio::io::AsyncWriteExt::write_all(&mut file, data).await?;
+        file.sync_all().await?;
+        Ok(tmp)
     }
 }
 
@@ -146,9 +181,30 @@ impl ObjectStorage for LocalFsBackend {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).await?;
         }
-        fs::write(&path, &data).await?;
+        let tmp = self.write_temp(&data).await?;
+        if let Err(e) = fs::rename(&tmp, &path).await {
+            let _ = fs::remove_file(&tmp).await;
+            return Err(e.into());
+        }
         tracing::debug!("wrote {} bytes to {}", data.len(), path.display());
         Ok(())
+    }
+
+    async fn put_if_absent(&self, key: &str, data: Bytes) -> Result<bool> {
+        let path = self.key_to_path(key);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+        let tmp = self.write_temp(&data).await?;
+        // link(2) fails with EEXIST if the target exists: an atomic
+        // create-if-absent that also publishes complete contents.
+        let linked = fs::hard_link(&tmp, &path).await;
+        let _ = fs::remove_file(&tmp).await;
+        match linked {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     #[instrument(skip(self), fields(key = %key))]
@@ -211,6 +267,9 @@ impl ObjectStorage for LocalFsBackend {
                     .map(|c| c.as_os_str().to_string_lossy())
                     .collect::<Vec<_>>()
                     .join("/");
+                if key == LOCAL_TMP_DIR {
+                    continue;
+                }
                 if entry.file_type().await?.is_dir() {
                     // Descend only into directories that can hold matches.
                     let dir_key = format!("{}/", key);
@@ -307,6 +366,17 @@ impl ObjectStorage for MemoryBackend {
         self.data.write().unwrap().insert(key.to_string(), data);
         self.touch(key);
         Ok(())
+    }
+
+    async fn put_if_absent(&self, key: &str, data: Bytes) -> Result<bool> {
+        let mut map = self.data.write().unwrap();
+        if map.contains_key(key) {
+            return Ok(false);
+        }
+        map.insert(key.to_string(), data);
+        drop(map);
+        self.touch(key);
+        Ok(true)
     }
 
     async fn last_modified(&self, key: &str) -> Result<Option<DateTime<Utc>>> {

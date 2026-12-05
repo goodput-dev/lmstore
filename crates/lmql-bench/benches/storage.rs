@@ -369,6 +369,9 @@ mod formats {
         async fn put(&self, key: &str, data: Bytes) -> lmql_core::Result<()> {
             self.inner.put(key, data).await
         }
+        async fn put_if_absent(&self, key: &str, data: Bytes) -> lmql_core::Result<bool> {
+            self.inner.put_if_absent(key, data).await
+        }
         async fn get(&self, key: &str) -> lmql_core::Result<Bytes> {
             let data = self.inner.get(key).await?;
             self.record(data.len());

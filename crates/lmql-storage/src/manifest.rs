@@ -681,6 +681,22 @@ impl Manifest {
     }
 }
 
+/// Fewest manifest versions `cleanup_old_versions` keeps.
+pub const MIN_KEPT_VERSIONS: usize = 16;
+
+/// How often a commit retries after losing the race for a version.
+const MAX_COMMIT_ATTEMPTS: usize = 64;
+
+/// Fail with [`Error::Conflict`] unless every id is in the manifest.
+pub fn require_present(manifest: &Manifest, ids: &[SegmentId]) -> Result<()> {
+    if let Some(missing) = ids.iter().find(|id| manifest.find_segment(**id).is_none()) {
+        return Err(Error::Conflict {
+            reason: format!("segment {} is no longer in the manifest", missing),
+        });
+    }
+    Ok(())
+}
+
 /// Manages manifest operations with atomic commits
 pub struct ManifestManager {
     storage: Arc<dyn ObjectStorage>,
@@ -697,28 +713,48 @@ impl ManifestManager {
         })
     }
 
-    /// Load the latest manifest from storage
+    /// Load the latest committed manifest from storage.
+    ///
+    /// A version is committed once its `manifests/v{N}.manifest` object
+    /// exists (written with a create-if-absent, see [`Self::try_commit_edit`]);
+    /// `CURRENT` is only a hint that may lag behind, so the newest version is
+    /// found by probing forward from it.
     async fn load_latest(storage: &dyn ObjectStorage) -> Result<Manifest> {
-        // Try to read CURRENT pointer
+        let mut version = Self::current_hint(storage).await?;
+        while storage.exists(&Manifest::version_key(version + 1)).await? {
+            version += 1;
+        }
+        if version == 0 {
+            return Ok(Manifest::new());
+        }
+        match storage.get(&Manifest::version_key(version)).await {
+            Ok(data) => Manifest::deserialize(&data),
+            Err(Error::SegmentNotFound { .. }) => {
+                // The hinted version was cleaned up: use the newest one left.
+                let newest = Self::list_versions_in(storage).await?.into_iter().max();
+                match newest {
+                    Some(v) => {
+                        Manifest::deserialize(&storage.get(&Manifest::version_key(v)).await?)
+                    }
+                    None => Ok(Manifest::new()),
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The version `CURRENT` points to (0 if none).
+    async fn current_hint(storage: &dyn ObjectStorage) -> Result<u64> {
         match storage.get(&Manifest::current_key()).await {
             Ok(current_data) => {
-                // Parse version from CURRENT
                 let version_str = String::from_utf8(current_data.to_vec())
                     .map_err(|e| Error::Serialization(e.to_string()))?;
-                let version: u64 = version_str
+                version_str
                     .trim()
-                    .parse()
-                    .map_err(|e: std::num::ParseIntError| Error::Serialization(e.to_string()))?;
-
-                // Load that version
-                let version_key = Manifest::version_key(version);
-                let manifest_data = storage.get(&version_key).await?;
-                Manifest::deserialize(&manifest_data)
+                    .parse::<u64>()
+                    .map_err(|e| Error::Serialization(e.to_string()))
             }
-            Err(Error::SegmentNotFound { .. }) => {
-                // No manifest exists yet, create empty
-                Ok(Manifest::new())
-            }
+            Err(Error::SegmentNotFound { .. }) => Ok(0),
             Err(e) => Err(e),
         }
     }
@@ -728,86 +764,25 @@ impl ManifestManager {
         self.current.read().await
     }
 
-    /// Commit a new segment atomically
-    ///
-    /// This performs:
-    /// 1. Write new manifest version to storage
-    /// 2. Update CURRENT pointer
-    /// 3. Update in-memory state
-    ///
-    /// Uses COW - the clone is O(1) as it only clones the Arc pointer
+    /// Commit a new segment atomically.
     pub async fn commit_segment(&self, entry: SegmentEntry) -> Result<u64> {
-        let mut manifest = self.current.write().await;
-
-        // Create new manifest version (COW - cheap Arc clone)
-        let new_version = manifest.version + 1;
-        let mut new_manifest = manifest.clone();
-        new_manifest.version = new_version;
-        new_manifest.created_at = Utc::now();
-        new_manifest.add_segment(entry);
-
-        // Serialize new manifest
-        let manifest_data = new_manifest.serialize()?;
-
-        // Write new manifest version (step 1)
-        let version_key = Manifest::version_key(new_version);
-        self.storage
-            .put(&version_key, bytes::Bytes::from(manifest_data))
-            .await?;
-
-        // Update CURRENT pointer (step 2)
-        // This is the commit point - if this succeeds, the commit is durable
-        self.storage
-            .put(
-                &Manifest::current_key(),
-                bytes::Bytes::from(new_version.to_string()),
-            )
-            .await?;
-
-        // Update in-memory state (step 3)
-        *manifest = new_manifest;
-
-        Ok(new_version)
+        self.commit_with(|m| {
+            m.add_segment(entry.clone());
+            Ok(())
+        })
+        .await
     }
 
-    /// Commit multiple segments atomically
-    ///
-    /// Uses COW for efficient manifest updates
+    /// Commit multiple segments atomically.
     pub async fn commit_segments(&self, entries: Vec<SegmentEntry>) -> Result<u64> {
         if entries.is_empty() {
             return Ok(self.current.read().await.version);
         }
-
-        let mut manifest = self.current.write().await;
-
-        // Create new manifest version (COW - cheap Arc clone)
-        let new_version = manifest.version + 1;
-        let mut new_manifest = manifest.clone();
-        new_manifest.version = new_version;
-        new_manifest.created_at = Utc::now();
-        new_manifest.add_segments(entries);
-
-        // Serialize new manifest
-        let manifest_data = new_manifest.serialize()?;
-
-        // Write new manifest version
-        let version_key = Manifest::version_key(new_version);
-        self.storage
-            .put(&version_key, bytes::Bytes::from(manifest_data))
-            .await?;
-
-        // Update CURRENT pointer (commit point)
-        self.storage
-            .put(
-                &Manifest::current_key(),
-                bytes::Bytes::from(new_version.to_string()),
-            )
-            .await?;
-
-        // Update in-memory state
-        *manifest = new_manifest;
-
-        Ok(new_version)
+        self.commit_with(|m| {
+            m.add_segments(entries.clone());
+            Ok(())
+        })
+        .await
     }
 
     /// Remove segments from the manifest (for compaction/deletion)
@@ -815,116 +790,117 @@ impl ManifestManager {
         if segment_ids.is_empty() {
             return Ok(self.current.read().await.version);
         }
-
-        let mut manifest = self.current.write().await;
-
-        // Create new manifest version (COW - cheap Arc clone)
-        let new_version = manifest.version + 1;
-        let mut new_manifest = manifest.clone();
-        new_manifest.version = new_version;
-        new_manifest.created_at = Utc::now();
-        new_manifest.remove_segments_by_id(segment_ids);
-
-        // Serialize new manifest
-        let manifest_data = new_manifest.serialize()?;
-
-        // Write new manifest version
-        let version_key = Manifest::version_key(new_version);
-        self.storage
-            .put(&version_key, bytes::Bytes::from(manifest_data))
-            .await?;
-
-        // Update CURRENT pointer (commit point)
-        self.storage
-            .put(
-                &Manifest::current_key(),
-                bytes::Bytes::from(new_version.to_string()),
-            )
-            .await?;
-
-        // Update in-memory state
-        *manifest = new_manifest;
-
-        Ok(new_version)
+        self.commit_with(|m| {
+            m.remove_segments_by_id(segment_ids);
+            Ok(())
+        })
+        .await
     }
 
     /// Atomic compaction commit: add new segment and remove old ones in a single version
     ///
-    /// This is used by the compactor to atomically replace multiple source segments
-    /// with a single merged segment.
+    /// Fails with [`Error::Conflict`] (committing nothing) if any source
+    /// segment is no longer in the manifest, e.g. removed by retention.
     pub async fn commit_compaction(
         &self,
         new_segment: SegmentEntry,
         removed_segment_ids: Vec<SegmentId>,
     ) -> Result<u64> {
-        let mut manifest = self.current.write().await;
-
-        // Create new manifest version (COW - cheap Arc clone)
-        let new_version = manifest.version + 1;
-        let mut new_manifest = manifest.clone();
-        new_manifest.version = new_version;
-        new_manifest.created_at = Utc::now();
-
-        // Remove old segments (rebuilds indexes)
-        new_manifest.remove_segments_by_id(&removed_segment_ids);
-
-        // Add new merged segment (updates indexes)
-        new_manifest.add_segment(new_segment);
-
-        // Serialize new manifest
-        let manifest_data = new_manifest.serialize()?;
-
-        // Write new manifest version
-        let version_key = Manifest::version_key(new_version);
-        self.storage
-            .put(&version_key, bytes::Bytes::from(manifest_data))
-            .await?;
-
-        // Update CURRENT pointer (commit point)
-        self.storage
-            .put(
-                &Manifest::current_key(),
-                bytes::Bytes::from(new_version.to_string()),
-            )
-            .await?;
-
-        // Update in-memory state
-        *manifest = new_manifest;
-
-        Ok(new_version)
+        self.commit_with(|m| {
+            require_present(m, &removed_segment_ids)?;
+            m.remove_segments_by_id(&removed_segment_ids);
+            m.add_segment(new_segment.clone());
+            Ok(())
+        })
+        .await
     }
 
     /// Apply an arbitrary edit atomically as one new manifest version.
     ///
     /// Used by retention (tier changes, removals), project deletion and
-    /// migration (replace entries). Returns the new version.
-    pub async fn commit_edit<F>(&self, edit: F) -> Result<u64>
+    /// migration (replace entries). Returns the new version. The edit may run
+    /// more than once: if another writer commits first, it is applied again
+    /// to the newer manifest (see [`Self::try_commit_edit`]).
+    pub async fn commit_edit<F>(&self, mut edit: F) -> Result<u64>
     where
-        F: FnOnce(&mut Manifest),
+        F: FnMut(&mut Manifest),
+    {
+        self.try_commit_edit(|m| {
+            edit(m);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Like [`Self::commit_edit`], but the edit can refuse (for example
+    /// because an entry it depends on was removed concurrently); its error is
+    /// returned and nothing is committed.
+    ///
+    /// Commits are optimistic and safe with any number of writers, in this
+    /// process or others: version `N + 1` is created with
+    /// [`ObjectStorage::put_if_absent`], so exactly one writer wins it. A
+    /// writer that loses reloads the newest manifest and applies its edit
+    /// again, so no commit is ever lost or overwritten.
+    pub async fn try_commit_edit<F>(&self, mut edit: F) -> Result<u64>
+    where
+        F: FnMut(&mut Manifest) -> Result<()>,
+    {
+        self.commit_with(|m| {
+            edit(m)?;
+            m.rebuild_indexes();
+            Ok(())
+        })
+        .await
+    }
+
+    async fn commit_with<F>(&self, mut edit: F) -> Result<u64>
+    where
+        F: FnMut(&mut Manifest) -> Result<()>,
     {
         let mut manifest = self.current.write().await;
-        let new_version = manifest.version + 1;
-        let mut new_manifest = manifest.clone();
-        new_manifest.version = new_version;
-        new_manifest.created_at = Utc::now();
-        edit(&mut new_manifest);
-        new_manifest.rebuild_indexes();
+        // A long-lived manager may be far behind other writers; versions that
+        // old can already be cleaned up (so creating one would "succeed"), so
+        // catch up first. `CURRENT` lags the newest version by at most the
+        // commits in flight, far less than the versions cleanup keeps.
+        if Self::current_hint(&*self.storage).await? > manifest.version {
+            *manifest = Self::load_latest(&*self.storage).await?;
+        }
+        for _ in 0..MAX_COMMIT_ATTEMPTS {
+            let new_version = manifest.version + 1;
+            let mut new_manifest = manifest.clone();
+            new_manifest.version = new_version;
+            new_manifest.created_at = Utc::now();
+            edit(&mut new_manifest)?;
 
-        let manifest_data = new_manifest.serialize()?;
-        self.storage
-            .put(
-                &Manifest::version_key(new_version),
-                bytes::Bytes::from(manifest_data),
-            )
-            .await?;
-        self.storage
-            .put(
-                &Manifest::current_key(),
-                bytes::Bytes::from(new_version.to_string()),
-            )
-            .await?;
-        *manifest = new_manifest;
-        Ok(new_version)
+            let manifest_data = new_manifest.serialize()?;
+            let created = self
+                .storage
+                .put_if_absent(
+                    &Manifest::version_key(new_version),
+                    bytes::Bytes::from(manifest_data),
+                )
+                .await?;
+            if created {
+                // The version object is the commit point; CURRENT is a hint
+                // for readers (they probe forward from it).
+                self.storage
+                    .put(
+                        &Manifest::current_key(),
+                        bytes::Bytes::from(new_version.to_string()),
+                    )
+                    .await?;
+                *manifest = new_manifest;
+                return Ok(new_version);
+            }
+            // Another writer committed this version: start from its state.
+            *manifest = Self::load_latest(&*self.storage).await?;
+        }
+        Err(Error::Conflict {
+            reason: format!(
+                "manifest commit lost {} races in a row to other writers",
+                MAX_COMMIT_ATTEMPTS
+            ),
+        })
     }
 
     /// Reload the manifest from storage (picks up commits by other processes).
@@ -936,7 +912,11 @@ impl ManifestManager {
 
     /// List all manifest versions (for debugging/cleanup)
     pub async fn list_versions(&self) -> Result<Vec<u64>> {
-        let keys = self.storage.list("manifests/v").await?;
+        Self::list_versions_in(&*self.storage).await
+    }
+
+    async fn list_versions_in(storage: &dyn ObjectStorage) -> Result<Vec<u64>> {
+        let keys = storage.list("manifests/v").await?;
         let mut versions = Vec::new();
 
         for key in keys {
@@ -955,7 +935,12 @@ impl ManifestManager {
     }
 
     /// Clean up old manifest versions, keeping only the last N
+    ///
+    /// At least [`MIN_KEPT_VERSIONS`] are kept whatever `keep_count` says:
+    /// commits detect lagging writers through `CURRENT`, which may trail the
+    /// newest version by the commits in flight.
     pub async fn cleanup_old_versions(&self, keep_count: usize) -> Result<usize> {
+        let keep_count = keep_count.max(MIN_KEPT_VERSIONS);
         let versions = self.list_versions().await?;
 
         if versions.len() <= keep_count {
@@ -1136,6 +1121,90 @@ mod tests {
         let manifest = manager.current().await;
         assert_eq!(manifest.version, 0);
         assert!(manifest.segments().is_empty());
+    }
+
+    /// Several managers (as in several processes) committing at once: every
+    /// commit lands, none overwrites another.
+    async fn concurrent_writers(storage: Arc<dyn ObjectStorage>) {
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let mgr = Arc::new(ManifestManager::new(storage.clone()).await.unwrap());
+            tasks.push(tokio::spawn(async move {
+                let mut ids = Vec::new();
+                for _ in 0..10 {
+                    let id = SegmentId::new();
+                    mgr.commit_segment(create_test_entry(id)).await.unwrap();
+                    ids.push(id);
+                }
+                ids
+            }));
+        }
+        let mut all = Vec::new();
+        for t in tasks {
+            all.extend(t.await.unwrap());
+        }
+        let reader = ManifestManager::new(storage).await.unwrap();
+        let m = reader.current().await;
+        assert_eq!(m.version, 40);
+        for id in all {
+            assert!(m.find_segment(id).is_some(), "commit of {} was lost", id);
+        }
+    }
+
+    #[tokio::test]
+    async fn manifest_commits_from_many_writers_memory() {
+        concurrent_writers(Arc::new(MemoryBackend::new())).await;
+    }
+
+    #[tokio::test]
+    async fn manifest_commits_from_many_writers_local_fs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        concurrent_writers(Arc::new(
+            crate::backend::LocalFsBackend::new(dir.path())
+                .await
+                .unwrap(),
+        ))
+        .await;
+    }
+
+    #[tokio::test]
+    async fn stale_writer_catches_up_after_cleanup() {
+        let storage: Arc<dyn ObjectStorage> = Arc::new(MemoryBackend::new());
+        let stale = ManifestManager::new(storage.clone()).await.unwrap();
+        stale
+            .commit_segment(create_test_entry(SegmentId::new()))
+            .await
+            .unwrap();
+        let busy = ManifestManager::new(storage.clone()).await.unwrap();
+        for _ in 0..40 {
+            busy.commit_segment(create_test_entry(SegmentId::new()))
+                .await
+                .unwrap();
+        }
+        busy.cleanup_old_versions(1).await.unwrap();
+        // Version 2 was cleaned up; the stale writer must not recreate it.
+        stale
+            .commit_segment(create_test_entry(SegmentId::new()))
+            .await
+            .unwrap();
+        let m = ManifestManager::new(storage).await.unwrap();
+        assert_eq!(m.current().await.version, 42);
+        assert_eq!(m.current().await.segment_count(), 42);
+    }
+
+    #[tokio::test]
+    async fn compaction_commit_refuses_removed_inputs() {
+        let storage: Arc<dyn ObjectStorage> = Arc::new(MemoryBackend::new());
+        let a = ManifestManager::new(storage.clone()).await.unwrap();
+        let id = SegmentId::new();
+        a.commit_segment(create_test_entry(id)).await.unwrap();
+        let b = ManifestManager::new(storage.clone()).await.unwrap();
+        b.remove_segments(&[id]).await.unwrap();
+        let err = a
+            .commit_compaction(create_test_entry(SegmentId::new()), vec![id])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Conflict { .. }), "{}", err);
     }
 
     #[tokio::test]

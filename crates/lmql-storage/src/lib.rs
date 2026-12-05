@@ -12,6 +12,7 @@ pub mod background;
 pub mod blobs;
 pub mod columnar;
 pub mod compactor;
+pub mod lease;
 pub mod lifecycle;
 pub mod manifest;
 pub mod media;

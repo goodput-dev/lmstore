@@ -316,7 +316,7 @@ async fn crash_after_commit_is_completed() {
         .manifest
         .commit_edit(move |m| {
             m.remove_segments_by_id(&old_ids);
-            m.add_segments(vec![new_entry]);
+            m.add_segments(vec![new_entry.clone()]);
         })
         .await
         .unwrap();

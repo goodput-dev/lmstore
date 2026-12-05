@@ -98,6 +98,11 @@ pub enum Error {
 
     #[error("Serialization error: {0}")]
     Serialization(String),
+
+    /// A concurrent writer changed state this operation depended on (for
+    /// example compaction inputs removed by retention); nothing was committed.
+    #[error("E_STORAGE_005: Concurrent modification: {reason}")]
+    Conflict { reason: String },
 }
 
 impl Error {
@@ -118,6 +123,7 @@ impl Error {
             Error::SegmentCorrupted { .. } => "E_STORAGE_002",
             Error::ObjectStorageError { .. } => "E_STORAGE_003",
             Error::IoError(_) => "E_STORAGE_004",
+            Error::Conflict { .. } => "E_STORAGE_005",
             Error::IndexCorrupted { .. } => "E_INDEX_001",
             Error::IndexRecoveryFailed { .. } => "E_INDEX_002",
             Error::InvalidSpan { .. } => "E_INGEST_001",

@@ -158,6 +158,25 @@ impl super::ObjectStorage for S3Backend {
         Ok(())
     }
 
+    /// `PutMode::Create` (`If-None-Match: *`), supported by AWS S3, MinIO
+    /// and R2.
+    async fn put_if_absent(&self, key: &str, data: Bytes) -> Result<bool> {
+        let opts = PutOptions {
+            mode: object_store::PutMode::Create,
+            ..Default::default()
+        };
+        match self
+            .store
+            .put_opts(&Path::from(key), PutPayload::from_bytes(data), opts)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(object_store::Error::AlreadyExists { .. })
+            | Err(object_store::Error::Precondition { .. }) => Ok(false),
+            Err(e) => Err(Error::IoError(std::io::Error::other(e))),
+        }
+    }
+
     #[instrument(skip(self), fields(key = %key))]
     async fn get(&self, key: &str) -> Result<Bytes> {
         let path = Path::from(key);
