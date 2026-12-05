@@ -83,18 +83,27 @@ Cost estimation SHOULD include:
 
 ### 4.7 Segment format measurements
 
-`cargo bench -p lmql-bench --bench storage` (criterion, warm-up 1 s, measurement 5 s), 10,000 datagen spans in one project (3-10 attributes each, events, half with GenAI model/token attributes). Run on an Intel i9-12950HX (24 threads), rustc 1.97.1, with release profile overrides `CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` (the workspace default is fat LTO with 1 codegen unit). Data held in memory; no network.
+`cargo bench -p lmql-bench --bench storage` (criterion, warm-up 1 s, measurement 5 s), 10,000 datagen spans in one project (3-10 attributes each, events, half with GenAI model/token attributes). Run on an Intel i9-12950HX (24 threads), rustc 1.97.1, with release profile overrides `CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` (the workspace default is fat LTO with 1 codegen unit). The S3 rows use a local MinIO container (`LMQL_S3_ENDPOINT`, `LMQL_S3_BUCKET`, `LMQL_S3_ACCESS_KEY`, `LMQL_S3_SECRET_KEY`; the MinIO benches skip without them).
 
-| | v1 (rkyv) | v2 (Vortex) | Parquet (zstd, reference) |
-|---|---|---|---|
-| Size | 6,161,376 B | 829,391 B (7.4x smaller than v1, 9% smaller than Parquet) | 913,230 B |
-| Encode (median) | 24.1 ms | 143.4 ms | 64.2 ms |
-| Full decode to spans (median) | 31.6 ms | 54.0 ms | 37.6 ms |
-| Filtered, projected scan (median) | 30.8 ms | 2.40 ms (in memory), 2.30 ms (ranged reads from object storage) | 5.21 ms |
+This run (December 2026) was made on the quietest machine available: load average 5-8 on 24 hardware threads from unrelated processes (an earlier run in this section was made under a load average of about 40). Two runs of the scan group agree within 6%.
 
-This run (December 2026) was made on a shared machine under a load average of about 40 on 24 hardware threads, so absolute times are noisier and somewhat higher than an idle run; compare formats within the run. The previous run (idle machine, before range checksums and payload compression) measured 1,221,727 B for v2 against 894,505 B for Parquet, 162.3 ms encode, 57.0 ms decode, and 2.39 ms / 2.09 ms scans.
+| | v1 (rkyv) | v2 (Vortex) | v2 without checksums | Parquet (zstd, reference) |
+|---|---|---|---|---|
+| Size | 6,161,376 B | 829,655 B | 824,311 B | 903,914 B |
+| Encode (median) | 10.2 ms | 61.8 ms | 62.6 ms | 27.6 ms |
+| Full decode to spans (median) | 12.0 ms | 21.9 ms | 22.1 ms | 15.5 ms |
+| Filtered, projected scan, in memory | 12.4-12.9 ms | 0.72-0.75 ms | 0.65-0.69 ms | 1.95-2.20 ms |
+| Same scan, ranged reads from an in-memory object store (size from a `size` call) | | 0.77-0.78 ms | | |
+| Same scan, ranged reads, size and footer checksum from the manifest | | 0.81 ms | 0.79 ms | |
+| Same scan against MinIO (ranged reads over HTTP) | | 4.04-4.23 ms | 3.09-3.25 ms | |
 
-v2 files now carry range checksums (verified on every read, including the ranged scan) and use the compact BtrBlocks profile (zstd strings) for the payload columns `attributes`, `resource_attributes`, `events`, `links` and `media` (`segment::SEGMENT_COMPRESSION`). Profiling by column (`cargo run --release -p lmql-bench --example segment_profile`) showed the attribute lists at 809,688 B of the 1.22 MB file (Parquet: 508,382 B for the same column) and the JSON events at 42,512 B (Parquet: 14,734 B); with the compact profile the attribute column is about 438,000 B. Writer variants measured on the same data:
+S3 primitives against the same MinIO: put 1 KB 5.7 ms, put 1 MB 12.1 ms, get 1 KB 0.49 ms, get 1 MB 1.24 ms, list of 100 objects 2.5 ms.
+
+**What checksums cost.** "Without checksums" is the same file written without the checksum table (`Segment::serialize_without_checksums`, the format of older v2 files) and read without the footer checksum. The table and footer region add 5,344-5,504 B (0.7%) to the file. Encode and full decode are unchanged within noise (the content checksum, which both variants compute, dominates). The in-memory scan pays 6-10% for verifying the ranges it reads; the manifest-driven ranged scan 2%. Against MinIO the difference is about 1 ms, and it is one request, not CPU: the scan fetches 390,863 B in 3 requests with checksums and 388,715 B in 2 without; the third request is the checksum table, which lies outside the ranges Vortex reads. At about 1 ms per small GET, that request is the whole difference.
+
+**The 2.09 ms question.** The previous idle run (before range checksums and payload compression) measured 2.39 ms in memory and 2.09 ms ranged; the loaded run after them measured 2.40 and 2.30 ms, which left open whether checksums slowed ranged scans by 10%. They do not: on the quiet machine the ranged scan is 0.77-0.81 ms with checksums against 0.79 ms without, both read paths are within 10% of each other, and today's absolute times are about 3x lower than either earlier run. The earlier differences were machine load. The absolute drop since the first run comes from the changes between them (integer id columns, complete scan pushdown, compact payload compression) and from the quiet machine; compare rows within one run.
+
+v2 files carry range checksums (verified on every read, including the ranged scan) and a footer checksum recorded in the manifest (verified before Vortex parses the footer), and use the compact BtrBlocks profile (zstd strings) for the payload columns `attributes`, `resource_attributes`, `events`, `links` and `media` (`segment::SEGMENT_COMPRESSION`). Profiling by column (`cargo run --release -p lmql-bench --example segment_profile`) showed the attribute lists at 809,688 B of the 1.22 MB file before that change (Parquet: 508,382 B for the same column) and the JSON events at 42,512 B (Parquet: 14,734 B); with the compact profile the attribute column is about 438,000 B. Writer variants measured on the same data (loaded machine, same-run A/B):
 
 | Variant | File size | Filtered scan (same-run A/B, loaded machine) |
 |---|---|---|
@@ -104,19 +113,56 @@ v2 files now carry range checksums (verified on every read, including the ranged
 | Compact everywhere, sorted by `(project, trace_id, start_time)` | 711,012 B | not timed (rejected: weakens start-time pruning inside files) |
 | Compact everywhere, 16,384-row blocks | 735,336 B | not timed (0.7% smaller; coarser zone maps) |
 
-The chosen variant fetches the same bytes for the scan as the default profile (390,639 vs 390,403 B in 3 requests; the share of the file is higher only because the file is smaller). Its scan times overlap the default profile's under this load; the ranged scan's median over the A/B runs was about 8% higher and the in-memory one about 10% lower, which is within the run-to-run spread here. Encode got faster (143 ms vs 162 ms) and decode stayed level.
-
-Filtered scan: `name = <frequent name> AND start_time >= median`, projected to the core columns, 94 matching rows; all three formats return the same rows. The object size comes from a `size` call here, while query scans take it from the manifest and skip that request. The v1 path must fetch and decode the whole object. The Parquet path uses projection only (no row-group pruning or row filter), decoding projected rows and filtering them.
+Filtered scan: `name = <frequent name> AND start_time >= median`, projected to the core columns, 94 matching rows; all formats return the same rows. The v1 path must fetch and decode the whole object. The Parquet path uses projection only (no row-group pruning or row filter), decoding projected rows and filtering them. The ranged v2 scan reads 47.6% of the file.
 
 Reading the numbers:
 - v2 encode is about 6x slower than v1 and 2.2x slower than Parquet. It includes Vortex's sampling compressor, the content checksum, the range checksums and the Arrow conversion. Encoding runs once per segment in background flush/compaction, off the query path.
 - Full decode includes both checksum verifications for v2 (semantic + content checksum over every field) plus the range checksums and the integer-to-binary id conversion; the v1 and Parquet decodes verify less (v1 semantic checksum only, Parquet none).
-- The scan is the query path: v2 is about 13x faster than v1 and about 2.2x faster than the projection-only Parquet reference here, and reads under half of the bytes.
-- The earlier size gap (Parquet 27% smaller) came from the attribute lists and the JSON columns, which the default BtrBlocks profile does not zstd-compress. Random 64-bit ids remain incompressible in both formats.
-- Segment pruning by manifest stats and the trace index is not in this single-segment benchmark; its effect is checked for correctness in `pushdown_equivalence.rs` but not timed.
+- The scan is the query path: v2 is about 17x faster than v1 and 2.6-3x faster than the projection-only Parquet reference here, and reads under half of the bytes.
+- Over S3 the scan is bound by requests, not bytes or CPU: 3 GETs of a 390 KB total take about 4 ms against a local MinIO, of which decoding is under 1 ms.
+- Segment pruning by manifest stats (including the attribute value statistics) and the trace index is not in this single-segment benchmark; its effect is checked for correctness in `pushdown_equivalence.rs` (`manifest_value_stats_prune_segments`), and the load test below exercises it end to end.
 
-Not measured: S3/MinIO latency (the MinIO backend benches skip when `LMQL_MINIO_*` is not reachable; none was available), cold-cache runs, and multi-segment end-to-end query latency.
+Not measured: cold-cache runs, and multi-segment end-to-end query latency outside the load test.
 
+### 4.8 Load test (two servers, shared bucket)
+
+`cargo run --release -p lmql-bench --example goodput_load` (env: `LMQL_LOAD_S3_ENDPOINT`, `LMQL_LOAD_BUCKET` (an empty bucket), `LMQL_LOAD_S3_ACCESS_KEY`, `LMQL_LOAD_S3_SECRET_KEY`, `LMQL_LOAD_REDIS`, `LMQL_LOAD_SECONDS`). It follows Goodput's workload (goodput.dev):
+- two lmql servers in distributed mode in one process, sharing one MinIO bucket and one Redis, with API key auth on;
+- 8 ingest workers sending LLM-shaped traces (agent, LLM calls with GenAI attributes, tool spans; 1 in 400 traces carries about 96 KB of inline media, offloaded to blobs) for 200 tenants with Zipf-distributed sizes, alternating between the servers;
+- 5 "archive" tenants ingesting 40-day-old spans in the first 20 s, against a retention policy that deletes after 30 days;
+- 4 workers doing trace-id lookups over HTTP on either server, each checked for completeness;
+- `delete-project` of three tenants through the admin API at 40% of the run;
+- scheduled maintenance on both servers every 10 s (journal recovery, retention, blob GC, compaction of segments older than 20 s, trace-index backfill) under the shared lease, with a 120 s replaced-file grace period.
+
+At the end it drains, reconciles every tenant's span count on both servers against what was acknowledged, checks that deleted and expired tenants are gone, verifies every segment, and checks the blobs of sampled media spans.
+
+**Correctness (final run, 180 s):** every live tenant's count matches on both servers (1,114,759 spans in 197 tenants). The three deleted tenants and the expired spans are gone, all 34,751 segments verify, and the sampled media blobs exist. Zero lookups were incomplete or errored (899 lookups). One full count during draining hit its 110 s timeout and passed on the next attempt.
+
+Earlier runs found five defects, all fixed on this branch:
+1. **Duplicates.** Distributed WAL compaction compacted every registered WAL file again on each cycle, on both servers, until the file expired, so spans were committed several times: 4.4x on one run. It is now exactly once (segment-format-v2.md §5).
+2. **Lost spans.** WAL files were deleted by age (30 s) whether or not compaction had reached them.
+3. **Deleted projects came back.** Spans still in WAL files when their project was deleted were committed afterwards; manifest v4 now records deletions.
+4. **Failed scans.** A query scanning while compaction (here or on the other server) replaced its segments failed with "segment corrupted: not found"; replaced files now stay readable for a grace period.
+5. **Unaligned manifests.** Reading a manifest from S3 could fail rkyv's alignment check (found by the MinIO tests).
+
+Maintenance also changed: retention now runs before compaction (it never ran under load before), and compaction yields the lease after a budget. The trace index is also backfilled by the server that does not hold the lease.
+
+**Throughput and latency** (final run). Treat these numbers as a floor, not a measurement of lmql: the machine was shared with unrelated heavy jobs (a long `make`/clang build and three qemu VMs) at a load average of 40-70 on 24 threads throughout, and both servers, MinIO, Redis and the load generator ran on it.
+
+| | |
+|---|---|
+| Ingest | 1,151,427 spans acknowledged in 526 s, about 2,190 spans/s (no errors); batch of about 340 spans p50 100 ms, p99 65 s |
+| Trace-id lookups during ingest (HTTP, either server) | 899 lookups, p50 1.5 s, p99 11.2 s |
+| Full count by project (1.1 M spans, about 35,000 segments) | 19-88 s per server |
+| `delete-project` during ingest | 7.7 s, or 184-200 s when a running compaction merge held the lease |
+
+On a quieter machine (load average about 6, before the fixes), the first run sustained 37,239 spans/s, with batch p50 26 ms and p99 377 ms.
+
+What limits these numbers:
+- **Ingest serialises per server.** Each call holds the pipeline's write lock, which includes a WAL upload whenever the buffer fills. This drives the p99 under load.
+- **Segments are tiny.** WAL compaction writes one segment per tenant per WAL compaction cycle, about 30-100 spans each, so a full scan opens tens of thousands of objects until storage compaction merges them (after `age_threshold`, default 1 h). Scans now read up to 16 small segments ahead concurrently.
+- **Lookups read every hot WAL file.** A lookup lists and decodes every unflushed WAL file in the bucket. Since this change the hot scan applies the pushed filter before building rows, but reads stay proportional to the hot window.
+- **One merge task can outlast the compaction budget.** A request then waits up to `lease_wait` (here 3 minutes once).
 
 
 ## 5. Explain/profile output contract
