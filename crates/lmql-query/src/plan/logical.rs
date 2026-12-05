@@ -1,6 +1,7 @@
 //! Logical query plan
 
 use chrono::{DateTime, Duration, Utc};
+use lmql_storage::segment_reader::{intersect_set, I64Range, ScanFilter};
 use serde::{Deserialize, Serialize};
 
 use std::collections::{HashMap, HashSet};
@@ -19,6 +20,10 @@ pub struct LogicalPlan {
     /// CTEs that were inlined (don't need materialization)
     #[serde(default)]
     pub inlined_ctes: HashSet<String>,
+    /// The query's `now()`: constant times in the plan (pushed-down bounds,
+    /// time ranges) were computed with it, and execution pins `now()` to it.
+    #[serde(default = "Utc::now")]
+    pub now: DateTime<Utc>,
 }
 
 impl LogicalPlan {
@@ -26,12 +31,17 @@ impl LogicalPlan {
         Self {
             root,
             inlined_ctes: HashSet::new(),
+            now: crate::exec::eval::planning_now(),
         }
     }
 
     /// Create a new plan with inlined CTEs tracked
     pub fn with_inlined_ctes(root: PlanNode, inlined_ctes: HashSet<String>) -> Self {
-        Self { root, inlined_ctes }
+        Self {
+            root,
+            inlined_ctes,
+            now: crate::exec::eval::planning_now(),
+        }
     }
 
     /// Generate an EXPLAIN representation
@@ -240,7 +250,7 @@ pub enum PlanNode {
         time_range: Option<TimeRange>,
         /// Row filters and column projection pushed into the segment scan
         #[serde(default)]
-        pushdown: ScanPushdown,
+        pushdown: Box<ScanPushdown>,
     },
     /// Scan traces from storage
     TraceScan {
@@ -406,22 +416,45 @@ impl TimeRange {
 /// the query keeps: the original `Filter` node stays in the plan and is still
 /// evaluated on every row. Conditions are taken only from top-level `AND`
 /// conjuncts of the leading `WHERE` stages (before any limit, sort, select or
-/// aggregation), and time bounds only as lower bounds, because `now()`/`ago()`
-/// are re-evaluated later at execution time and move forward.
+/// aggregation). Time bounds from `now()`/`ago()` are exact because the plan
+/// and the evaluator share the query's pinned `now` ([`LogicalPlan::now`]).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScanPushdown {
-    /// Lower bound on `span.start_time` (inclusive)
-    pub start_time_min: Option<DateTime<Utc>>,
-    /// Lower bound on `span.end_time` (inclusive)
-    pub end_time_min: Option<DateTime<Utc>>,
+    /// `span.start_time` bounds (inclusive ns)
+    #[serde(default)]
+    pub start_time: I64Range,
+    /// `span.end_time` bounds (inclusive ns)
+    #[serde(default)]
+    pub end_time: I64Range,
+    /// `span.duration_ns` / `span.duration_ms` bounds (inclusive ns)
+    #[serde(default)]
+    pub duration_ns: I64Range,
     /// `span.project = '...'`
     pub project: Option<String>,
-    /// `span.name = '...'`
-    pub name: Option<String>,
-    /// `span.resource.service.name = '...'`
-    pub service_name: Option<String>,
-    /// `span.status = 'ok'` (1) or `'unset'` (0)
-    pub status_code: Option<u8>,
+    /// `span.name` IN
+    #[serde(default)]
+    pub names: Option<Vec<String>>,
+    /// Service name IN (every spelling of `service.name`)
+    #[serde(default)]
+    pub service_names: Option<Vec<String>>,
+    /// OTLP status codes the rows may have (0 unset, 1 ok, 2 error)
+    #[serde(default)]
+    pub status_codes: Option<Vec<u8>>,
+    /// `span.attributes.gen_ai.request.model` IN
+    #[serde(default)]
+    pub request_models: Option<Vec<String>>,
+    /// `span.attributes.gen_ai.response.model` IN
+    #[serde(default)]
+    pub response_models: Option<Vec<String>>,
+    /// `span.attributes.gen_ai.usage.input_tokens` bounds
+    #[serde(default)]
+    pub input_tokens: I64Range,
+    /// `span.attributes.gen_ai.usage.output_tokens` bounds
+    #[serde(default)]
+    pub output_tokens: I64Range,
+    /// `span.trace_id` IN (lowercase hex; an empty list matches nothing)
+    #[serde(default)]
+    pub trace_ids: Option<Vec<String>>,
     /// Only the core span columns are needed (no attribute lists, events,
     /// links or media): the query projects or aggregates, and never reads
     /// attributes, resource attributes, events, links or whole spans.
@@ -429,32 +462,128 @@ pub struct ScanPushdown {
 }
 
 impl ScanPushdown {
+    /// Whether any row predicate is pushed.
+    pub fn has_row_filter(&self) -> bool {
+        let mut rows_only = self.clone();
+        rows_only.core_columns_only = false;
+        rows_only != ScanPushdown::default()
+    }
+
+    /// The storage-level filter for these predicates.
+    pub fn to_scan_filter(&self) -> ScanFilter {
+        ScanFilter {
+            start_time: self.start_time,
+            end_time: self.end_time,
+            duration: self.duration_ns,
+            project: self.project.clone(),
+            service_names: self.service_names.clone(),
+            status_codes: self.status_codes.clone(),
+            names: self.names.clone(),
+            request_models: self.request_models.clone(),
+            response_models: self.response_models.clone(),
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            trace_ids: self
+                .trace_ids
+                .as_ref()
+                .map(|ids| ids.iter().filter_map(|h| parse_trace_id_hex(h)).collect()),
+            modality: None,
+        }
+    }
+
     /// Human-readable summary for EXPLAIN.
     pub fn describe(&self) -> String {
+        let ts = |ns: i64| {
+            let t = chrono::TimeZone::timestamp_nanos(&Utc, ns);
+            t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+        };
         let mut parts = Vec::new();
-        if let Some(t) = &self.start_time_min {
-            parts.push(format!("start_time>={}", t));
+        for (name, r) in [
+            ("start_time", &self.start_time),
+            ("end_time", &self.end_time),
+        ] {
+            if let Some(v) = r.min {
+                parts.push(format!("{}>={}", name, ts(v)));
+            }
+            if let Some(v) = r.max {
+                parts.push(format!("{}<={}", name, ts(v)));
+            }
         }
-        if let Some(t) = &self.end_time_min {
-            parts.push(format!("end_time>={}", t));
+        for (name, r) in [
+            ("duration_ns", &self.duration_ns),
+            ("input_tokens", &self.input_tokens),
+            ("output_tokens", &self.output_tokens),
+        ] {
+            if let Some(v) = r.min {
+                parts.push(format!("{}>={}", name, v));
+            }
+            if let Some(v) = r.max {
+                parts.push(format!("{}<={}", name, v));
+            }
         }
         if let Some(p) = &self.project {
             parts.push(format!("project={}", p));
         }
-        if let Some(n) = &self.name {
-            parts.push(format!("name={}", n));
+        let set = |name: &str, values: &Option<Vec<String>>, parts: &mut Vec<String>| {
+            if let Some(v) = values {
+                parts.push(format!("{} in ({})", name, v.join(", ")));
+            }
+        };
+        set("name", &self.names, &mut parts);
+        set("service", &self.service_names, &mut parts);
+        if let Some(c) = &self.status_codes {
+            let c: Vec<String> = c.iter().map(|c| c.to_string()).collect();
+            parts.push(format!("status_code in ({})", c.join(", ")));
         }
-        if let Some(s) = &self.service_name {
-            parts.push(format!("service={}", s));
-        }
-        if let Some(c) = self.status_code {
-            parts.push(format!("status_code={}", c));
-        }
+        set("request_model", &self.request_models, &mut parts);
+        set("response_model", &self.response_models, &mut parts);
+        set("trace_id", &self.trace_ids, &mut parts);
         if self.core_columns_only {
             parts.push("columns=core".to_string());
         }
         parts.join(", ")
     }
+}
+
+/// Parse a lowercase 32-digit hex trace id (the form `span.trace_id` takes).
+pub fn parse_trace_id_hex(hex: &str) -> Option<lmql_core::TraceId> {
+    if hex.len() != 32
+        || !hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let mut bytes = [0u8; 16];
+    for (i, chunk) in hex.as_bytes().chunks(2).enumerate() {
+        let s = std::str::from_utf8(chunk).ok()?;
+        bytes[i] = u8::from_str_radix(s, 16).ok()?;
+    }
+    Some(lmql_core::TraceId::from_bytes(bytes))
+}
+
+/// Span fields with a pushdown column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PushField {
+    StartTime,
+    EndTime,
+    DurationNs,
+    DurationMs,
+    Name,
+    Project,
+    Service,
+    Status,
+    TraceId,
+    RequestModel,
+    ResponseModel,
+    InputTokens,
+    OutputTokens,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StatusMatch {
+    Never,
+    Maybe,
 }
 
 /// Core span fields readable without attribute/event/link columns.
@@ -470,6 +599,8 @@ const CORE_SPAN_FIELDS: &[&str] = &[
     "duration_ns",
     "status",
     "kind",
+    "service",
+    "service_name",
 ];
 
 /// Context for let bindings during planning
@@ -518,7 +649,14 @@ impl Planner {
         // Collect CTE names so we can recognize CTE references
         let cte_names: HashSet<String> = query.ctes.iter().map(|c| c.name.clone()).collect();
 
-        Self::plan_with_ctes(query, &cte_names)
+        // Every now()/ago() folded during planning uses one instant, which the
+        // plan records so execution evaluates now() identically.
+        let now = crate::exec::eval::planning_now();
+        crate::exec::eval::with_query_now_sync(now, || {
+            let mut plan = Self::plan_with_ctes(query, &cte_names);
+            plan.now = now;
+            plan
+        })
     }
 
     /// Plan a query with a known set of CTE names
@@ -648,7 +786,7 @@ impl Planner {
             SourceKind::Spans => PlanNode::SpanScan {
                 project,
                 time_range,
-                pushdown,
+                pushdown: Box::new(pushdown),
             },
             SourceKind::Traces => PlanNode::TraceScan {
                 project,
@@ -674,7 +812,7 @@ impl Planner {
             SourceKind::Spans => PlanNode::SpanScan {
                 project: None,
                 time_range: None,
-                pushdown: ScanPushdown::default(),
+                pushdown: Box::default(),
             },
             SourceKind::Traces => PlanNode::TraceScan {
                 project: None,
@@ -1220,62 +1358,311 @@ impl Planner {
         }
     }
 
-    fn apply_pushdown_conjunct(expr: &Expr, pd: &mut ScanPushdown) {
-        let Expr::Binary(bin) = expr else {
-            return;
-        };
-        // Normalise to (field, op, value) with the field on the left.
-        let (field, op, value) = match (Self::span_field(&bin.left), Self::span_field(&bin.right)) {
-            (Some(f), None) => (f, bin.op, &bin.right),
-            (None, Some(f)) => {
-                let flipped = match bin.op {
-                    BinaryOp::Lt => BinaryOp::Gt,
-                    BinaryOp::Lte => BinaryOp::Gte,
-                    BinaryOp::Gt => BinaryOp::Lt,
-                    BinaryOp::Gte => BinaryOp::Lte,
-                    other => other,
-                };
-                (f, flipped, &bin.left)
+    fn int_literal(expr: &Expr) -> Option<i64> {
+        match expr {
+            Expr::Literal(lit) => match &lit.kind {
+                LiteralKind::Int(v) => Some(*v),
+                _ => None,
+            },
+            Expr::Unary(un) if un.op == crate::ast::UnaryOp::Neg => {
+                Self::int_literal(&un.operand).and_then(|v| v.checked_neg())
             }
-            _ => return,
-        };
+            _ => None,
+        }
+    }
 
-        match (field.as_slice(), op) {
-            (["start_time"], BinaryOp::Gt | BinaryOp::Gte) => {
-                if let Some(ts) = Self::evaluate_constant_time(value) {
-                    pd.start_time_min = Some(pd.start_time_min.map_or(ts, |t| t.max(ts)));
+    fn duration_literal(expr: &Expr) -> Option<i64> {
+        match expr {
+            Expr::Literal(lit) => match &lit.kind {
+                LiteralKind::Duration(v) => Some(*v),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Which pushdown column a span field path refers to.
+    fn pushdown_field(field: &[&str]) -> Option<PushField> {
+        Some(match field {
+            ["start_time"] => PushField::StartTime,
+            ["end_time"] => PushField::EndTime,
+            ["duration_ns"] => PushField::DurationNs,
+            ["duration_ms"] => PushField::DurationMs,
+            ["name"] => PushField::Name,
+            ["project"] => PushField::Project,
+            ["service"]
+            | ["service_name"]
+            | ["resource", "service_name"]
+            | ["resource", "service", "name"] => PushField::Service,
+            ["status"] => PushField::Status,
+            ["trace_id"] => PushField::TraceId,
+            ["attributes", "gen_ai", "request", "model"] => PushField::RequestModel,
+            ["attributes", "gen_ai", "response", "model"] => PushField::ResponseModel,
+            ["attributes", "gen_ai", "usage", "input_tokens"] => PushField::InputTokens,
+            ["attributes", "gen_ai", "usage", "output_tokens"] => PushField::OutputTokens,
+            _ => return None,
+        })
+    }
+
+    /// Status codes whose rendered status (`unset`, `ok`, `error: <msg>`)
+    /// can satisfy `pred`. Errors are kept unless `pred` rules out every
+    /// error message.
+    fn status_codes_where(pred: impl Fn(&str) -> StatusMatch) -> Vec<u8> {
+        let mut codes = Vec::new();
+        if pred("unset") != StatusMatch::Never {
+            codes.push(0);
+        }
+        if pred("ok") != StatusMatch::Never {
+            codes.push(1);
+        }
+        if pred("error: ") != StatusMatch::Never {
+            codes.push(2);
+        }
+        codes
+    }
+
+    /// Status codes a `span.status = lit` comparison can match.
+    fn status_eq_codes(lit: &str) -> Vec<u8> {
+        match lit {
+            "unset" => vec![0],
+            "ok" => vec![1],
+            s if s.starts_with("error: ") => vec![2],
+            _ => vec![],
+        }
+    }
+
+    /// Status codes a `span.status != lit` comparison can match.
+    fn status_neq_codes(lit: &str) -> Vec<u8> {
+        match lit {
+            "unset" => vec![1, 2],
+            "ok" => vec![0, 2],
+            _ => vec![0, 1, 2],
+        }
+    }
+
+    fn push_range(range: &mut I64Range, op: BinaryOp, v: i64) {
+        match op {
+            BinaryOp::Gt => range.at_least(v.saturating_add(1)),
+            BinaryOp::Gte => range.at_least(v),
+            BinaryOp::Lt => range.at_most(v.saturating_sub(1)),
+            BinaryOp::Lte => range.at_most(v),
+            BinaryOp::Eq => {
+                range.at_least(v);
+                range.at_most(v);
+            }
+            _ => {}
+        }
+    }
+
+    /// `duration_ms` is `trunc(duration_ns / 1e6)`: widen each bound to every
+    /// nanosecond duration that truncates into range.
+    fn push_duration_ms(range: &mut I64Range, op: BinaryOp, ms: i64) {
+        const MS: i64 = 1_000_000;
+        let lower = |m: i64| m.saturating_sub(1).saturating_mul(MS).saturating_add(1);
+        let upper = |m: i64| m.saturating_add(1).saturating_mul(MS).saturating_sub(1);
+        match op {
+            BinaryOp::Gt => range.at_least(lower(ms.saturating_add(1))),
+            BinaryOp::Gte => range.at_least(lower(ms)),
+            BinaryOp::Lt => range.at_most(upper(ms.saturating_sub(1))),
+            BinaryOp::Lte => range.at_most(upper(ms)),
+            BinaryOp::Eq => {
+                range.at_least(lower(ms));
+                range.at_most(upper(ms));
+            }
+            _ => {}
+        }
+    }
+
+    /// Push `field op value` (the field on the left).
+    fn push_comparison(field: PushField, op: BinaryOp, value: &Expr, pd: &mut ScanPushdown) {
+        let ns = |t: DateTime<Utc>| t.timestamp_nanos_opt();
+        match field {
+            PushField::StartTime | PushField::EndTime => {
+                if let Some(t) = Self::evaluate_constant_time(value).and_then(ns) {
+                    let range = if field == PushField::StartTime {
+                        &mut pd.start_time
+                    } else {
+                        &mut pd.end_time
+                    };
+                    Self::push_range(range, op, t);
                 }
             }
-            (["end_time"], BinaryOp::Gt | BinaryOp::Gte) => {
-                if let Some(ts) = Self::evaluate_constant_time(value) {
-                    pd.end_time_min = Some(pd.end_time_min.map_or(ts, |t| t.max(ts)));
+            PushField::DurationNs => {
+                if let Some(v) = Self::duration_literal(value).or_else(|| Self::int_literal(value))
+                {
+                    Self::push_range(&mut pd.duration_ns, op, v);
                 }
             }
-            (["name"], BinaryOp::Eq) => {
-                if let Some(v) = Self::string_literal(value) {
-                    pd.name.get_or_insert_with(|| v.to_string());
+            PushField::DurationMs => {
+                if let Some(v) = Self::int_literal(value) {
+                    Self::push_duration_ms(&mut pd.duration_ns, op, v);
                 }
             }
-            (["project"], BinaryOp::Eq) => {
-                if let Some(v) = Self::string_literal(value) {
-                    pd.project.get_or_insert_with(|| v.to_string());
+            PushField::InputTokens | PushField::OutputTokens => {
+                if let Some(v) = Self::int_literal(value) {
+                    let range = if field == PushField::InputTokens {
+                        &mut pd.input_tokens
+                    } else {
+                        &mut pd.output_tokens
+                    };
+                    Self::push_range(range, op, v);
                 }
             }
-            (["resource", "service", "name"], BinaryOp::Eq) => {
-                if let Some(v) = Self::string_literal(value) {
-                    pd.service_name.get_or_insert_with(|| v.to_string());
-                }
-            }
-            (["status"], BinaryOp::Eq) => {
-                // span.status renders as "unset", "ok" or "error: <message>";
-                // only the first two compare exactly to a status code.
-                let code = match Self::string_literal(value) {
-                    Some("ok") => Some(1),
-                    Some("unset") => Some(0),
-                    _ => None,
+            PushField::Status => {
+                let Some(lit) = Self::string_literal(value) else {
+                    return;
                 };
-                if let Some(code) = code {
-                    pd.status_code.get_or_insert(code);
+                let codes = match op {
+                    BinaryOp::Eq => Self::status_eq_codes(lit),
+                    BinaryOp::Neq => Self::status_neq_codes(lit),
+                    _ => return,
+                };
+                intersect_set(&mut pd.status_codes, &codes);
+            }
+            _ => {
+                if op == BinaryOp::Eq {
+                    if let Some(lit) = Self::string_literal(value) {
+                        Self::push_in(field, &[lit], pd);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Push `field IN (values)` for string-valued fields.
+    fn push_in(field: PushField, values: &[&str], pd: &mut ScanPushdown) {
+        let owned: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+        match field {
+            PushField::Name => intersect_set(&mut pd.names, &owned),
+            PushField::Service => intersect_set(&mut pd.service_names, &owned),
+            PushField::RequestModel => intersect_set(&mut pd.request_models, &owned),
+            PushField::ResponseModel => intersect_set(&mut pd.response_models, &owned),
+            PushField::TraceId => {
+                // Ids render as lowercase hex; other literals never match.
+                let valid: Vec<String> = owned
+                    .into_iter()
+                    .filter(|h| parse_trace_id_hex(h).is_some())
+                    .collect();
+                intersect_set(&mut pd.trace_ids, &valid);
+            }
+            PushField::Project => {
+                // A single project is pushed; IN lists stay in the filter.
+                if let [p] = values {
+                    pd.project.get_or_insert_with(|| p.to_string());
+                }
+            }
+            PushField::Status => {
+                let mut codes = Vec::new();
+                for v in values {
+                    for c in Self::status_eq_codes(v) {
+                        if !codes.contains(&c) {
+                            codes.push(c);
+                        }
+                    }
+                }
+                intersect_set(&mut pd.status_codes, &codes);
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_pushdown_conjunct(expr: &Expr, pd: &mut ScanPushdown) {
+        match expr {
+            Expr::Binary(bin) => {
+                // Normalise to (field, op, value) with the field on the left.
+                let (field, op, value) =
+                    match (Self::span_field(&bin.left), Self::span_field(&bin.right)) {
+                        (Some(f), None) => (f, bin.op, &bin.right),
+                        (None, Some(f)) => {
+                            let flipped = match bin.op {
+                                BinaryOp::Lt => BinaryOp::Gt,
+                                BinaryOp::Lte => BinaryOp::Gte,
+                                BinaryOp::Gt => BinaryOp::Lt,
+                                BinaryOp::Gte => BinaryOp::Lte,
+                                other => other,
+                            };
+                            (f, flipped, &bin.left)
+                        }
+                        _ => return,
+                    };
+                if let Some(field) = Self::pushdown_field(&field) {
+                    Self::push_comparison(field, op, value, pd);
+                }
+            }
+            Expr::In(in_expr) => {
+                let Some(field) =
+                    Self::span_field(&in_expr.expr).and_then(|f| Self::pushdown_field(&f))
+                else {
+                    return;
+                };
+                let values: Option<Vec<&str>> =
+                    in_expr.values.iter().map(Self::string_literal).collect();
+                let Some(values) = values else {
+                    return;
+                };
+                if !in_expr.negated {
+                    Self::push_in(field, &values, pd);
+                } else if field == PushField::Status {
+                    // NOT IN removes a code only when every rendering of
+                    // it is listed (`unset`, `ok`); errors always remain.
+                    let codes: Vec<u8> = [0u8, 1, 2]
+                        .into_iter()
+                        .filter(|c| match c {
+                            0 => !values.contains(&"unset"),
+                            1 => !values.contains(&"ok"),
+                            _ => true,
+                        })
+                        .collect();
+                    intersect_set(&mut pd.status_codes, &codes);
+                }
+            }
+            Expr::Between(between) if !between.negated => {
+                let Some(field) =
+                    Self::span_field(&between.expr).and_then(|f| Self::pushdown_field(&f))
+                else {
+                    return;
+                };
+                Self::push_comparison(field, BinaryOp::Gte, &between.low, pd);
+                Self::push_comparison(field, BinaryOp::Lte, &between.high, pd);
+            }
+            Expr::Unary(un) if un.op == crate::ast::UnaryOp::Not => {
+                // not (span.status = 'x')  ==  span.status != 'x'
+                if let Expr::Binary(bin) = &un.operand {
+                    if bin.op == BinaryOp::Eq {
+                        let (f, v) =
+                            match (Self::span_field(&bin.left), Self::span_field(&bin.right)) {
+                                (Some(f), None) => (f, &bin.right),
+                                (None, Some(f)) => (f, &bin.left),
+                                _ => return,
+                            };
+                        if Self::pushdown_field(&f) == Some(PushField::Status) {
+                            Self::push_comparison(PushField::Status, BinaryOp::Neq, v, pd);
+                        }
+                    }
+                }
+            }
+            Expr::Call(call) if call.name == "starts_with" && call.args.len() == 2 => {
+                // starts_with(span.status, 'error') keeps only matching codes.
+                let is_status = Self::span_field(&call.args[0])
+                    .and_then(|f| Self::pushdown_field(&f))
+                    == Some(PushField::Status);
+                if let (true, Some(prefix)) = (is_status, Self::string_literal(&call.args[1])) {
+                    let codes = Self::status_codes_where(|rendered| {
+                        if rendered == "error: " {
+                            // "error: <msg>" starts with `prefix` for some message
+                            // iff one is a prefix of the other.
+                            if rendered.starts_with(prefix) || prefix.starts_with(rendered) {
+                                StatusMatch::Maybe
+                            } else {
+                                StatusMatch::Never
+                            }
+                        } else if rendered.starts_with(prefix) {
+                            StatusMatch::Maybe
+                        } else {
+                            StatusMatch::Never
+                        }
+                    });
+                    intersect_set(&mut pd.status_codes, &codes);
                 }
             }
             _ => {}
@@ -1318,6 +1705,8 @@ impl Planner {
                             ["*", ..] => false,
                             ["span"] => false,
                             ["span", field] => CORE_SPAN_FIELDS.contains(field),
+                            ["span", "resource", "service_name"]
+                            | ["span", "resource", "service", "name"] => true,
                             ["span", ..] => false,
                             _ => true,
                         };
@@ -1413,13 +1802,13 @@ impl Planner {
         match expr {
             Expr::Call(call) => {
                 match call.name.as_str() {
-                    "now" if call.args.is_empty() => Some(Utc::now()),
+                    "now" if call.args.is_empty() => Some(crate::exec::eval::planning_now()),
                     "ago" if call.args.len() == 1 => {
                         // Extract duration from first argument
                         if let Expr::Literal(lit) = &call.args[0] {
                             if let LiteralKind::Duration(nanos) = &lit.kind {
                                 let duration = Duration::nanoseconds(*nanos);
-                                return Some(Utc::now() - duration);
+                                return Some(crate::exec::eval::planning_now() - duration);
                             }
                         }
                         None

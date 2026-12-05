@@ -15,9 +15,9 @@
 //! with the missing parts left empty.
 
 use arrow::array::{
-    Array, ArrayRef, AsArray, BooleanArray, FixedSizeBinaryArray, Float64Array, Int64Array,
-    ListArray, StringArray, StructArray, TimestampNanosecondArray, UInt32Array, UInt64Array,
-    UInt8Array,
+    Array, ArrayRef, AsArray, BinaryArray, BooleanArray, FixedSizeBinaryArray, Float64Array,
+    Int64Array, ListArray, StringArray, StructArray, TimestampNanosecondArray, UInt32Array,
+    UInt64Array, UInt8Array,
 };
 use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::{DataType, Field, Fields, Int64Type, Schema, SchemaRef, TimeUnit};
@@ -35,9 +35,16 @@ use crate::media::{self, MediaRef};
 
 /// Column names.
 pub mod col {
-    pub const TRACE_ID: &str = "trace_id";
+    /// High 64 bits of the trace id (big-endian bytes 0..8), `UInt64`.
+    pub const TRACE_ID_HI: &str = "trace_id_hi";
+    /// Low 64 bits of the trace id (big-endian bytes 8..16), `UInt64`.
+    pub const TRACE_ID_LO: &str = "trace_id_lo";
+    /// Span id as a big-endian `UInt64`.
     pub const SPAN_ID: &str = "span_id";
+    /// Parent span id as a nullable big-endian `UInt64`.
     pub const PARENT_SPAN_ID: &str = "parent_span_id";
+    /// Legacy (format minor 0) physical column: the 16 trace id bytes as `Binary`.
+    pub const LEGACY_TRACE_ID: &str = "trace_id";
     pub const TRACE_FLAGS: &str = "trace_flags";
     pub const TRACE_STATE: &str = "trace_state";
     pub const PROJECT: &str = "project";
@@ -163,9 +170,10 @@ pub fn span_schema() -> SchemaRef {
     SCHEMA
         .get_or_init(|| {
             Arc::new(Schema::new(vec![
-                Field::new(col::TRACE_ID, DataType::FixedSizeBinary(16), false),
-                Field::new(col::SPAN_ID, DataType::FixedSizeBinary(8), false),
-                Field::new(col::PARENT_SPAN_ID, DataType::FixedSizeBinary(8), true),
+                Field::new(col::TRACE_ID_HI, DataType::UInt64, false),
+                Field::new(col::TRACE_ID_LO, DataType::UInt64, false),
+                Field::new(col::SPAN_ID, DataType::UInt64, false),
+                Field::new(col::PARENT_SPAN_ID, DataType::UInt64, true),
                 Field::new(col::TRACE_FLAGS, DataType::UInt8, false),
                 Field::new(col::TRACE_STATE, DataType::Utf8, false),
                 Field::new(col::PROJECT, DataType::Utf8, false),
@@ -611,16 +619,39 @@ impl MediaListBuilder {
     }
 }
 
-fn fsb(values: Vec<Option<Vec<u8>>>, size: i32) -> Result<ArrayRef> {
-    let arr = FixedSizeBinaryArray::try_from_sparse_iter_with_size(values.into_iter(), size)
-        .map_err(|e| Error::Serialization(e.to_string()))?;
-    Ok(Arc::new(arr))
+/// Split a trace id into its big-endian `(hi, lo)` halves.
+pub fn trace_id_to_u64s(id: &TraceId) -> (u64, u64) {
+    let b = id.as_bytes();
+    let mut hi = [0u8; 8];
+    let mut lo = [0u8; 8];
+    hi.copy_from_slice(&b[..8]);
+    lo.copy_from_slice(&b[8..]);
+    (u64::from_be_bytes(hi), u64::from_be_bytes(lo))
+}
+
+/// Rebuild a trace id from its big-endian halves.
+pub fn trace_id_from_u64s(hi: u64, lo: u64) -> TraceId {
+    let mut b = [0u8; 16];
+    b[..8].copy_from_slice(&hi.to_be_bytes());
+    b[8..].copy_from_slice(&lo.to_be_bytes());
+    TraceId::from_bytes(b)
+}
+
+/// A span id as a big-endian `u64`.
+pub fn span_id_to_u64(id: &SpanId) -> u64 {
+    u64::from_be_bytes(*id.as_bytes())
+}
+
+/// Rebuild a span id from its big-endian `u64`.
+pub fn span_id_from_u64(v: u64) -> SpanId {
+    SpanId::from_bytes(v.to_be_bytes())
 }
 
 /// Convert spans to a record batch (row order is preserved).
 pub fn spans_to_record_batch(spans: &[Span]) -> Result<RecordBatch> {
     let n = spans.len();
-    let mut trace_id = Vec::with_capacity(n);
+    let mut trace_hi = Vec::with_capacity(n);
+    let mut trace_lo = Vec::with_capacity(n);
     let mut span_id = Vec::with_capacity(n);
     let mut parent = Vec::with_capacity(n);
     let mut flags = Vec::with_capacity(n);
@@ -645,9 +676,11 @@ pub fn spans_to_record_batch(spans: &[Span]) -> Result<RecordBatch> {
     let mut media_list = MediaListBuilder::default();
 
     for span in spans {
-        trace_id.push(Some(span.context.trace_id.as_bytes().to_vec()));
-        span_id.push(Some(span.context.span_id.as_bytes().to_vec()));
-        parent.push(span.parent_span_id.map(|p| p.as_bytes().to_vec()));
+        let (hi, lo) = trace_id_to_u64s(&span.context.trace_id);
+        trace_hi.push(hi);
+        trace_lo.push(lo);
+        span_id.push(span_id_to_u64(&span.context.span_id));
+        parent.push(span.parent_span_id.as_ref().map(span_id_to_u64));
         flags.push(span.context.trace_flags);
         state.push(span.context.trace_state.clone());
         project.push(span.project.clone());
@@ -729,9 +762,10 @@ pub fn spans_to_record_batch(spans: &[Span]) -> Result<RecordBatch> {
     let out_tok = di.next().unwrap_or_default();
 
     let columns: Vec<ArrayRef> = vec![
-        fsb(trace_id, 16)?,
-        fsb(span_id, 8)?,
-        fsb(parent, 8)?,
+        Arc::new(UInt64Array::from(trace_hi)),
+        Arc::new(UInt64Array::from(trace_lo)),
+        Arc::new(UInt64Array::from(span_id)),
+        Arc::new(UInt64Array::from(parent)),
         Arc::new(UInt8Array::from(flags)),
         Arc::new(StringArray::from(state)),
         Arc::new(StringArray::from(project)),
@@ -776,13 +810,13 @@ fn opt_col<'a>(batch: &'a RecordBatch, name: &str) -> Option<&'a ArrayRef> {
     batch.column_by_name(name)
 }
 
-fn fsb_col<'a>(batch: &'a RecordBatch, name: &str) -> Result<Option<&'a FixedSizeBinaryArray>> {
+fn u64_col<'a>(batch: &'a RecordBatch, name: &str) -> Result<Option<&'a UInt64Array>> {
     match opt_col(batch, name) {
         None => Ok(None),
         Some(a) => a
-            .as_fixed_size_binary_opt()
+            .as_primitive_opt::<arrow::datatypes::UInt64Type>()
             .map(Some)
-            .ok_or_else(|| corrupt(format!("{} is not FixedSizeBinary", name))),
+            .ok_or_else(|| corrupt(format!("{} is not UInt64", name))),
     }
 }
 
@@ -933,9 +967,10 @@ impl<'a> AttrListReader<'a> {
 /// id and time columns default to zero when absent.
 pub fn record_batch_to_spans(batch: &RecordBatch) -> Result<Vec<Span>> {
     let n = batch.num_rows();
-    let trace_id = fsb_col(batch, col::TRACE_ID)?;
-    let span_id = fsb_col(batch, col::SPAN_ID)?;
-    let parent = fsb_col(batch, col::PARENT_SPAN_ID)?;
+    let trace_hi = u64_col(batch, col::TRACE_ID_HI)?;
+    let trace_lo = u64_col(batch, col::TRACE_ID_LO)?;
+    let span_id = u64_col(batch, col::SPAN_ID)?;
+    let parent = u64_col(batch, col::PARENT_SPAN_ID)?;
     let flags = u8_col(batch, col::TRACE_FLAGS)?;
     let state = str_col(batch, col::TRACE_STATE)?;
     let project = str_col(batch, col::PROJECT)?;
@@ -956,18 +991,7 @@ pub fn record_batch_to_spans(batch: &RecordBatch) -> Result<Vec<Span>> {
     let events = str_col(batch, col::EVENTS)?;
     let links = str_col(batch, col::LINKS)?;
 
-    let id16 = |a: Option<&FixedSizeBinaryArray>, i: usize| -> Result<[u8; 16]> {
-        match a {
-            Some(a) => a.value(i).try_into().map_err(|_| corrupt("trace_id width")),
-            None => Ok([0u8; 16]),
-        }
-    };
-    let id8 = |a: Option<&FixedSizeBinaryArray>, i: usize| -> Result<[u8; 8]> {
-        match a {
-            Some(a) => a.value(i).try_into().map_err(|_| corrupt("span_id width")),
-            None => Ok([0u8; 8]),
-        }
-    };
+    let u64_at = |a: Option<&UInt64Array>, i: usize| a.map(|a| a.value(i)).unwrap_or(0);
 
     let mut spans = Vec::with_capacity(n);
     for i in 0..n {
@@ -1015,14 +1039,14 @@ pub fn record_batch_to_spans(batch: &RecordBatch) -> Result<Vec<Span>> {
         };
 
         let parent_span_id = match parent {
-            Some(p) if !p.is_null(i) => Some(SpanId::from_bytes(id8(Some(p), i)?)),
+            Some(p) if !p.is_null(i) => Some(span_id_from_u64(p.value(i))),
             _ => None,
         };
 
         spans.push(Span {
             context: SpanContext {
-                trace_id: TraceId::from_bytes(id16(trace_id, i)?),
-                span_id: SpanId::from_bytes(id8(span_id, i)?),
+                trace_id: trace_id_from_u64s(u64_at(trace_hi, i), u64_at(trace_lo, i)),
+                span_id: span_id_from_u64(u64_at(span_id, i)),
                 trace_flags: flags.map(|a| a.value(i)).unwrap_or(0),
                 trace_state: get_str(state, i).unwrap_or_default(),
             },
@@ -1052,10 +1076,93 @@ pub fn record_batch_to_spans(batch: &RecordBatch) -> Result<Vec<Span>> {
 // Storage (Vortex) schema
 // ---------------------------------------------------------------------------
 
+/// Physical layout of the id columns inside a v2 file.
+///
+/// - [`IdLayout::Integer`] (format minor 1, written): `trace_id_hi`,
+///   `trace_id_lo`, `span_id` as `UInt64`, `parent_span_id` as nullable
+///   `UInt64` (big-endian halves of the id bytes). Vortex keeps zone maps
+///   (min/max) for them, so id equality prunes chunks and compares integers.
+/// - [`IdLayout::LegacyBinary`] (format minor 0, read-only): `trace_id`,
+///   `span_id`, `parent_span_id` as `Binary` holding the raw 16/8 bytes.
+///
+/// Readers detect the layout from the file schema (field names), so no
+/// metadata read is needed before a scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdLayout {
+    Integer,
+    LegacyBinary,
+}
+
+/// Format minor version written by this build (see [`IdLayout`]).
+pub const FORMAT_MINOR_INTEGER_IDS: u32 = 1;
+
+impl IdLayout {
+    /// Detect the layout from the field names of a file's top-level schema.
+    pub fn detect<'a>(mut names: impl Iterator<Item = &'a str>) -> Self {
+        if names.any(|n| n == col::LEGACY_TRACE_ID) {
+            IdLayout::LegacyBinary
+        } else {
+            IdLayout::Integer
+        }
+    }
+
+    /// The format minor version that uses this layout.
+    pub fn format_minor(self) -> u32 {
+        match self {
+            IdLayout::Integer => FORMAT_MINOR_INTEGER_IDS,
+            IdLayout::LegacyBinary => 0,
+        }
+    }
+
+    /// The layout written by format minor `minor`.
+    pub fn for_minor(minor: u32) -> Self {
+        if minor >= FORMAT_MINOR_INTEGER_IDS {
+            IdLayout::Integer
+        } else {
+            IdLayout::LegacyBinary
+        }
+    }
+
+    /// Physical columns to read so that `logical` columns can be rebuilt
+    /// (order preserved, duplicates and unknown names removed).
+    pub fn physical_columns(self, logical: &[&str]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::with_capacity(logical.len());
+        for name in logical {
+            let physical = match (self, *name) {
+                (IdLayout::LegacyBinary, col::TRACE_ID_HI | col::TRACE_ID_LO) => {
+                    col::LEGACY_TRACE_ID
+                }
+                (_, other) => other,
+            };
+            if span_schema().field_with_name(name).is_ok() && !out.iter().any(|c| c == physical) {
+                out.push(physical.to_string());
+            }
+        }
+        out
+    }
+
+    /// Physical (stored) schema restricted to `columns` (physical names).
+    pub fn schema_for(self, columns: &[&str]) -> Result<SchemaRef> {
+        let full = match self {
+            IdLayout::Integer => storage_schema(),
+            IdLayout::LegacyBinary => legacy_storage_schema(),
+        };
+        let fields = columns
+            .iter()
+            .map(|c| {
+                full.field_with_name(c)
+                    .cloned()
+                    .map_err(|_| corrupt(format!("unknown column {}", c)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Arc::new(Schema::new(fields)))
+    }
+}
+
 /// Replace `FixedSizeBinary` with `Binary`, recursively.
 ///
-/// Vortex 0.96 has no Arrow `FixedSizeBinary` import/export, so ids and
-/// hashes are stored as `Binary` inside the Vortex file and cast back on read.
+/// Vortex 0.96 has no Arrow `FixedSizeBinary` import/export, so media hashes
+/// are stored as `Binary` inside the Vortex file and cast back on read.
 fn storage_type(dt: &DataType) -> DataType {
     match dt {
         DataType::FixedSizeBinary(_) => DataType::Binary,
@@ -1075,7 +1182,7 @@ fn storage_field(f: &Field) -> Field {
     Field::new(f.name(), storage_type(f.data_type()), f.is_nullable())
 }
 
-/// Schema of a span batch as stored in Vortex (see [`storage_type`]).
+/// Schema of a span batch as stored in Vortex ([`IdLayout::Integer`]).
 pub fn storage_schema() -> SchemaRef {
     static SCHEMA: OnceLock<SchemaRef> = OnceLock::new();
     SCHEMA
@@ -1091,18 +1198,47 @@ pub fn storage_schema() -> SchemaRef {
         .clone()
 }
 
+/// Schema of files written with [`IdLayout::LegacyBinary`] (format minor 0).
+pub fn legacy_storage_schema() -> SchemaRef {
+    static SCHEMA: OnceLock<SchemaRef> = OnceLock::new();
+    SCHEMA
+        .get_or_init(|| {
+            let mut fields = vec![
+                Field::new(col::LEGACY_TRACE_ID, DataType::Binary, false),
+                Field::new(col::SPAN_ID, DataType::Binary, false),
+                Field::new(col::PARENT_SPAN_ID, DataType::Binary, true),
+            ];
+            fields.extend(
+                storage_schema()
+                    .fields()
+                    .iter()
+                    .filter(|f| {
+                        !matches!(
+                            f.name().as_str(),
+                            col::TRACE_ID_HI
+                                | col::TRACE_ID_LO
+                                | col::SPAN_ID
+                                | col::PARENT_SPAN_ID
+                        )
+                    })
+                    .map(|f| f.as_ref().clone()),
+            );
+            Arc::new(Schema::new(fields))
+        })
+        .clone()
+}
+
 /// Storage schema restricted to `columns` (in the given order).
 pub fn storage_schema_for(columns: &[&str]) -> Result<SchemaRef> {
-    let full = storage_schema();
-    let fields = columns
-        .iter()
-        .map(|c| {
-            full.field_with_name(c)
-                .cloned()
-                .map_err(|_| corrupt(format!("unknown column {}", c)))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(Arc::new(Schema::new(fields)))
+    IdLayout::Integer.schema_for(columns)
+}
+
+fn cast_column(name: &str, column: &ArrayRef, want: &DataType) -> Result<ArrayRef> {
+    if column.data_type() == want {
+        Ok(column.clone())
+    } else {
+        arrow::compute::cast(column, want).map_err(|e| corrupt(format!("cast {}: {}", name, e)))
+    }
 }
 
 fn cast_batch(batch: &RecordBatch, target: &Schema) -> Result<RecordBatch> {
@@ -1113,31 +1249,193 @@ fn cast_batch(batch: &RecordBatch, target: &Schema) -> Result<RecordBatch> {
             .field_with_name(field.name())
             .map(|f| f.data_type().clone())
             .unwrap_or_else(|_| field.data_type().clone());
-        let column = if column.data_type() == &want {
-            column.clone()
-        } else {
-            arrow::compute::cast(column, &want)
-                .map_err(|e| corrupt(format!("cast {}: {}", field.name(), e)))?
-        };
+        columns.push(cast_column(field.name(), column, &want)?);
         fields.push(Field::new(field.name(), want, field.is_nullable()));
-        columns.push(column);
     }
+    new_batch(fields, columns, batch.num_rows())
+}
+
+fn new_batch(fields: Vec<Field>, columns: Vec<ArrayRef>, rows: usize) -> Result<RecordBatch> {
     RecordBatch::try_new_with_options(
         Arc::new(Schema::new(fields)),
         columns,
-        &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+        &RecordBatchOptions::new().with_row_count(Some(rows)),
     )
     .map_err(|e| corrupt(e.to_string()))
 }
 
-/// Convert a logical span batch into its storage form (ids as `Binary`).
+/// Convert a logical span batch into its storage form ([`IdLayout::Integer`]).
 pub fn to_storage_batch(batch: &RecordBatch) -> Result<RecordBatch> {
     cast_batch(batch, &storage_schema())
 }
 
-/// Convert a (possibly projected) storage batch back to the logical schema.
+/// Convert a logical span batch into the legacy binary-id storage form.
+///
+/// Only used to produce format-minor-0 fixtures for compatibility tests.
+#[doc(hidden)]
+pub fn to_legacy_storage_batch(batch: &RecordBatch) -> Result<RecordBatch> {
+    let n = batch.num_rows();
+    let hi = u64_col(batch, col::TRACE_ID_HI)?.ok_or_else(|| corrupt("missing trace_id_hi"))?;
+    let lo = u64_col(batch, col::TRACE_ID_LO)?.ok_or_else(|| corrupt("missing trace_id_lo"))?;
+    let trace: BinaryArray = (0..n)
+        .map(|i| {
+            Some(
+                trace_id_from_u64s(hi.value(i), lo.value(i))
+                    .as_bytes()
+                    .to_vec(),
+            )
+        })
+        .collect();
+    let to_bin = |a: &UInt64Array| -> BinaryArray {
+        (0..n)
+            .map(|i| (!a.is_null(i)).then(|| a.value(i).to_be_bytes().to_vec()))
+            .collect()
+    };
+    let span = u64_col(batch, col::SPAN_ID)?.ok_or_else(|| corrupt("missing span_id"))?;
+    let parent =
+        u64_col(batch, col::PARENT_SPAN_ID)?.ok_or_else(|| corrupt("missing parent_span_id"))?;
+    let legacy = legacy_storage_schema();
+    let mut columns: Vec<ArrayRef> = vec![
+        Arc::new(trace),
+        Arc::new(to_bin(span)),
+        Arc::new(to_bin(parent)),
+    ];
+    for field in legacy.fields().iter().skip(3) {
+        let column = opt_col(batch, field.name())
+            .ok_or_else(|| corrupt(format!("missing {}", field.name())))?;
+        columns.push(cast_column(field.name(), column, field.data_type())?);
+    }
+    RecordBatch::try_new_with_options(
+        legacy,
+        columns,
+        &RecordBatchOptions::new().with_row_count(Some(n)),
+    )
+    .map_err(|e| corrupt(e.to_string()))
+}
+
+fn binary_to_u64(name: &str, a: &ArrayRef) -> Result<UInt64Array> {
+    let a = a
+        .as_binary_opt::<i32>()
+        .ok_or_else(|| corrupt(format!("{} is not Binary", name)))?;
+    (0..a.len())
+        .map(|i| {
+            if a.is_null(i) {
+                return Ok(None);
+            }
+            let bytes: [u8; 8] = a
+                .value(i)
+                .try_into()
+                .map_err(|_| corrupt(format!("{} width", name)))?;
+            Ok(Some(u64::from_be_bytes(bytes)))
+        })
+        .collect()
+}
+
+/// Convert a (possibly projected) storage batch of either [`IdLayout`] back to
+/// the logical schema. Legacy `Binary` ids become `UInt64` columns; a legacy
+/// `trace_id` column becomes `trace_id_hi` + `trace_id_lo`.
 pub fn from_storage_batch(batch: &RecordBatch) -> Result<RecordBatch> {
-    cast_batch(batch, &span_schema())
+    let logical = span_schema();
+    let n = batch.num_rows();
+    let mut fields = Vec::with_capacity(batch.num_columns() + 1);
+    let mut columns: Vec<ArrayRef> = Vec::with_capacity(batch.num_columns() + 1);
+    for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
+        let name = field.name().as_str();
+        match (name, column.data_type()) {
+            (col::LEGACY_TRACE_ID, DataType::Binary) => {
+                let a = column.as_binary::<i32>();
+                let mut hi = Vec::with_capacity(n);
+                let mut lo = Vec::with_capacity(n);
+                for i in 0..n {
+                    let bytes: [u8; 16] = a
+                        .value(i)
+                        .try_into()
+                        .map_err(|_| corrupt("trace_id width"))?;
+                    let (h, l) = trace_id_to_u64s(&TraceId::from_bytes(bytes));
+                    hi.push(h);
+                    lo.push(l);
+                }
+                fields.push(Field::new(col::TRACE_ID_HI, DataType::UInt64, false));
+                columns.push(Arc::new(UInt64Array::from(hi)));
+                fields.push(Field::new(col::TRACE_ID_LO, DataType::UInt64, false));
+                columns.push(Arc::new(UInt64Array::from(lo)));
+            }
+            (col::SPAN_ID | col::PARENT_SPAN_ID, DataType::Binary) => {
+                fields.push(Field::new(name, DataType::UInt64, field.is_nullable()));
+                columns.push(Arc::new(binary_to_u64(name, column)?));
+            }
+            _ => {
+                let want = logical
+                    .field_with_name(name)
+                    .map(|f| f.data_type().clone())
+                    .unwrap_or_else(|_| field.data_type().clone());
+                columns.push(cast_column(name, column, &want)?);
+                fields.push(Field::new(name, want, field.is_nullable()));
+            }
+        }
+    }
+    new_batch(fields, columns, n)
+}
+
+/// Project a logical batch onto `columns` (in that order).
+pub fn project_logical(batch: &RecordBatch, columns: &[&str]) -> Result<RecordBatch> {
+    let schema = batch.schema();
+    let idx = columns
+        .iter()
+        .map(|c| {
+            schema
+                .index_of(c)
+                .map_err(|_| corrupt(format!("missing column {}", c)))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    batch
+        .project(&idx)
+        .map_err(|e| Error::Serialization(e.to_string()))
+}
+
+/// Replace the integer id columns of a logical batch with lowercase hex
+/// strings (`trace_id`, `span_id`, `parent_span_id`), the form ids take in
+/// query results. Batches without id columns are returned unchanged.
+pub fn ids_to_hex(batch: &RecordBatch) -> Result<RecordBatch> {
+    let hi = u64_col(batch, col::TRACE_ID_HI).ok().flatten();
+    let lo = u64_col(batch, col::TRACE_ID_LO).ok().flatten();
+    let n = batch.num_rows();
+    let mut fields = Vec::with_capacity(batch.num_columns());
+    let mut columns: Vec<ArrayRef> = Vec::with_capacity(batch.num_columns());
+    for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
+        match (field.name().as_str(), column.data_type()) {
+            (col::TRACE_ID_HI, DataType::UInt64) => {
+                if let (Some(hi), Some(lo)) = (hi, lo) {
+                    let hex: StringArray = (0..n)
+                        .map(|i| Some(trace_id_from_u64s(hi.value(i), lo.value(i)).to_string()))
+                        .collect();
+                    fields.push(Field::new(col::LEGACY_TRACE_ID, DataType::Utf8, false));
+                    columns.push(Arc::new(hex));
+                } else {
+                    fields.push(field.as_ref().clone());
+                    columns.push(column.clone());
+                }
+            }
+            (col::TRACE_ID_LO, DataType::UInt64) if hi.is_some() => {}
+            (col::SPAN_ID | col::PARENT_SPAN_ID, DataType::UInt64) => {
+                let a = column.as_primitive::<arrow::datatypes::UInt64Type>();
+                let hex: StringArray = (0..n)
+                    .map(|i| (!a.is_null(i)).then(|| span_id_from_u64(a.value(i)).to_string()))
+                    .collect();
+                fields.push(Field::new(
+                    field.name(),
+                    DataType::Utf8,
+                    field.is_nullable(),
+                ));
+                columns.push(Arc::new(hex));
+            }
+            _ => {
+                fields.push(field.as_ref().clone());
+                columns.push(column.clone());
+            }
+        }
+    }
+    new_batch(fields, columns, n)
 }
 
 /// Sort spans by `(project, start_time)`, the on-disk row order of v2 segments.

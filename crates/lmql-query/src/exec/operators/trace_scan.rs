@@ -78,9 +78,9 @@ impl TraceScanOperator {
         };
         for entry in segment_entries {
             let spans = lmql_storage::segment_reader::SegmentReader::scan_spans(
-                lmql_storage::segment_reader::SegmentSource::object(
+                lmql_storage::segment_reader::SegmentSource::for_entry(
                     self.ctx.storage.clone(),
-                    entry.storage_key.clone(),
+                    &entry,
                 ),
                 None,
                 &filter,

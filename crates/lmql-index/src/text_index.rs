@@ -103,6 +103,31 @@ pub struct TextDocument {
     pub timestamp_ms: i64,
 }
 
+impl TextDocument {
+    /// The document of a stored span: its name, and the string attribute
+    /// values (sorted by key) as content.
+    pub fn from_span(span: &lmql_core::Span, segment_id: &str) -> Self {
+        let mut keys: Vec<&String> = span.attributes.keys().collect();
+        keys.sort();
+        let content: Vec<String> = keys
+            .into_iter()
+            .filter_map(|k| match &span.attributes[k] {
+                lmql_core::AttributeValue::String(v) => Some(v.clone()),
+                lmql_core::AttributeValue::StringArray(v) => Some(v.join(" ")),
+                _ => None,
+            })
+            .collect();
+        Self {
+            span_id: span.context.span_id,
+            trace_id: span.context.trace_id,
+            segment_id: segment_id.to_string(),
+            name: span.name.clone(),
+            content: content.join(" "),
+            timestamp_ms: span.start_time.timestamp_millis(),
+        }
+    }
+}
+
 /// Search result from the text index
 #[derive(Clone, Debug)]
 pub struct TextSearchResult {

@@ -370,6 +370,10 @@ impl QueryExecutor {
 
     /// Execute a Query AST directly
     pub async fn execute_query(&self, query: &crate::ast::Query) -> Result<QueryResult> {
+        eval::with_query_now(eval::planning_now(), self.execute_query_inner(query)).await
+    }
+
+    async fn execute_query_inner(&self, query: &crate::ast::Query) -> Result<QueryResult> {
         // Reset expression cache for consistent now() values within this query
         reset_eval_cache();
 
@@ -810,6 +814,15 @@ impl QueryExecutor {
 
     /// Inner execute implementation
     async fn execute_inner(&self, query_str: &str, profile: bool) -> Result<QueryResult> {
+        // Pin now() for planning and execution of this query.
+        eval::with_query_now(
+            eval::planning_now(),
+            self.execute_inner_pinned(query_str, profile),
+        )
+        .await
+    }
+
+    async fn execute_inner_pinned(&self, query_str: &str, profile: bool) -> Result<QueryResult> {
         // Reset expression cache for consistent now() values within this query
         reset_eval_cache();
 
@@ -867,6 +880,11 @@ impl QueryExecutor {
 
     /// Inner execution with optional profiling
     async fn execute_plan_inner(&self, plan: &LogicalPlan, profile: bool) -> Result<QueryResult> {
+        // Evaluate now() exactly as the planner did.
+        eval::with_query_now(plan.now, self.execute_plan_pinned(plan, profile)).await
+    }
+
+    async fn execute_plan_pinned(&self, plan: &LogicalPlan, profile: bool) -> Result<QueryResult> {
         // Reset expression cache for consistent now() values within this query
         reset_eval_cache();
 
@@ -951,7 +969,7 @@ impl QueryExecutor {
                     self.ctx.clone(),
                     project.clone(),
                     time_range.clone(),
-                    pushdown.clone(),
+                    pushdown.as_ref().clone(),
                 ));
                 // If hot WAL is configured, use unified scan (hot + cold)
                 if let Some(ref hot_wal) = self.ctx.hot_wal {

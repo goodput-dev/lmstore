@@ -2,8 +2,9 @@
 //!
 //! Every query runs twice over the same store: once with scan pushdown
 //! (Vortex filter + projection) and once with full segment decodes. The
-//! result rows must be identical. The store mixes v2 (Vortex) segments,
-//! a legacy v1 (rkyv) segment and an archived segment.
+//! result rows must be identical. The store mixes v2 (Vortex) segments with
+//! integer id columns, a v2 segment with the legacy binary id columns (format
+//! minor 0), a legacy v1 (rkyv) segment and an archived segment.
 
 use bytes::Bytes;
 use chrono::{Duration, Utc};
@@ -27,16 +28,35 @@ fn make_spans(project: &str, n: i64, offset_min: i64) -> Vec<Span> {
                 } else {
                     SpanKind::Client
                 })
-                .with_resource(
-                    Resource::new().with_attribute("service.name", format!("svc-{}", i % 3)),
-                )
+                .with_resource(if i % 23 == 0 {
+                    // No service.name at all.
+                    Resource::new().with_attribute("host", "h1")
+                } else {
+                    Resource::new().with_attribute("service.name", format!("svc-{}", i % 3))
+                })
                 .with_attribute("http.status_code", 200 + (i % 3) * 100)
                 .with_attribute(
                     "gen_ai.request.model",
                     if i % 2 == 0 { "gpt-4o" } else { "claude" },
                 )
-                .with_attribute("gen_ai.usage.input_tokens", i * 11)
+                .with_attribute(
+                    "gen_ai.response.model",
+                    if i % 3 == 0 {
+                        "gpt-4o-2024-08-06"
+                    } else {
+                        "claude-3-5"
+                    },
+                )
                 .with_event(SpanEvent::new("chunk").with_attribute("n", i));
+            // Token counts: integers, a float (kept in the attribute list),
+            // and spans without any.
+            span = match i % 17 {
+                3 => span.with_attribute("gen_ai.usage.input_tokens", 512.5),
+                5 => span,
+                _ => span
+                    .with_attribute("gen_ai.usage.input_tokens", i * 11)
+                    .with_attribute("gen_ai.usage.output_tokens", i % 40),
+            };
             match i % 5 {
                 0 => span = span.with_error(format!("failure {}", i)),
                 1 => span = span.with_ok(),
@@ -47,65 +67,73 @@ fn make_spans(project: &str, n: i64, offset_min: i64) -> Vec<Span> {
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Format {
+    V2,
+    V2LegacyBinaryIds,
+    V1,
+}
+
 async fn put_segment(
     storage: &Arc<dyn ObjectStorage>,
     manifest: &ManifestManager,
     segment: Segment,
-    legacy: bool,
+    format: Format,
     tier: StorageTier,
-) {
-    let (key, data) = if legacy {
-        (
+) -> Segment {
+    let (key, data) = match format {
+        Format::V1 => (
             segment.metadata.legacy_storage_key(),
             segment.serialize_v1().unwrap(),
-        )
-    } else {
-        (segment.metadata.storage_key(), segment.serialize().unwrap())
+        ),
+        Format::V2 => (segment.metadata.storage_key(), segment.serialize().unwrap()),
+        Format::V2LegacyBinaryIds => (
+            segment.metadata.storage_key(),
+            segment.serialize_legacy_binary_ids().unwrap(),
+        ),
     };
     storage.put(&key, Bytes::from(data.clone())).await.unwrap();
     let mut entry = SegmentEntry::for_segment(&segment, key, data.len());
     entry.tier = tier;
     manifest.commit_segment(entry).await.unwrap();
+    segment
 }
 
-async fn store() -> Arc<dyn ObjectStorage> {
+struct Store {
+    storage: Arc<dyn ObjectStorage>,
+    /// Segments in commit order: v2, v2, v1, archived v2, legacy-binary v2.
+    segments: Vec<Segment>,
+}
+
+async fn store() -> Store {
     let storage: Arc<dyn ObjectStorage> = Arc::new(MemoryBackend::new());
     let manifest = ManifestManager::new(storage.clone()).await.unwrap();
-    put_segment(
-        &storage,
-        &manifest,
-        Segment::new(make_spans("checkout", 120, 0)),
-        false,
-        StorageTier::Hot,
-    )
-    .await;
-    put_segment(
-        &storage,
-        &manifest,
-        Segment::new(make_spans("support", 80, 30)),
-        false,
-        StorageTier::Hot,
-    )
-    .await;
-    // Legacy v1 segment (millisecond precision, read-only path).
-    put_segment(
-        &storage,
-        &manifest,
-        Segment::new(make_spans("checkout", 40, 200)),
-        true,
-        StorageTier::Hot,
-    )
-    .await;
-    // Archived segment: invisible unless include_archive.
-    put_segment(
-        &storage,
-        &manifest,
-        Segment::new(make_spans("checkout", 10, 5000)),
-        false,
-        StorageTier::Archive,
-    )
-    .await;
-    storage
+    let mut segments = Vec::new();
+    for (spans, format, tier) in [
+        (make_spans("checkout", 120, 0), Format::V2, StorageTier::Hot),
+        (make_spans("support", 80, 30), Format::V2, StorageTier::Hot),
+        // Legacy v1 segment (millisecond precision, read-only path).
+        (
+            make_spans("checkout", 40, 200),
+            Format::V1,
+            StorageTier::Hot,
+        ),
+        // Archived segment: invisible unless include_archive.
+        (
+            make_spans("checkout", 10, 5000),
+            Format::V2,
+            StorageTier::Archive,
+        ),
+        // v2 file written before integer ids (binary id columns).
+        (
+            make_spans("support", 30, 400),
+            Format::V2LegacyBinaryIds,
+            StorageTier::Hot,
+        ),
+    ] {
+        segments.push(put_segment(&storage, &manifest, Segment::new(spans), format, tier).await);
+    }
+    Store { storage, segments }
 }
 
 fn normalize(rows: &[Row]) -> Vec<String> {
@@ -145,35 +173,196 @@ const QUERIES: &[&str] = &[
     "from traces()",
 ];
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pushdown_matches_full_decode() {
-    let storage = store().await;
-    let with = QueryExecutor::new(Arc::new(
-        ExecutionContext::new(storage.clone()).with_scan_pushdown(true),
-    ));
-    let without = QueryExecutor::new(Arc::new(
-        ExecutionContext::new(storage.clone()).with_scan_pushdown(false),
-    ));
+/// Queries whose WHERE pushes a predicate into the scan (checked in EXPLAIN).
+/// `{t1}`, `{t2}` are trace ids from a v2 and the legacy-binary segment,
+/// `{t3}` one from the archived segment.
+const PUSHED_QUERIES: &[&str] = &[
+    // Time: lower and upper bounds, inclusive and exclusive, both columns.
+    "from spans() | where span.start_time < ago(30m) | select span.span_id, span.start_time",
+    "from spans() | where span.start_time <= ago(45m) and span.start_time >= ago(3h) | select span.span_id",
+    "from spans() | where span.end_time < ago(1h) | select span.span_id, span.end_time",
+    "from spans() | where span.end_time > ago(100m) and span.end_time <= now() | select span.span_id",
+    "from spans() | where span.start_time between ago(4h) and ago(1h) | select span.span_id",
+    "from spans() | where ago(1h) > span.start_time | select span.span_id",
+    // Duration.
+    "from spans() | where span.duration_ms >= 200 and span.duration_ms < 400 | select span.span_id, span.duration_ms",
+    "from spans() | where span.duration_ns > 300ms | select span.span_id",
+    "from spans() | where span.duration_ms = 47 | select span.span_id",
+    "from spans() | where span.duration_ms between 100 and 250 | select span.span_id",
+    "from spans() | where span.duration_ns <= 47ms",
+    // Status: every value, negation.
+    "from spans() | where span.status = \"ok\" | select span.span_id",
+    "from spans() | where span.status = \"unset\" | select span.span_id",
+    "from spans() | where span.status = \"error: failure 5\" | select span.span_id",
+    "from spans() | where span.status != \"ok\" | select span.span_id, span.status",
+    "from spans() | where span.status != \"unset\" | select span.span_id, span.status",
+    "from spans() | where span.status in (\"ok\", \"unset\") | select span.span_id",
+    "from spans() | where span.status not in (\"ok\") | select span.span_id",
+    "from spans() | where starts_with(span.status, \"error\") | select span.span_id, span.status",
+    "from spans() | where not (span.status = \"ok\") | select span.span_id",
+    // Service: every spelling.
+    "from spans() | where span.resource.service.name = \"svc-1\" | select span.name, span.project",
+    "from spans() | where span.resource.service_name = \"svc-2\" | select span.span_id",
+    "from spans() | where span.service = \"svc-0\" | select span.span_id, span.service",
+    "from spans() | where span.service_name in (\"svc-0\", \"svc-2\") | select span.span_id",
+    // Name, models, tokens.
+    "from spans() | where span.name in (\"op.1\", \"op.3\") | select span.span_id",
+    "from spans() | where span.attributes.gen_ai.request.model = \"gpt-4o\" | select span.span_id",
+    "from spans() | where span.attributes.gen_ai.response.model in (\"claude-3-5\") | select span.span_id",
+    "from spans() | where span.attributes.gen_ai.usage.input_tokens > 500 | select span.span_id",
+    "from spans() | where span.attributes.gen_ai.usage.input_tokens < 100 | select span.span_id",
+    "from spans() | where span.attributes.gen_ai.usage.input_tokens between 100 and 300",
+    "from spans() | where span.attributes.gen_ai.usage.output_tokens <= 20 and span.name = \"op.2\"",
+    // Trace ids.
+    "from spans() | where span.trace_id = \"{t1}\"",
+    "from spans() | where span.trace_id in (\"{t1}\", \"{t2}\", \"{t3}\") | select span.span_id",
+    // Combined.
+    "from spans(project = \"checkout\") | where span.status = \"ok\" and span.duration_ms < 300 and span.start_time < ago(10m) | summarize count(*) by span.name",
+];
 
-    for q in QUERIES {
-        let a = with
-            .execute(q)
-            .await
-            .unwrap_or_else(|e| panic!("{}: {}", q, e));
-        let b = without
-            .execute(q)
-            .await
-            .unwrap_or_else(|e| panic!("{}: {}", q, e));
-        let (mut na, mut nb) = (normalize(&a.rows), normalize(&b.rows));
-        // Row order is preserved by pushdown; compare sorted only where the
-        // engine's output order is hash-based (trace grouping, summarize).
-        if q.contains("traces(") || q.contains("summarize") {
-            na.sort();
-            nb.sort();
-        }
-        assert_eq!(na, nb, "results differ for query: {}", q);
+/// Queries that legitimately return no rows.
+const EMPTY_OK: &[&str] = &[
+    "from spans() | where span.status = \"error\"",
+    "from spans() | where span.trace_id = \"NOT-A-TRACE-ID\"",
+    "from spans() | where span.name = \"op.1\" and span.name = \"op.2\"",
+];
+
+fn expand(q: &str, store: &Store) -> String {
+    let trace = |seg: usize, span: usize| store.segments[seg].spans[span].trace_id().to_string();
+    q.replace("{t1}", &trace(0, 5))
+        .replace("{t2}", &trace(4, 3))
+        .replace("{t3}", &trace(3, 1))
+}
+
+async fn assert_same(with: &QueryExecutor, without: &QueryExecutor, q: &str, allow_empty: bool) {
+    let a = with
+        .execute(q)
+        .await
+        .unwrap_or_else(|e| panic!("{}: {}", q, e));
+    let b = without
+        .execute(q)
+        .await
+        .unwrap_or_else(|e| panic!("{}: {}", q, e));
+    let (mut na, mut nb) = (normalize(&a.rows), normalize(&b.rows));
+    // Row order is preserved by pushdown; compare sorted only where the
+    // engine's output order is hash-based (trace grouping, summarize).
+    if q.contains("traces(") || q.contains("summarize") {
+        na.sort();
+        nb.sort();
+    }
+    assert_eq!(na, nb, "results differ for query: {}", q);
+    if !allow_empty {
         assert!(!na.is_empty(), "query returned no rows (weak check): {}", q);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pushdown_matches_full_decode() {
+    let store = store().await;
+    for include_archive in [false, true] {
+        let ctx = |pushdown: bool| {
+            Arc::new(
+                ExecutionContext::new(store.storage.clone())
+                    .with_scan_pushdown(pushdown)
+                    .with_include_archive(include_archive),
+            )
+        };
+        let with = QueryExecutor::new(ctx(true));
+        let without = QueryExecutor::new(ctx(false));
+        for q in QUERIES {
+            assert_same(&with, &without, q, false).await;
+        }
+        for q in PUSHED_QUERIES {
+            let q = expand(q, &store);
+            assert_same(&with, &without, &q, false).await;
+        }
+        for q in EMPTY_OK {
+            assert_same(&with, &without, q, true).await;
+        }
+    }
+}
+
+#[test]
+fn every_pushed_query_shows_its_predicate_in_explain() {
+    for q in PUSHED_QUERIES.iter().chain(EMPTY_OK) {
+        let q = q
+            .replace("{t1}", &"a".repeat(32))
+            .replace("{t2}", &"b".repeat(32))
+            .replace("{t3}", &"c".repeat(32));
+        let plan = lmql_query::plan::Planner::plan(&lmql_query::parser::Parser::parse(&q).unwrap());
+        let explain = plan.explain();
+        let pushed = explain
+            .split("pushdown=[")
+            .nth(1)
+            .map(|rest| rest.split(']').next().unwrap_or(""))
+            .unwrap_or("");
+        let rows = pushed
+            .split(", ")
+            .filter(|p| !p.is_empty() && *p != "columns=core" && !p.starts_with("project="))
+            .count();
+        assert!(rows > 0, "no row predicate pushed for {}:\n{}", q, explain);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trace_index_selects_segments() {
+    let store = store().await;
+    // Index only the first two (v2) segments: the others are not covered
+    // and must still be read.
+    let index = Arc::new(lmql_index::TraceIndex::new());
+    for seg in &store.segments[..2] {
+        let id = seg.metadata.id.to_string();
+        let entries = seg
+            .spans
+            .iter()
+            .map(|s| (s.trace_id(), lmql_index::TraceLocation::new(&id, 0)))
+            .collect();
+        index.insert_segment(&id, entries).unwrap();
+    }
+    let indexed = QueryExecutor::new(Arc::new(
+        ExecutionContext::new(store.storage.clone()).with_trace_index(index.clone()),
+    ));
+    let plain = QueryExecutor::new(Arc::new(
+        ExecutionContext::new(store.storage.clone()).with_scan_pushdown(false),
+    ));
+    let t1 = store.segments[0].spans[5].trace_id().to_string();
+    let t2 = store.segments[4].spans[3].trace_id().to_string();
+    for q in [
+        format!("from spans() | where span.trace_id = \"{}\"", t1),
+        format!(
+            "from spans() | where span.trace_id in (\"{}\", \"{}\")",
+            t1, t2
+        ),
+    ] {
+        assert_same(&indexed, &plain, &q, false).await;
+    }
+    // A covered segment without the trace is not opened: 4 hot segments,
+    // segment 1 is covered and has no t1, so 3 are scanned.
+    let q = format!("from spans() | where span.trace_id = \"{}\"", t1);
+    let result = indexed.execute(&q).await.unwrap();
+    assert_eq!(result.stats.segments_scanned, 3, "{:?}", result.stats);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manifest_stats_prune_segments() {
+    let store = store().await;
+    let exec = QueryExecutor::new(Arc::new(ExecutionContext::new(store.storage.clone())));
+    // No segment has this span name: every file is skipped before opening.
+    let result = exec
+        .execute("from spans() | where span.name = \"nope\"")
+        .await
+        .unwrap();
+    assert!(result.rows.is_empty());
+    assert_eq!(result.stats.segments_scanned, 0, "{:?}", result.stats);
+    // Only the "support" segments have spans starting in the window 30-110
+    // minutes ago besides the first checkout segment; the 200-240 minute v1
+    // segment and the 400+ minute one are pruned by their time bounds.
+    let result = exec
+        .execute("from spans() | where span.start_time > ago(150m) and span.start_time < ago(20m)")
+        .await
+        .unwrap();
+    assert!(!result.rows.is_empty());
+    assert_eq!(result.stats.segments_scanned, 2, "{:?}", result.stats);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -182,7 +371,7 @@ async fn pushdown_is_planned_and_reduces_rows() {
     let query = lmql_query::parser::Parser::parse(q).unwrap();
     let plan = lmql_query::plan::Planner::plan(&query);
     let explain = plan.explain();
-    assert!(explain.contains("name=op.2"), "{}", explain);
+    assert!(explain.contains("name in (op.2)"), "{}", explain);
     assert!(explain.contains("start_time>="), "{}", explain);
     assert!(explain.contains("columns=core"), "{}", explain);
 
@@ -191,7 +380,7 @@ async fn pushdown_is_planned_and_reduces_rows() {
     let plan2 = lmql_query::plan::Planner::plan(&lmql_query::parser::Parser::parse(q2).unwrap());
     assert!(!plan2.explain().contains("columns=core"));
 
-    let storage = store().await;
+    let storage = store().await.storage;
     let exec = QueryExecutor::new(Arc::new(ExecutionContext::new(storage)));
     let result = exec.execute(q).await.unwrap();
     assert!(!result.rows.is_empty());
@@ -202,7 +391,7 @@ async fn pushdown_is_planned_and_reduces_rows() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn archive_segments_excluded_by_default() {
-    let storage = store().await;
+    let storage = store().await.storage;
     let q = "from spans(project = \"checkout\") | summarize count(*)";
     let hot = QueryExecutor::new(Arc::new(ExecutionContext::new(storage.clone())));
     let all = QueryExecutor::new(Arc::new(
@@ -221,4 +410,6 @@ async fn archive_segments_excluded_by_default() {
     let all_rows = all.execute(q).await.unwrap().rows;
     assert_eq!(count(&hot_rows), 160);
     assert_eq!(count(&all_rows), 170);
+    let support = "from spans(project = \"support\") | summarize count(*)";
+    assert_eq!(count(&hot.execute(support).await.unwrap().rows), 110);
 }

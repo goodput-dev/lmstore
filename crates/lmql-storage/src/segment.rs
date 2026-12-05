@@ -284,6 +284,10 @@ impl SegmentMetadata {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SegmentFileMetadata {
     pub format_version: u32,
+    /// Minor version within format 2: 0 = binary id columns, 1 = integer id
+    /// columns (see [`columnar::IdLayout`]). Absent (0) in older files.
+    #[serde(default)]
+    pub format_minor: u32,
     pub segment_id: String,
     pub created_at: DateTime<Utc>,
     pub span_count: usize,
@@ -457,6 +461,7 @@ impl Segment {
     pub fn file_metadata(&self) -> SegmentFileMetadata {
         SegmentFileMetadata {
             format_version: SEGMENT_FORMAT_VERSION,
+            format_minor: columnar::FORMAT_MINOR_INTEGER_IDS,
             segment_id: self.metadata.id.to_string(),
             created_at: self.metadata.created_at,
             span_count: self.spans.len(),
@@ -474,11 +479,23 @@ impl Segment {
         self.serialize_with_metadata(&self.file_metadata())
     }
 
+    /// Serialize as a v2 file with the legacy binary id columns (format
+    /// minor 0). Only for compatibility tests and fixtures.
+    #[doc(hidden)]
+    pub fn serialize_legacy_binary_ids(&self) -> Result<Vec<u8>> {
+        let mut meta = self.file_metadata();
+        meta.format_minor = columnar::IdLayout::LegacyBinary.format_minor();
+        self.serialize_with_metadata(&meta)
+    }
+
     fn serialize_with_metadata(&self, meta: &SegmentFileMetadata) -> Result<Vec<u8>> {
         use vortex::file::WriteOptionsSessionExt;
 
         let batch = columnar::spans_to_record_batch(&self.spans)?;
-        let batch = columnar::to_storage_batch(&batch)?;
+        let batch = match columnar::IdLayout::for_minor(meta.format_minor) {
+            columnar::IdLayout::Integer => columnar::to_storage_batch(&batch)?,
+            columnar::IdLayout::LegacyBinary => columnar::to_legacy_storage_batch(&batch)?,
+        };
         let array = vortex::arrow::convert::from_arrow_batch(&batch, false)
             .map_err(|e| vortex_io::from_vortex_err("arrow -> vortex", e))?;
         let meta = serde_json::to_vec(meta).map_err(|e| Error::Serialization(e.to_string()))?;
@@ -556,15 +573,15 @@ impl Segment {
             .open_buffer(vortex::buffer::ByteBuffer::copy_from(data))
             .map_err(|e| corrupted("unknown", format!("invalid vortex file: {}", e)))?;
         let meta = parse_file_metadata(file.metadata_segment(SEGMENT_METADATA_KEY))?;
+        let layout = vortex_io::id_layout(file.dtype());
+        let schema = match layout {
+            columnar::IdLayout::Integer => columnar::storage_schema(),
+            columnar::IdLayout::LegacyBinary => columnar::legacy_storage_schema(),
+        };
 
         let reader = file
             .scan()
-            .and_then(|scan| {
-                scan.into_record_batch_reader(
-                    columnar::storage_schema(),
-                    vortex_io::blocking_runtime(),
-                )
-            })
+            .and_then(|scan| scan.into_record_batch_reader(schema, vortex_io::blocking_runtime()))
             .map_err(|e| corrupted(&meta.segment_id, format!("scan: {}", e)))?;
 
         let mut spans = Vec::with_capacity(meta.span_count);

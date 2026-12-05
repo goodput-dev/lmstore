@@ -445,6 +445,23 @@ impl VortexReader {
         Ok(Arc::new(schema))
     }
 
+    /// lmql segment files store ids as integer halves; show them as the hex
+    /// strings span queries use. Other files pass through unchanged.
+    fn present(
+        batch: arrow::record_batch::RecordBatch,
+    ) -> Result<arrow::record_batch::RecordBatch> {
+        use lmql_storage::columnar::col;
+        if batch.schema().index_of(col::TRACE_ID_HI).is_err() {
+            return Ok(batch);
+        }
+        lmql_storage::columnar::ids_to_hex(&batch)
+    }
+
+    fn present_schema(schema: &Arc<Schema>) -> Result<Arc<Schema>> {
+        let empty = arrow::record_batch::RecordBatch::new_empty(schema.clone());
+        Ok(Self::present(empty)?.schema())
+    }
+
     /// Read schema from the Vortex file
     // Early return of a borrow followed by mutation needs the unwrap (NLL limitation).
     #[allow(clippy::unnecessary_unwrap)]
@@ -454,7 +471,9 @@ impl VortexReader {
         }
         let file = self.open()?;
         let schema = self.arrow_schema(&file)?;
-        self.schema = Some(arrow_rows::arrow_schema_to_table_schema(&schema));
+        self.schema = Some(arrow_rows::arrow_schema_to_table_schema(
+            &Self::present_schema(&schema)?.as_ref().clone(),
+        ));
         Ok(self.schema.as_ref().unwrap())
     }
 
@@ -479,11 +498,13 @@ impl VortexReader {
             let batch = batch.map_err(|e| Error::Query {
                 reason: format!("Failed to read Vortex batch from '{}': {}", self.path, e),
             })?;
-            rows.extend(arrow_rows::batch_to_rows(&batch));
+            rows.extend(arrow_rows::batch_to_rows(&Self::present(batch)?));
         }
 
         if self.schema.is_none() {
-            self.schema = Some(arrow_rows::arrow_schema_to_table_schema(&schema));
+            self.schema = Some(arrow_rows::arrow_schema_to_table_schema(
+                &Self::present_schema(&schema)?.as_ref().clone(),
+            ));
         }
         Ok(rows)
     }

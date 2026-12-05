@@ -192,3 +192,13 @@ impl VortexReadAt for ObjectStorageReadAt {
         .boxed()
     }
 }
+
+/// The span id layout of a Vortex segment file, from its top-level schema.
+pub fn id_layout(dtype: &vortex::dtype::DType) -> crate::columnar::IdLayout {
+    match dtype.as_struct_fields_opt() {
+        Some(fields) => {
+            crate::columnar::IdLayout::detect(fields.names().iter().map(|n| n.as_ref()))
+        }
+        None => crate::columnar::IdLayout::Integer,
+    }
+}

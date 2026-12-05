@@ -280,8 +280,11 @@ mod formats {
             .collect();
         starts.sort();
         ScanFilter {
-            name: Some(segment.spans[0].name.clone()),
-            start_time_min_ns: Some(starts[starts.len() / 2]),
+            names: Some(vec![segment.spans[0].name.clone()]),
+            start_time: lmql_storage::segment_reader::I64Range {
+                min: Some(starts[starts.len() / 2]),
+                max: None,
+            },
             ..Default::default()
         }
     }

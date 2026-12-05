@@ -262,7 +262,8 @@ impl IngestPipeline {
                 .collect();
 
             // Batch insert all index entries at once
-            self.trace_index.insert_many(index_entries)?;
+            self.trace_index
+                .insert_segment(&segment_id, index_entries)?;
 
             // Update duration index if configured
             if let Some(duration_index) = &self.duration_index {

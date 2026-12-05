@@ -45,8 +45,12 @@ pub struct SpanScanOperator {
     started: bool,
     /// Number of segments scanned
     segments_scanned_count: usize,
-    /// Number of segments skipped due to time/project filtering
+    /// Number of segments skipped (all pruning steps)
     segments_skipped_count: usize,
+    /// Segments ruled out by manifest statistics
+    segments_pruned_by_stats: usize,
+    /// Segments ruled out by the trace index
+    segments_pruned_by_trace_index: usize,
     /// Whether this operator has been cancelled (e.g., by LIMIT)
     cancelled: bool,
     /// Profiling: rows output
@@ -83,6 +87,8 @@ impl SpanScanOperator {
             started: false,
             segments_scanned_count: 0,
             segments_skipped_count: 0,
+            segments_pruned_by_stats: 0,
+            segments_pruned_by_trace_index: 0,
             cancelled: false,
             rows_out: 0,
             timer: OperatorTimer::new(),
@@ -98,40 +104,48 @@ impl SpanScanOperator {
         pushdown: &ScanPushdown,
         enabled: bool,
     ) -> ScanFilter {
-        let mut filter = ScanFilter {
-            project: project.clone(),
-            ..Default::default()
+        let mut filter = if enabled {
+            pushdown.to_scan_filter()
+        } else {
+            ScanFilter::default()
         };
-        if enabled {
-            if filter.project.is_none() {
-                filter.project = pushdown.project.clone();
-            }
-            filter.start_time_min_ns = pushdown
-                .start_time_min
-                .map(|t| t.timestamp_nanos_opt().unwrap_or(i64::MIN));
-            filter.end_time_min_ns = pushdown
-                .end_time_min
-                .map(|t| t.timestamp_nanos_opt().unwrap_or(i64::MIN));
-            filter.name = pushdown.name.clone();
-            filter.service_name = pushdown.service_name.clone();
-            filter.status_code = pushdown.status_code;
+        if project.is_some() {
+            filter.project = project.clone();
         }
         filter
     }
 
     /// Load segment entries (metadata only) from manifest.
     /// Actual segment data is loaded lazily in next_batch().
+    ///
+    /// Segments are pruned in three steps before any file is opened: tier,
+    /// time range and project ([`select_segments`]); the pushed filter
+    /// against the manifest statistics; and, for `trace_id` lookups, the
+    /// trace index.
     async fn load_segment_entries(&mut self) -> Result<()> {
         let manifest = lmql_storage::ManifestManager::new(self.ctx.storage.clone()).await?;
         let current = manifest.current().await;
-        let (entries, skipped) = select_segments(
+        let (mut entries, skipped) = select_segments(
             current.segments().iter(),
             &self.project,
             &self.time_range,
             self.ctx.include_archive,
         );
-        self.segment_entries = entries;
         self.segments_skipped_count += skipped;
+        if self.ctx.scan_pushdown {
+            let filter = Self::scan_filter(&self.project, &self.pushdown, true);
+            let before = entries.len();
+            entries.retain(|e| filter.may_match_entry(e));
+            self.segments_pruned_by_stats = before - entries.len();
+            if let (Some(ids), Some(index)) = (&filter.trace_ids, &self.ctx.trace_index) {
+                let before = entries.len();
+                entries = segments_for_traces(entries, ids, index)?;
+                self.segments_pruned_by_trace_index = before - entries.len();
+            }
+            self.segments_skipped_count +=
+                self.segments_pruned_by_stats + self.segments_pruned_by_trace_index;
+        }
+        self.segment_entries = entries;
         self.started = true;
         Ok(())
     }
@@ -147,7 +161,7 @@ impl SpanScanOperator {
         let filter = Self::scan_filter(&self.project, &self.pushdown, enabled);
         let projection = (enabled && self.pushdown.core_columns_only).then_some(CORE_COLUMNS);
         let stream = SegmentReader::scan(
-            SegmentSource::object(self.ctx.storage.clone(), entry.storage_key.clone()),
+            SegmentSource::for_entry(self.ctx.storage.clone(), entry),
             projection,
             &filter,
         )
@@ -323,8 +337,11 @@ impl Operator for SpanScanOperator {
             rows_out: self.rows_out,
             elapsed: self.timer.elapsed(),
             details: Some(format!(
-                "segments: {} scanned, {} skipped",
-                self.segments_scanned_count, self.segments_skipped_count
+                "segments: {} scanned, {} skipped ({} by stats, {} by trace index)",
+                self.segments_scanned_count,
+                self.segments_skipped_count,
+                self.segments_pruned_by_stats,
+                self.segments_pruned_by_trace_index
             )),
         })
     }
@@ -336,6 +353,31 @@ impl Operator for SpanScanOperator {
     fn operator_type(&self) -> &'static str {
         "Scan"
     }
+}
+
+/// Keep the segments that may hold one of `trace_ids`.
+///
+/// A segment is ruled out only if the trace index covers it (all its trace
+/// ids were indexed) and none of the ids maps to it. Segments the index does
+/// not cover are always kept, so a partial index never loses rows.
+pub(crate) fn segments_for_traces(
+    entries: Vec<lmql_storage::SegmentEntry>,
+    trace_ids: &[lmql_core::TraceId],
+    index: &lmql_index::TraceIndex,
+) -> Result<Vec<lmql_storage::SegmentEntry>> {
+    let mut hits = std::collections::HashSet::new();
+    for id in trace_ids {
+        if let Some(locations) = index.lookup(*id)? {
+            hits.extend(locations.into_iter().map(|l| l.segment_id));
+        }
+    }
+    Ok(entries
+        .into_iter()
+        .filter(|e| {
+            let id = e.id.to_string();
+            hits.contains(&id) || !index.is_segment_indexed(&id)
+        })
+        .collect())
 }
 
 /// Choose the segments a scan must read (manifest-level pruning).

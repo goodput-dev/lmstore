@@ -7,40 +7,146 @@
 //! - **v2 (Vortex)**: the projection and the [`ScanFilter`] are pushed into the
 //!   Vortex scan. Vortex prunes chunks with its zone maps and evaluates the
 //!   predicate on the encoded data; only the needed column chunks are fetched
-//!   (ranged reads through [`ObjectStorageReadAt`]).
+//!   (ranged reads through [`ObjectStorageReadAt`]). Both id layouts
+//!   ([`IdLayout`]) are read; the filter is translated for the file's layout.
 //! - **v1 (legacy rkyv)**: the whole object is read and decoded, then the same
 //!   filter and projection are applied in memory. Results are identical.
+//!
+//! Before a file is opened, [`ScanFilter::may_match_entry`] prunes whole
+//! segments using the manifest entry (time bounds, projects and the
+//! [`EntryStats`] sets).
 
 use crate::backend::ObjectStorage;
-use crate::columnar::{self, col};
-use crate::segment::{Segment, SegmentFormat};
+use crate::columnar::{self, col, IdLayout};
+use crate::manifest::{EntryStats, SegmentEntry};
+use crate::segment::{catch_decode_panic, Segment, SegmentFormat};
 use crate::vortex_io::{self, ObjectStorageReadAt};
 use arrow::record_batch::RecordBatch;
 use bytes::Bytes;
 use futures::stream::{self, BoxStream};
-use futures::{StreamExt, TryStreamExt};
-use lmql_core::{Error, Result, Span, SpanStatus};
+use futures::{FutureExt, StreamExt, TryStreamExt};
+use lmql_core::{AttributeValue, Error, Result, Span, SpanStatus, TraceId};
 use std::sync::Arc;
-use vortex::expr::{and_collect, col as vcol, eq, gt_eq, lit, lt_eq, root, select, Expression};
+use vortex::expr::{
+    and, and_collect, col as vcol, eq, gt_eq, is_null, lit, lt_eq, or, or_collect, root, select,
+    Expression,
+};
 use vortex::scalar::Scalar;
+
+/// Inclusive `i64` bounds; either side may be open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct I64Range {
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+}
+
+impl I64Range {
+    pub fn is_unbounded(&self) -> bool {
+        self.min.is_none() && self.max.is_none()
+    }
+
+    pub fn contains(&self, v: i64) -> bool {
+        self.min.is_none_or(|m| v >= m) && self.max.is_none_or(|m| v <= m)
+    }
+
+    /// Whether `[lo, hi]` may hold a value in range.
+    pub fn overlaps(&self, lo: i64, hi: i64) -> bool {
+        self.min.is_none_or(|m| hi >= m) && self.max.is_none_or(|m| lo <= m)
+    }
+
+    /// Tighten the lower bound (`v` inclusive).
+    pub fn at_least(&mut self, v: i64) {
+        self.min = Some(self.min.map_or(v, |m| m.max(v)));
+    }
+
+    /// Tighten the upper bound (`v` inclusive).
+    pub fn at_most(&mut self, v: i64) {
+        self.max = Some(self.max.map_or(v, |m| m.min(v)));
+    }
+
+    /// Whether no value can satisfy the range.
+    pub fn is_empty(&self) -> bool {
+        matches!((self.min, self.max), (Some(a), Some(b)) if a > b)
+    }
+}
+
+/// Intersect an optional `IN` set with another (`None` = unconstrained).
+pub fn intersect_set<T: PartialEq + Clone>(current: &mut Option<Vec<T>>, values: &[T]) {
+    *current = Some(match current.take() {
+        None => {
+            let mut out: Vec<T> = Vec::with_capacity(values.len());
+            for v in values {
+                if !out.contains(v) {
+                    out.push(v.clone());
+                }
+            }
+            out
+        }
+        Some(existing) => existing
+            .into_iter()
+            .filter(|v| values.contains(v))
+            .collect(),
+    });
+}
 
 /// Row filter pushed into segment scans.
 ///
-/// Every condition is optional; set conditions are AND-ed. Time bounds are
-/// inclusive nanoseconds since the epoch.
+/// Every condition is optional; set conditions are AND-ed. Time and duration
+/// bounds are inclusive nanoseconds. `Some(vec![])` for a set means no row can
+/// match. Token ranges apply to the dedicated integer token columns and let
+/// rows without an integer token value through (the attribute may hold
+/// another type that the query evaluates itself).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScanFilter {
-    pub start_time_min_ns: Option<i64>,
-    pub start_time_max_ns: Option<i64>,
-    pub end_time_min_ns: Option<i64>,
-    pub end_time_max_ns: Option<i64>,
+    pub start_time: I64Range,
+    pub end_time: I64Range,
+    /// `end_time - start_time` in nanoseconds (the `duration_ns` column).
+    pub duration: I64Range,
     pub project: Option<String>,
-    pub service_name: Option<String>,
-    /// OTLP status code (0 unset, 1 ok, 2 error).
-    pub status_code: Option<u8>,
-    pub name: Option<String>,
+    /// `service.name` IN.
+    pub service_names: Option<Vec<String>>,
+    /// OTLP status code IN (0 unset, 1 ok, 2 error).
+    pub status_codes: Option<Vec<u8>>,
+    /// Span name IN.
+    pub names: Option<Vec<String>>,
+    /// `gen_ai.request.model` (string) IN.
+    pub request_models: Option<Vec<String>>,
+    /// `gen_ai.response.model` (string) IN.
+    pub response_models: Option<Vec<String>>,
+    /// `gen_ai.usage.input_tokens` (integer) range.
+    pub input_tokens: I64Range,
+    /// `gen_ai.usage.output_tokens` (integer) range.
+    pub output_tokens: I64Range,
+    /// Trace id IN.
+    pub trace_ids: Option<Vec<TraceId>>,
     /// [`crate::media::Modality`] as `u8`.
     pub modality: Option<u8>,
+}
+
+const REQUEST_MODEL_KEY: &str = "gen_ai.request.model";
+const RESPONSE_MODEL_KEY: &str = "gen_ai.response.model";
+const INPUT_TOKENS_KEY: &str = "gen_ai.usage.input_tokens";
+const OUTPUT_TOKENS_KEY: &str = "gen_ai.usage.output_tokens";
+
+fn in_set<T: PartialEq>(set: &Option<Vec<T>>, v: Option<&T>) -> bool {
+    match set {
+        None => true,
+        Some(values) => v.is_some_and(|v| values.contains(v)),
+    }
+}
+
+fn attr_str<'a>(span: &'a Span, key: &str) -> Option<&'a String> {
+    match span.attributes.get(key) {
+        Some(AttributeValue::String(s)) => Some(s),
+        _ => None,
+    }
+}
+
+fn attr_int(span: &Span, key: &str) -> Option<i64> {
+    match span.attributes.get(key) {
+        Some(AttributeValue::Int(v)) => Some(*v),
+        _ => None,
+    }
 }
 
 impl ScanFilter {
@@ -59,32 +165,55 @@ impl ScanFilter {
         self
     }
 
-    /// Evaluate the filter on a decoded span (reference semantics).
+    /// Whether the filter provably matches no row at all.
+    pub fn is_unsatisfiable(&self) -> bool {
+        let empty = |s: Option<usize>| s == Some(0);
+        self.start_time.is_empty()
+            || self.end_time.is_empty()
+            || self.duration.is_empty()
+            || self.input_tokens.is_empty()
+            || self.output_tokens.is_empty()
+            || empty(self.service_names.as_ref().map(Vec::len))
+            || empty(self.status_codes.as_ref().map(Vec::len))
+            || empty(self.names.as_ref().map(Vec::len))
+            || empty(self.request_models.as_ref().map(Vec::len))
+            || empty(self.response_models.as_ref().map(Vec::len))
+            || empty(self.trace_ids.as_ref().map(Vec::len))
+    }
+
+    /// Evaluate the filter on a decoded span (reference semantics; the Vortex
+    /// expression returns exactly these rows).
     pub fn matches(&self, span: &Span) -> bool {
         let start = span.start_time.timestamp_nanos_opt().unwrap_or(i64::MIN);
         let end = span.end_time.timestamp_nanos_opt().unwrap_or(i64::MAX);
-        if self.start_time_min_ns.is_some_and(|t| start < t)
-            || self.start_time_max_ns.is_some_and(|t| start > t)
-            || self.end_time_min_ns.is_some_and(|t| end < t)
-            || self.end_time_max_ns.is_some_and(|t| end > t)
+        if !self.start_time.contains(start)
+            || !self.end_time.contains(end)
+            || !self.duration.contains(end.saturating_sub(start))
         {
             return false;
         }
         if self.project.as_ref().is_some_and(|p| &span.project != p) {
             return false;
         }
-        if let Some(svc) = &self.service_name {
-            if span.resource.service_name() != Some(svc.as_str()) {
-                return false;
-            }
-        }
-        if self
-            .status_code
-            .is_some_and(|c| columnar::status_code(&span.status) != c)
+        let service = match span.resource.attributes.get(columnar::SERVICE_NAME_KEY) {
+            Some(AttributeValue::String(s)) => Some(s),
+            _ => None,
+        };
+        if !in_set(&self.service_names, service)
+            || !in_set(
+                &self.status_codes,
+                Some(&columnar::status_code(&span.status)),
+            )
+            || !in_set(&self.names, Some(&span.name))
+            || !in_set(&self.request_models, attr_str(span, REQUEST_MODEL_KEY))
+            || !in_set(&self.response_models, attr_str(span, RESPONSE_MODEL_KEY))
+            || !in_set(&self.trace_ids, Some(&span.context.trace_id))
         {
             return false;
         }
-        if self.name.as_ref().is_some_and(|n| &span.name != n) {
+        if attr_int(span, INPUT_TOKENS_KEY).is_some_and(|v| !self.input_tokens.contains(v))
+            || attr_int(span, OUTPUT_TOKENS_KEY).is_some_and(|v| !self.output_tokens.contains(v))
+        {
             return false;
         }
         if let Some(m) = self.modality {
@@ -97,14 +226,74 @@ impl ScanFilter {
     }
 
     /// Whether a segment's time bounds can contain matching rows.
+    ///
+    /// `min_start` is the smallest start time and `max_end` the largest end
+    /// time in the segment.
     pub fn may_overlap(&self, min_start: i64, max_end: i64) -> bool {
-        !(self.start_time_max_ns.is_some_and(|t| min_start > t)
-            || self.end_time_min_ns.is_some_and(|t| max_end < t)
-            || self.start_time_min_ns.is_some_and(|t| max_end < t))
+        self.start_time.max.is_none_or(|t| min_start <= t)
+            && self.end_time.min.is_none_or(|t| max_end >= t)
     }
 
-    /// The equivalent Vortex filter expression (None when empty).
-    pub fn to_vortex_expr(&self) -> Option<Expression> {
+    /// Segment-level pruning from a manifest entry: `false` means no row of
+    /// the segment can match, so the file need not be opened.
+    pub fn may_match_entry(&self, entry: &SegmentEntry) -> bool {
+        if self.is_unsatisfiable() {
+            return false;
+        }
+        if let Some(p) = &self.project {
+            if !entry.projects.iter().any(|e| e == p) {
+                return false;
+            }
+        }
+        let ns = |t: &chrono::DateTime<chrono::Utc>| t.timestamp_nanos_opt();
+        if let (Some(min_start), Some(max_end)) =
+            (ns(&entry.min_timestamp), ns(&entry.max_timestamp))
+        {
+            if !self.may_overlap(min_start, max_end) {
+                return false;
+            }
+        }
+        match &entry.stats {
+            Some(stats) => self.may_match_stats(stats),
+            None => true,
+        }
+    }
+
+    fn may_match_stats(&self, stats: &EntryStats) -> bool {
+        fn disjoint(filter: &Option<Vec<String>>, present: &Option<Vec<String>>) -> bool {
+            match (filter, present) {
+                (Some(want), Some(have)) => !want.iter().any(|w| have.contains(w)),
+                _ => false,
+            }
+        }
+        if stats
+            .start_time_max_ns
+            .is_some_and(|t| self.start_time.min.is_some_and(|m| t < m))
+            || stats
+                .end_time_min_ns
+                .is_some_and(|t| self.end_time.max.is_some_and(|m| t > m))
+        {
+            return false;
+        }
+        if let (Some(lo), Some(hi)) = (stats.duration_min_ns, stats.duration_max_ns) {
+            if !self.duration.overlaps(lo, hi) {
+                return false;
+            }
+        }
+        if let (Some(codes), Some(mask)) = (&self.status_codes, stats.status_mask) {
+            if !codes.iter().any(|c| *c < 8 && mask & (1 << c) != 0) {
+                return false;
+            }
+        }
+        !(disjoint(&self.service_names, &stats.services)
+            || disjoint(&self.names, &stats.names)
+            || disjoint(&self.request_models, &stats.request_models)
+            || disjoint(&self.response_models, &stats.response_models))
+    }
+
+    /// The equivalent Vortex filter expression for a file with `layout`
+    /// (None when the filter is empty).
+    pub fn to_vortex_expr(&self, layout: IdLayout) -> Option<Expression> {
         let ts = |ns: i64| {
             lit(Scalar::extension::<vortex::extension::datetime::Timestamp>(
                 vortex::extension::datetime::TimestampOptions {
@@ -114,35 +303,127 @@ impl ScanFilter {
                 Scalar::from(ns),
             ))
         };
+        let str_in = |column: &str, values: &[String]| -> Expression {
+            or_collect(values.iter().map(|v| eq(vcol(column), lit(v.as_str()))))
+                .unwrap_or_else(|| lit(false))
+        };
         let mut parts: Vec<Expression> = Vec::new();
-        if let Some(t) = self.start_time_min_ns {
-            parts.push(gt_eq(vcol(col::START_TIME_NS), ts(t)));
+        for (column, range) in [
+            (col::START_TIME_NS, &self.start_time),
+            (col::END_TIME_NS, &self.end_time),
+        ] {
+            if let Some(t) = range.min {
+                parts.push(gt_eq(vcol(column), ts(t)));
+            }
+            if let Some(t) = range.max {
+                parts.push(lt_eq(vcol(column), ts(t)));
+            }
         }
-        if let Some(t) = self.start_time_max_ns {
-            parts.push(lt_eq(vcol(col::START_TIME_NS), ts(t)));
+        if let Some(d) = self.duration.min {
+            parts.push(gt_eq(vcol(col::DURATION_NS), lit(d)));
         }
-        if let Some(t) = self.end_time_min_ns {
-            parts.push(gt_eq(vcol(col::END_TIME_NS), ts(t)));
-        }
-        if let Some(t) = self.end_time_max_ns {
-            parts.push(lt_eq(vcol(col::END_TIME_NS), ts(t)));
+        if let Some(d) = self.duration.max {
+            parts.push(lt_eq(vcol(col::DURATION_NS), lit(d)));
         }
         if let Some(p) = &self.project {
             parts.push(eq(vcol(col::PROJECT), lit(p.as_str())));
         }
-        if let Some(s) = &self.service_name {
-            parts.push(eq(vcol(col::SERVICE_NAME), lit(s.as_str())));
+        if let Some(s) = &self.service_names {
+            parts.push(str_in(col::SERVICE_NAME, s));
         }
-        if let Some(c) = self.status_code {
-            parts.push(eq(vcol(col::STATUS_CODE), lit(c)));
+        if let Some(codes) = &self.status_codes {
+            parts.push(
+                or_collect(codes.iter().map(|c| eq(vcol(col::STATUS_CODE), lit(*c))))
+                    .unwrap_or_else(|| lit(false)),
+            );
         }
-        if let Some(n) = &self.name {
-            parts.push(eq(vcol(col::NAME), lit(n.as_str())));
+        if let Some(n) = &self.names {
+            parts.push(str_in(col::NAME, n));
+        }
+        if let Some(m) = &self.request_models {
+            parts.push(str_in(col::GEN_AI_REQUEST_MODEL, m));
+        }
+        if let Some(m) = &self.response_models {
+            parts.push(str_in(col::GEN_AI_RESPONSE_MODEL, m));
+        }
+        for (column, range) in [
+            (col::GEN_AI_INPUT_TOKENS, &self.input_tokens),
+            (col::GEN_AI_OUTPUT_TOKENS, &self.output_tokens),
+        ] {
+            if range.is_unbounded() {
+                continue;
+            }
+            let mut bounds = Vec::new();
+            if let Some(v) = range.min {
+                bounds.push(gt_eq(vcol(column), lit(v)));
+            }
+            if let Some(v) = range.max {
+                bounds.push(lt_eq(vcol(column), lit(v)));
+            }
+            if let Some(b) = and_collect(bounds) {
+                parts.push(or(is_null(vcol(column)), b));
+            }
+        }
+        if let Some(ids) = &self.trace_ids {
+            let per_id = ids.iter().map(|id| match layout {
+                IdLayout::Integer => {
+                    let (hi, lo) = columnar::trace_id_to_u64s(id);
+                    and(
+                        eq(vcol(col::TRACE_ID_HI), lit(hi)),
+                        eq(vcol(col::TRACE_ID_LO), lit(lo)),
+                    )
+                }
+                IdLayout::LegacyBinary => eq(
+                    vcol(col::LEGACY_TRACE_ID),
+                    lit(Scalar::binary(
+                        vortex::buffer::ByteBuffer::copy_from(id.as_bytes()),
+                        vortex::dtype::Nullability::NonNullable,
+                    )),
+                ),
+            });
+            parts.push(or_collect(per_id).unwrap_or_else(|| lit(false)));
         }
         if let Some(m) = self.modality {
             parts.push(eq(vcol(col::MODALITY), lit(m)));
         }
         and_collect(parts)
+    }
+
+    /// Human-readable list of the pushed predicates (for EXPLAIN).
+    pub fn describe(&self) -> Vec<String> {
+        fn range(name: &str, r: &I64Range, out: &mut Vec<String>) {
+            if let Some(v) = r.min {
+                out.push(format!("{}>={}", name, v));
+            }
+            if let Some(v) = r.max {
+                out.push(format!("{}<={}", name, v));
+            }
+        }
+        fn set<T: std::fmt::Display>(name: &str, s: &Option<Vec<T>>, out: &mut Vec<String>) {
+            if let Some(values) = s {
+                let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+                out.push(format!("{} in ({})", name, values.join(", ")));
+            }
+        }
+        let mut out = Vec::new();
+        range("start_time_ns", &self.start_time, &mut out);
+        range("end_time_ns", &self.end_time, &mut out);
+        range("duration_ns", &self.duration, &mut out);
+        if let Some(p) = &self.project {
+            out.push(format!("project={}", p));
+        }
+        set("service_name", &self.service_names, &mut out);
+        set("status_code", &self.status_codes, &mut out);
+        set("name", &self.names, &mut out);
+        set("gen_ai_request_model", &self.request_models, &mut out);
+        set("gen_ai_response_model", &self.response_models, &mut out);
+        range("gen_ai_usage_input_tokens", &self.input_tokens, &mut out);
+        range("gen_ai_usage_output_tokens", &self.output_tokens, &mut out);
+        set("trace_id", &self.trace_ids, &mut out);
+        if let Some(m) = self.modality {
+            out.push(format!("modality={}", m));
+        }
+        out
     }
 }
 
@@ -156,7 +437,10 @@ pub enum SegmentSource {
         storage: Arc<dyn ObjectStorage>,
         key: String,
         /// Object size if known (e.g. from the manifest); saves a `HEAD`.
+        /// A wrong size makes the open fail once and fall back to `HEAD`.
         size: Option<u64>,
+        /// Row count the file must hold (from the manifest), checked on open.
+        expected_rows: Option<u64>,
     },
 }
 
@@ -166,6 +450,18 @@ impl SegmentSource {
             storage,
             key: key.into(),
             size: None,
+            expected_rows: None,
+        }
+    }
+
+    /// Source for a manifest entry: uses the recorded size (no `HEAD`) and
+    /// checks the file's row count against the entry.
+    pub fn for_entry(storage: Arc<dyn ObjectStorage>, entry: &SegmentEntry) -> Self {
+        SegmentSource::Object {
+            storage,
+            key: entry.storage_key.clone(),
+            size: (entry.size_bytes > 0).then_some(entry.size_bytes as u64),
+            expected_rows: Some(entry.span_count as u64),
         }
     }
 }
@@ -173,12 +469,22 @@ impl SegmentSource {
 /// Column projection: `None` means every column.
 pub type Projection<'a> = Option<&'a [&'a str]>;
 
+fn corrupted(key: &str, reason: impl Into<String>) -> Error {
+    Error::SegmentCorrupted {
+        segment_id: key.to_string(),
+        reason: reason.into(),
+    }
+}
+
 /// Projected, filtered segment scans.
 pub struct SegmentReader;
 
 impl SegmentReader {
     /// Scan a segment, returning record batches in the logical span schema
     /// restricted to `projection` (all columns when `None`).
+    ///
+    /// Decoder panics (possible on corrupted input) surface as
+    /// [`Error::SegmentCorrupted`] items instead of unwinding.
     pub async fn scan(
         source: SegmentSource,
         projection: Projection<'_>,
@@ -213,56 +519,96 @@ impl SegmentReader {
                     .filter(|s| filter.matches(s))
                     .collect();
                 let batch = columnar::spans_to_record_batch(&spans)?;
-                let schema = batch.schema();
-                let idx = columns
-                    .iter()
-                    .map(|c| {
-                        schema.index_of(c).map_err(|_| Error::Query {
-                            reason: format!("unknown span column {}", c),
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                let batch = batch
-                    .project(&idx)
-                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                let col_refs: Vec<&str> = columns.iter().map(|s| s.as_str()).collect();
+                let batch =
+                    columnar::project_logical(&batch, &col_refs).map_err(|_| Error::Query {
+                        reason: format!("unknown span column in {:?}", columns),
+                    })?;
                 Ok(stream::once(async move { Ok(batch) }).boxed())
             }
-            SegmentFormat::V2Vortex => Self::scan_v2(source, columns, filter).await,
+            SegmentFormat::V2Vortex => {
+                let filter = filter.clone();
+                let opened = std::panic::AssertUnwindSafe(Self::scan_v2(source, columns, filter))
+                    .catch_unwind()
+                    .await;
+                let stream = match opened {
+                    Ok(result) => result?,
+                    Err(panic) => return Err(panic_error(panic)),
+                };
+                Ok(std::panic::AssertUnwindSafe(stream)
+                    .catch_unwind()
+                    .map(|item| item.unwrap_or_else(|panic| Err(panic_error(panic))))
+                    .boxed())
+            }
+        }
+    }
+
+    async fn open_v2(source: &SegmentSource) -> Result<(vortex::file::VortexFile, String)> {
+        use vortex::file::OpenOptionsSessionExt;
+
+        let session = vortex_io::tokio_session();
+        let open_err = |key: &str, e| corrupted(key, format!("invalid vortex file: {}", e));
+        match source {
+            SegmentSource::Bytes(b) => {
+                let file = session
+                    .open_options()
+                    .open_buffer(vortex::buffer::ByteBuffer::copy_from(b.as_ref()))
+                    .map_err(|e| open_err("unknown", e))?;
+                Ok((file, "unknown".into()))
+            }
+            SegmentSource::Object {
+                storage,
+                key,
+                size,
+                expected_rows,
+            } => {
+                let open = |size: Option<u64>| {
+                    let mut read_at = ObjectStorageReadAt::new(storage.clone(), key.clone());
+                    if let Some(size) = size {
+                        read_at = read_at.with_size(size);
+                    }
+                    session.open_options().open(Arc::new(read_at))
+                };
+                let file = match open(*size).await {
+                    Ok(file) => file,
+                    // A stale or wrong recorded size: ask the store instead.
+                    Err(_) if size.is_some() => open(None).await.map_err(|e| open_err(key, e))?,
+                    Err(e) => return Err(open_err(key, e)),
+                };
+                if let Some(expected) = expected_rows {
+                    if file.row_count() != *expected {
+                        return Err(corrupted(
+                            key,
+                            format!(
+                                "row count mismatch: manifest says {}, file holds {}",
+                                expected,
+                                file.row_count()
+                            ),
+                        ));
+                    }
+                }
+                Ok((file, key.clone()))
+            }
         }
     }
 
     async fn scan_v2(
         source: SegmentSource,
         columns: Vec<String>,
-        filter: &ScanFilter,
+        filter: ScanFilter,
     ) -> Result<BoxStream<'static, Result<RecordBatch>>> {
-        use vortex::file::OpenOptionsSessionExt;
+        let (file, key) = Self::open_v2(&source).await?;
+        let layout = vortex_io::id_layout(file.dtype());
 
-        let session = vortex_io::tokio_session();
-        let open = |e| Error::SegmentCorrupted {
-            segment_id: "unknown".into(),
-            reason: format!("invalid vortex file: {}", e),
-        };
-        let file = match source {
-            SegmentSource::Bytes(b) => session
-                .open_options()
-                .open_buffer(vortex::buffer::ByteBuffer::copy_from(b.as_ref()))
-                .map_err(open)?,
-            SegmentSource::Object { storage, key, size } => {
-                let mut read_at = ObjectStorageReadAt::new(storage, key);
-                if let Some(size) = size {
-                    read_at = read_at.with_size(size);
-                }
-                session
-                    .open_options()
-                    .open(Arc::new(read_at))
-                    .await
-                    .map_err(open)?
-            }
-        };
-
-        let col_refs: Vec<&str> = columns.iter().map(|s| s.as_str()).collect();
-        let schema = columnar::storage_schema_for(&col_refs)?;
+        let logical: Vec<&str> = columns.iter().map(|s| s.as_str()).collect();
+        let physical = layout.physical_columns(&logical);
+        if physical.len() != logical.len() && layout == IdLayout::Integer {
+            return Err(Error::Query {
+                reason: format!("unknown span column in {:?}", columns),
+            });
+        }
+        let physical_refs: Vec<&str> = physical.iter().map(|s| s.as_str()).collect();
+        let schema = layout.schema_for(&physical_refs)?;
         let dtype = file.dtype().clone();
         let bind = |e: Expression| {
             e.bind(&dtype)
@@ -270,27 +616,33 @@ impl SegmentReader {
                 .map_err(|e| vortex_io::from_vortex_err("binding scan expression", e))
         };
 
-        let projection = bind(select(
-            columns.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
-            root(),
-        ))?;
+        let projection = bind(select(physical_refs.clone(), root()))?;
         let mut scan = file
             .scan()
             .map_err(|e| vortex_io::from_vortex_err("scan", e))?
             .with_projection(projection);
-        if let Some(expr) = filter.to_vortex_expr() {
+        if let Some(expr) = filter.to_vortex_expr(layout) {
             scan = scan.with_filter(bind(expr)?);
         }
         let stream = scan
             .into_record_batch_stream(schema)
             .map_err(|e| vortex_io::from_vortex_err("scan", e))?;
 
+        let reshape = layout == IdLayout::LegacyBinary;
         Ok(stream
-            .map_err(|e| Error::SegmentCorrupted {
-                segment_id: "unknown".into(),
-                reason: format!("decode: {}", e),
+            .map_err(move |e| corrupted(&key, format!("decode: {}", e)))
+            .and_then(move |batch| {
+                let columns = columns.clone();
+                async move {
+                    let batch = columnar::from_storage_batch(&batch)?;
+                    if reshape {
+                        let refs: Vec<&str> = columns.iter().map(|s| s.as_str()).collect();
+                        columnar::project_logical(&batch, &refs)
+                    } else {
+                        Ok(batch)
+                    }
+                }
             })
-            .and_then(|batch| async move { columnar::from_storage_batch(&batch) })
             .boxed())
     }
 
@@ -303,16 +655,29 @@ impl SegmentReader {
         let mut stream = Self::scan(source, projection, filter).await?;
         let mut spans = Vec::new();
         while let Some(batch) = stream.next().await {
-            spans.extend(columnar::record_batch_to_spans(&batch?)?);
+            let batch = batch?;
+            spans.extend(catch_decode_panic(|| {
+                columnar::record_batch_to_spans(&batch)
+            })?);
         }
         Ok(spans)
     }
 }
 
+fn panic_error(panic: Box<dyn std::any::Any + Send>) -> Error {
+    let msg = panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_else(|| "unknown panic".to_string());
+    corrupted("unknown", format!("decoder panicked: {}", msg))
+}
+
 /// Columns needed to rebuild a span for query evaluation without its
 /// attribute lists, events, links or media (the "core" projection).
 pub const CORE_COLUMNS: &[&str] = &[
-    col::TRACE_ID,
+    col::TRACE_ID_HI,
+    col::TRACE_ID_LO,
     col::SPAN_ID,
     col::PARENT_SPAN_ID,
     col::TRACE_FLAGS,
@@ -354,38 +719,92 @@ mod tests {
                     .with_attribute("payload", "x".repeat(200));
                 if i % 7 == 0 {
                     s = s.with_error("e");
+                } else if i % 11 == 0 {
+                    s.status = lmql_core::SpanStatus::Ok;
+                }
+                if i % 4 == 0 {
+                    s = s
+                        .with_attribute(
+                            "gen_ai.request.model",
+                            if i % 8 == 0 { "gpt-4o" } else { "claude" },
+                        )
+                        .with_attribute(
+                            "gen_ai.response.model",
+                            if i % 8 == 0 { "gpt-4o-2024" } else { "claude" },
+                        )
+                        .with_attribute("gen_ai.usage.input_tokens", i % 1_500)
+                        .with_attribute("gen_ai.usage.output_tokens", i % 90);
+                } else if i % 13 == 0 {
+                    // Non-integer token values stay in the attribute list.
+                    s = s.with_attribute("gen_ai.usage.input_tokens", 250.5);
                 }
                 s
             })
             .collect()
     }
 
-    fn filters() -> Vec<ScanFilter> {
+    fn filters(spans: &[Span]) -> Vec<ScanFilter> {
         let base = 1_700_000_000_000_000_000i64;
+        let ms = 1_000_000i64;
+        let range = |min: Option<i64>, max: Option<i64>| I64Range { min, max };
         vec![
             ScanFilter::default(),
             ScanFilter::default().with_project("p1"),
             ScanFilter {
-                start_time_min_ns: Some(base + 1_000 * 1_000_000),
-                start_time_max_ns: Some(base + 1_500 * 1_000_000),
+                start_time: range(Some(base + 1_000 * ms), Some(base + 1_500 * ms)),
                 ..Default::default()
             },
             ScanFilter {
-                end_time_min_ns: Some(base + 2_990 * 1_000_000),
+                end_time: range(Some(base + 2_990 * ms), None),
                 ..Default::default()
             },
             ScanFilter {
-                service_name: Some("svc2".into()),
-                status_code: Some(2),
+                end_time: range(None, Some(base + 10 * ms)),
+                start_time: range(Some(base + 3 * ms), None),
                 ..Default::default()
             },
             ScanFilter {
-                name: Some("op.3".into()),
+                duration: range(Some(1_000 * 1_000), Some(1_200 * 1_000)),
+                ..Default::default()
+            },
+            ScanFilter {
+                service_names: Some(vec!["svc2".into()]),
+                status_codes: Some(vec![2]),
+                ..Default::default()
+            },
+            ScanFilter {
+                service_names: Some(vec!["svc0".into(), "svc1".into()]),
+                status_codes: Some(vec![0, 1]),
+                ..Default::default()
+            },
+            ScanFilter {
+                names: Some(vec!["op.3".into()]),
                 project: Some("p1".into()),
                 ..Default::default()
             },
             ScanFilter {
-                name: Some("missing".into()),
+                names: Some(vec!["missing".into()]),
+                ..Default::default()
+            },
+            ScanFilter {
+                names: Some(vec![]),
+                ..Default::default()
+            },
+            ScanFilter {
+                request_models: Some(vec!["gpt-4o".into()]),
+                ..Default::default()
+            },
+            ScanFilter {
+                response_models: Some(vec!["gpt-4o-2024".into(), "claude".into()]),
+                input_tokens: range(Some(100), Some(1_000)),
+                ..Default::default()
+            },
+            ScanFilter {
+                output_tokens: range(None, Some(50)),
+                ..Default::default()
+            },
+            ScanFilter {
+                trace_ids: Some(vec![spans[7].trace_id(), spans[2_000].trace_id()]),
                 ..Default::default()
             },
             ScanFilter {
@@ -399,23 +818,165 @@ mod tests {
     async fn test_pushdown_matches_full_decode() {
         let segment = Segment::new(spans());
         let v2 = Bytes::from(segment.serialize().unwrap());
+        let legacy = Bytes::from(segment.serialize_legacy_binary_ids().unwrap());
         let v1 = Bytes::from(segment.serialize_v1().unwrap());
-        for filter in filters() {
+        for filter in filters(&segment.spans) {
             let expected: Vec<Span> = segment
                 .spans
                 .iter()
                 .filter(|s| filter.matches(s))
                 .cloned()
                 .collect();
-            let got = SegmentReader::scan_spans(SegmentSource::Bytes(v2.clone()), None, &filter)
-                .await
-                .unwrap();
-            assert_eq!(got, expected, "v2 filter {:?}", filter);
+            for (label, bytes) in [("v2", &v2), ("v2-legacy-binary", &legacy)] {
+                let got =
+                    SegmentReader::scan_spans(SegmentSource::Bytes(bytes.clone()), None, &filter)
+                        .await
+                        .unwrap();
+                assert_eq!(got, expected, "{} filter {:?}", label, filter);
+            }
+            // v1 stores millisecond timestamps: compare with its own decode.
+            let v1_spans = Segment::deserialize(&v1).unwrap().spans;
+            let expected_v1 = v1_spans.iter().filter(|s| filter.matches(s)).count();
             let got_v1 = SegmentReader::scan_spans(SegmentSource::Bytes(v1.clone()), None, &filter)
                 .await
                 .unwrap();
-            assert_eq!(got_v1.len(), expected.len(), "v1 filter {:?}", filter);
+            assert_eq!(got_v1.len(), expected_v1, "v1 filter {:?}", filter);
         }
+    }
+
+    #[tokio::test]
+    async fn test_legacy_binary_ids_projection() {
+        let segment = Segment::new(spans());
+        let legacy = Bytes::from(segment.serialize_legacy_binary_ids().unwrap());
+        let meta = Segment::read_file_metadata(&legacy).unwrap();
+        assert_eq!(meta.format_minor, 0);
+        assert_eq!(
+            Segment::read_file_metadata(&segment.serialize().unwrap())
+                .unwrap()
+                .format_minor,
+            columnar::FORMAT_MINOR_INTEGER_IDS
+        );
+        let cols = [col::SPAN_ID, col::TRACE_ID_LO, col::NAME, col::TRACE_ID_HI];
+        let mut stream = SegmentReader::scan(
+            SegmentSource::Bytes(legacy.clone()),
+            Some(&cols),
+            &ScanFilter::all(),
+        )
+        .await
+        .unwrap();
+        let mut got = Vec::new();
+        while let Some(batch) = stream.next().await {
+            let batch = batch.unwrap();
+            let names: Vec<_> = batch
+                .schema()
+                .fields()
+                .iter()
+                .map(|f| f.name().clone())
+                .collect();
+            assert_eq!(names, cols);
+            got.extend(columnar::record_batch_to_spans(&batch).unwrap());
+        }
+        assert_eq!(got.len(), segment.spans.len());
+        for (a, b) in got.iter().zip(&segment.spans) {
+            assert_eq!(a.context.trace_id, b.context.trace_id);
+            assert_eq!(a.context.span_id, b.context.span_id);
+            assert_eq!(a.name, b.name);
+        }
+        // Full decode of the legacy layout is lossless.
+        assert_eq!(Segment::deserialize(&legacy).unwrap().spans, segment.spans);
+    }
+
+    #[tokio::test]
+    async fn test_entry_pruning_is_conservative() {
+        let segment = Segment::new(spans());
+        let entry = SegmentEntry::for_segment(&segment, "k", 0);
+        for filter in filters(&segment.spans) {
+            let any = segment.spans.iter().any(|s| filter.matches(s));
+            if any {
+                assert!(
+                    filter.may_match_entry(&entry),
+                    "pruned a matching segment: {:?}",
+                    filter
+                );
+            }
+        }
+        let none = ScanFilter {
+            names: Some(vec!["missing".into()]),
+            ..Default::default()
+        };
+        assert!(!none.may_match_entry(&entry));
+        let none = ScanFilter {
+            start_time: I64Range {
+                min: Some(2_000_000_000_000_000_000),
+                max: None,
+            },
+            ..Default::default()
+        };
+        assert!(!none.may_match_entry(&entry));
+    }
+
+    #[tokio::test]
+    async fn test_corrupt_stream_is_an_error_not_a_panic() {
+        let segment = Segment::new(spans());
+        let mut bytes = segment.serialize().unwrap();
+        // Flip bytes in the middle of the data region.
+        let mid = bytes.len() / 3;
+        for b in &mut bytes[mid..mid + 64] {
+            *b ^= 0xA5;
+        }
+        let result = SegmentReader::scan_spans(
+            SegmentSource::Bytes(Bytes::from(bytes)),
+            None,
+            &ScanFilter::all(),
+        )
+        .await;
+        // Either an error or (if the flip hit padding) the original rows, never a panic.
+        if let Ok(spans) = result {
+            assert_eq!(spans.len(), segment.spans.len());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_manifest_size_and_row_count() {
+        let storage: Arc<dyn ObjectStorage> = Arc::new(MemoryBackend::new());
+        let segment = Segment::new(spans());
+        let data = segment.serialize().unwrap();
+        let key = segment.metadata.storage_key();
+        storage.put(&key, Bytes::from(data.clone())).await.unwrap();
+        let entry = SegmentEntry::for_segment(&segment, key.clone(), data.len());
+        let got = SegmentReader::scan_spans(
+            SegmentSource::for_entry(storage.clone(), &entry),
+            Some(CORE_COLUMNS),
+            &ScanFilter::all(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got.len(), segment.spans.len());
+
+        // A wrong recorded size falls back to asking the store.
+        let mut wrong = entry.clone();
+        wrong.size_bytes = 17;
+        let got = SegmentReader::scan_spans(
+            SegmentSource::for_entry(storage.clone(), &wrong),
+            Some(CORE_COLUMNS),
+            &ScanFilter::all(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got.len(), segment.spans.len());
+
+        // A row count that disagrees with the manifest is corruption.
+        let mut wrong = entry.clone();
+        wrong.span_count += 1;
+        let err = SegmentReader::scan(
+            SegmentSource::for_entry(storage, &wrong),
+            None,
+            &ScanFilter::all(),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(matches!(err, Error::SegmentCorrupted { .. }), "{:?}", err);
     }
 
     #[tokio::test]

@@ -5,7 +5,7 @@
 
 use lmql_core::{Error, Result, TraceId};
 use lmql_storage::wire::{WireTraceLocation, WireTraceLocations};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
@@ -119,6 +119,31 @@ pub struct TraceIndex {
 
     /// Whether cache is fully loaded from sled
     cache_loaded: RwLock<bool>,
+
+    /// Segments whose every trace id is in the index (coverage). Lookups
+    /// can rule out a segment only if it is covered; uncovered segments
+    /// (indexed before coverage was tracked, or never indexed) must be read.
+    indexed_segments: RwLock<HashSet<String>>,
+}
+
+/// Sled tree holding the covered segment ids.
+const INDEXED_SEGMENTS_TREE: &str = "indexed_segments";
+
+fn same_location(a: &TraceLocation, b: &TraceLocation) -> bool {
+    a.segment_id == b.segment_id && a.time_bucket == b.time_bucket
+}
+
+/// Append `new` to `existing`, skipping locations already present, so that
+/// re-indexing a segment (e.g. during repair) is idempotent.
+fn merge_locations(
+    existing: &mut Vec<TraceLocation>,
+    new: impl IntoIterator<Item = TraceLocation>,
+) {
+    for loc in new {
+        if !existing.iter().any(|e| same_location(e, &loc)) {
+            existing.push(loc);
+        }
+    }
 }
 
 impl TraceIndex {
@@ -129,6 +154,7 @@ impl TraceIndex {
             db: None,
             stats: AtomicIndexStats::default(),
             cache_loaded: RwLock::new(true), // No loading needed
+            indexed_segments: RwLock::new(HashSet::new()),
         }
     }
 
@@ -146,10 +172,12 @@ impl TraceIndex {
             db: Some(db),
             stats: AtomicIndexStats::default(),
             cache_loaded: RwLock::new(false),
+            indexed_segments: RwLock::new(HashSet::new()),
         };
 
         // Load existing entries into cache
         index.load_cache()?;
+        index.load_indexed_segments()?;
 
         Ok(index)
     }
@@ -163,12 +191,15 @@ impl TraceIndex {
             reason: format!("failed to open trace index: {}", e),
         })?;
 
-        Ok(Self {
+        let index = Self {
             cache: RwLock::new(HashMap::new()),
             db: Some(db),
             stats: AtomicIndexStats::default(),
             cache_loaded: RwLock::new(false), // Will load on-demand
-        })
+            indexed_segments: RwLock::new(HashSet::new()),
+        };
+        index.load_indexed_segments()?;
+        Ok(index)
     }
 
     /// Create an in-memory sled-backed index (for testing)
@@ -185,6 +216,7 @@ impl TraceIndex {
             db: Some(db),
             stats: AtomicIndexStats::default(),
             cache_loaded: RwLock::new(true),
+            indexed_segments: RwLock::new(HashSet::new()),
         })
     }
 
@@ -312,7 +344,7 @@ impl TraceIndex {
         // Update cache
         {
             let mut cache = self.cache.write().unwrap();
-            cache.entry(trace_id).or_default().push(location.clone());
+            merge_locations(cache.entry(trace_id).or_default(), [location.clone()]);
         }
 
         // Persist to sled if available
@@ -337,7 +369,7 @@ impl TraceIndex {
                 })
                 .unwrap_or_default();
 
-            locations.push(location);
+            merge_locations(&mut locations, [location]);
 
             let wire = WireTraceLocations {
                 locations: locations.iter().map(|l| l.to_wire()).collect(),
@@ -361,7 +393,7 @@ impl TraceIndex {
         // Update cache
         {
             let mut cache = self.cache.write().unwrap();
-            cache.entry(trace_id).or_default().extend(locations.clone());
+            merge_locations(cache.entry(trace_id).or_default(), locations.clone());
         }
 
         // Persist to sled if available
@@ -385,7 +417,7 @@ impl TraceIndex {
                 })
                 .unwrap_or_default();
 
-            existing.extend(locations);
+            merge_locations(&mut existing, locations);
 
             let wire = WireTraceLocations {
                 locations: existing.iter().map(|l| l.to_wire()).collect(),
@@ -419,10 +451,7 @@ impl TraceIndex {
         {
             let mut cache = self.cache.write().unwrap();
             for (trace_id, locations) in &grouped {
-                cache
-                    .entry(*trace_id)
-                    .or_default()
-                    .extend(locations.clone());
+                merge_locations(cache.entry(*trace_id).or_default(), locations.clone());
             }
         }
 
@@ -451,7 +480,7 @@ impl TraceIndex {
                     })
                     .unwrap_or_default();
 
-                existing.extend(new_locations);
+                merge_locations(&mut existing, new_locations);
 
                 let wire = WireTraceLocations {
                     locations: existing.iter().map(|l| l.to_wire()).collect(),
@@ -468,6 +497,79 @@ impl TraceIndex {
         }
 
         Ok(())
+    }
+
+    fn load_indexed_segments(&self) -> Result<()> {
+        let Some(db) = &self.db else {
+            return Ok(());
+        };
+        let tree = db
+            .open_tree(INDEXED_SEGMENTS_TREE)
+            .map_err(|e| Error::IndexCorrupted {
+                reason: format!("failed to open indexed segment set: {}", e),
+            })?;
+        let mut set = self.indexed_segments.write().unwrap();
+        for item in tree.iter() {
+            let (key, _) = item.map_err(|e| Error::IndexRecoveryFailed {
+                reason: format!("failed to read indexed segment set: {}", e),
+            })?;
+            set.insert(String::from_utf8_lossy(&key).into_owned());
+        }
+        Ok(())
+    }
+
+    fn set_segment_indexed(&self, segment_id: &str, indexed: bool) -> Result<()> {
+        {
+            let mut set = self.indexed_segments.write().unwrap();
+            if indexed {
+                set.insert(segment_id.to_string());
+            } else {
+                set.remove(segment_id);
+            }
+        }
+        if let Some(db) = &self.db {
+            let tree = db
+                .open_tree(INDEXED_SEGMENTS_TREE)
+                .map_err(|e| Error::IndexCorrupted {
+                    reason: format!("failed to open indexed segment set: {}", e),
+                })?;
+            let result = if indexed {
+                tree.insert(segment_id.as_bytes(), &[] as &[u8]).map(|_| ())
+            } else {
+                tree.remove(segment_id.as_bytes()).map(|_| ())
+            };
+            result.map_err(|e| Error::IndexCorrupted {
+                reason: format!("failed to update indexed segment set: {}", e),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Index every trace of a segment and record the segment as covered.
+    ///
+    /// Idempotent: re-indexing a segment does not duplicate locations.
+    pub fn insert_segment(
+        &self,
+        segment_id: &str,
+        entries: Vec<(TraceId, TraceLocation)>,
+    ) -> Result<()> {
+        self.insert_many(entries)?;
+        self.set_segment_indexed(segment_id, true)
+    }
+
+    /// Whether every trace id of `segment_id` is in the index.
+    pub fn is_segment_indexed(&self, segment_id: &str) -> bool {
+        self.indexed_segments.read().unwrap().contains(segment_id)
+    }
+
+    /// Ids of all covered segments.
+    pub fn indexed_segment_ids(&self) -> Vec<String> {
+        self.indexed_segments
+            .read()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect()
     }
 
     /// Lookup locations for a trace
@@ -535,44 +637,52 @@ impl TraceIndex {
 
     /// Remove all entries for a specific segment
     pub fn remove_segment(&self, segment_id: &str) -> Result<()> {
-        let trace_ids: Vec<TraceId>;
+        // Coverage first: a lookup must never rule a segment out on the basis
+        // of a half-removed entry set.
+        self.set_segment_indexed(segment_id, false)?;
 
-        // Find affected trace IDs
+        // Cache
         {
-            let cache = self.cache.read().unwrap();
-            trace_ids = cache
-                .iter()
-                .filter(|(_, locations)| locations.iter().any(|l| l.segment_id == segment_id))
-                .map(|(id, _)| *id)
-                .collect();
+            let mut cache = self.cache.write().unwrap();
+            cache.retain(|_, locations| {
+                locations.retain(|l| l.segment_id != segment_id);
+                !locations.is_empty()
+            });
         }
 
-        // Update each affected trace
-        for trace_id in trace_ids {
-            let mut cache = self.cache.write().unwrap();
-
-            if let Some(locations) = cache.get_mut(&trace_id) {
-                locations.retain(|l| l.segment_id != segment_id);
-
-                if locations.is_empty() {
-                    cache.remove(&trace_id);
-
-                    // Remove from sled
-                    if let Some(db) = &self.db {
-                        db.remove(trace_id.as_bytes()).ok();
-                    }
+        // Sled holds every entry, including those not loaded into the cache.
+        if let Some(db) = &self.db {
+            let mut batch = sled::Batch::default();
+            for item in db.iter() {
+                let (key, value) = item.map_err(|e| Error::IndexCorrupted {
+                    reason: format!("failed to read trace index: {}", e),
+                })?;
+                if key.len() != 16 {
+                    continue;
+                }
+                let Ok(wire) = WireTraceLocations::from_bytes(&value) else {
+                    continue;
+                };
+                if !wire.locations.iter().any(|l| l.segment_id == segment_id) {
+                    continue;
+                }
+                let kept: Vec<_> = wire
+                    .locations
+                    .into_iter()
+                    .filter(|l| l.segment_id != segment_id)
+                    .collect();
+                if kept.is_empty() {
+                    batch.remove(key);
                 } else {
-                    // Update sled
-                    if let Some(db) = &self.db {
-                        let wire = WireTraceLocations {
-                            locations: locations.iter().map(|l| l.to_wire()).collect(),
-                        };
-                        if let Ok(value) = wire.to_bytes() {
-                            db.insert(trace_id.as_bytes(), value).ok();
-                        }
-                    }
+                    let value = WireTraceLocations { locations: kept }
+                        .to_bytes()
+                        .map_err(Error::Serialization)?;
+                    batch.insert(key, value);
                 }
             }
+            db.apply_batch(batch).map_err(|e| Error::IndexCorrupted {
+                reason: format!("failed to update trace index: {}", e),
+            })?;
         }
 
         Ok(())
@@ -600,7 +710,13 @@ impl TraceIndex {
             db.clear().map_err(|e| Error::IndexCorrupted {
                 reason: format!("failed to clear trace index: {}", e),
             })?;
+            if let Ok(tree) = db.open_tree(INDEXED_SEGMENTS_TREE) {
+                tree.clear().map_err(|e| Error::IndexCorrupted {
+                    reason: format!("failed to clear indexed segment set: {}", e),
+                })?;
+            }
         }
+        self.indexed_segments.write().unwrap().clear();
 
         Ok(())
     }

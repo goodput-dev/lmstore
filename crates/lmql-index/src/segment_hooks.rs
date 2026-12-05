@@ -92,7 +92,7 @@ impl SegmentLifecycleHook for IndexSet {
                     (span.trace_id(), TraceLocation::new(&id, bucket))
                 })
                 .collect();
-            trace.insert_many(entries)?;
+            trace.insert_segment(&id, entries)?;
         }
         if let Some(partition) = &self.partition {
             partition.add_segment(
@@ -109,8 +109,14 @@ impl SegmentLifecycleHook for IndexSet {
                 duration.insert(id.as_str(), min, max, segment.metadata.span_count)?;
             }
         }
-        // The text index needs per-span documents built by the ingest
-        // pipeline; rewritten segments are not re-added to it here.
+        if let Some(text) = &self.text {
+            let docs = segment
+                .spans
+                .iter()
+                .map(|span| crate::TextDocument::from_span(span, &id))
+                .collect();
+            text.index_batch(docs)?;
+        }
         Ok(())
     }
 }

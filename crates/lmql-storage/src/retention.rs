@@ -137,11 +137,7 @@ pub async fn segment_blob_keys(
     storage: Arc<dyn ObjectStorage>,
     entry: &SegmentEntry,
 ) -> Result<HashSet<String>> {
-    let source = SegmentSource::Object {
-        storage,
-        key: entry.storage_key.clone(),
-        size: None,
-    };
+    let source = SegmentSource::for_entry(storage, entry);
     let mut stream =
         SegmentReader::scan(source, Some(&[col::MEDIA][..]), &ScanFilter::all()).await?;
     let mut keys = HashSet::new();

@@ -48,6 +48,39 @@ fn cached_now() -> DateTime<Utc> {
     EVAL_CACHE.with(|cache| cache.borrow_mut().get_now())
 }
 
+tokio::task_local! {
+    /// The `now()` of the query being executed. The planner (which turns
+    /// `now()`/`ago()` into scan bounds) and the evaluator read the same value,
+    /// so pushed-down time bounds equal the bounds the filter applies.
+    static QUERY_NOW: DateTime<Utc>;
+}
+
+/// `now()` for the running query: the pinned query time when inside
+/// [`with_query_now`], otherwise the per-thread cached value.
+pub fn query_now() -> DateTime<Utc> {
+    QUERY_NOW
+        .try_with(|now| *now)
+        .unwrap_or_else(|_| cached_now())
+}
+
+/// The time a plan is built at: the pinned query time when inside
+/// [`with_query_now`], otherwise the current time.
+pub fn planning_now() -> DateTime<Utc> {
+    QUERY_NOW
+        .try_with(|now| *now)
+        .unwrap_or_else(|_| Utc::now())
+}
+
+/// Run `fut` with `now()` pinned to `now`.
+pub async fn with_query_now<F: std::future::Future>(now: DateTime<Utc>, fut: F) -> F::Output {
+    QUERY_NOW.scope(now, fut).await
+}
+
+/// Run `f` synchronously with `now()` pinned to `now`.
+pub fn with_query_now_sync<R>(now: DateTime<Utc>, f: impl FnOnce() -> R) -> R {
+    QUERY_NOW.sync_scope(now, f)
+}
+
 /// Expression evaluator
 pub struct Evaluator;
 
@@ -498,7 +531,7 @@ impl Evaluator {
             // Time functions (use cached now() for consistency within a query)
             "now" => {
                 if args.is_empty() {
-                    Value::Timestamp(cached_now())
+                    Value::Timestamp(query_now())
                 } else {
                     Value::Null
                 }
@@ -508,7 +541,7 @@ impl Evaluator {
                     match Self::evaluate_trace(arg, trace) {
                         Value::Duration(nanos) => {
                             let duration = chrono::Duration::nanoseconds(nanos);
-                            Value::Timestamp(cached_now() - duration)
+                            Value::Timestamp(query_now() - duration)
                         }
                         _ => Value::Null,
                     }
@@ -1242,6 +1275,13 @@ impl Evaluator {
                 }
                 Some("status") => return Value::String(span.status.to_string()),
                 Some("kind") => return Value::String(span.kind.to_string()),
+                // Short spellings of the resource's `service.name`.
+                Some("service") | Some("service_name") if field.parts.len() == 2 => {
+                    return match span.resource.service_name() {
+                        Some(name) => Value::String(name.to_string()),
+                        None => Value::Null,
+                    };
+                }
                 Some("attributes") => {
                     // Handle span.attributes.X path
                     if field.parts.len() > 2 {
@@ -1267,17 +1307,18 @@ impl Evaluator {
             return Value::Null;
         }
 
+        // `span.resource.service_name` is the standard alias of `service.name`
+        // (the same column query results use), never a literal attribute.
+        if path.len() == 1 && path[0] == "service_name" {
+            return match span.resource.service_name() {
+                Some(name) => Value::String(name.to_string()),
+                None => Value::Null,
+            };
+        }
         let key = path.join(".");
-        if let Some(resource_value) = span.resource.attributes.get(&key) {
-            Self::attr_value_to_value(resource_value)
-        } else {
-            // Check standard resource fields
-            if path[0].as_str() == "service_name" {
-                if let Some(name) = span.resource.service_name() {
-                    return Value::String(name.to_string());
-                }
-            }
-            Value::Null
+        match span.resource.attributes.get(&key) {
+            Some(resource_value) => Self::attr_value_to_value(resource_value),
+            None => Value::Null,
         }
     }
 
@@ -1384,7 +1425,7 @@ impl Evaluator {
             (Value::Float(l), Value::Int(r)) => Value::Bool(*l < (*r as f64)),
             (Value::String(l), Value::String(r)) => Value::Bool(l < r),
             (Value::Duration(l), Value::Duration(r)) => Value::Bool(l < r),
-            (Value::Duration(l), Value::Int(r)) | (Value::Int(r), Value::Duration(l)) => {
+            (Value::Duration(l), Value::Int(r)) | (Value::Int(l), Value::Duration(r)) => {
                 Value::Bool(l < r)
             }
             (Value::Timestamp(l), Value::Timestamp(r)) => Value::Bool(l < r),
@@ -2005,7 +2046,7 @@ impl Evaluator {
             // Time functions (use cached now() for consistency within a query)
             "now" => {
                 if args.is_empty() {
-                    Value::Timestamp(cached_now())
+                    Value::Timestamp(query_now())
                 } else {
                     Value::Null
                 }
@@ -2015,7 +2056,7 @@ impl Evaluator {
                     match Self::evaluate(arg, span) {
                         Value::Duration(nanos) => {
                             let duration = chrono::Duration::nanoseconds(nanos);
-                            Value::Timestamp(cached_now() - duration)
+                            Value::Timestamp(query_now() - duration)
                         }
                         _ => Value::Null,
                     }

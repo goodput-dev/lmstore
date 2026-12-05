@@ -16,6 +16,7 @@ struct SerializedSegment {
     storage_key: String,
     metadata: SegmentMetadata,
     size_bytes: usize,
+    stats: lmql_storage::manifest::EntryStats,
 }
 
 /// Statistics from a flush operation
@@ -113,11 +114,13 @@ impl SegmentFlusher {
                 let data = segment.serialize()?;
                 let size_bytes = data.len();
                 let storage_key = segment.metadata.storage_key();
+                let stats = lmql_storage::manifest::EntryStats::from_spans(&segment.spans);
                 Ok(SerializedSegment {
                     data,
                     storage_key,
                     metadata: segment.metadata,
                     size_bytes,
+                    stats,
                 })
             })
             .collect();
@@ -147,6 +150,7 @@ impl SegmentFlusher {
                         projects: seg.metadata.projects,
                         checksum: seg.metadata.checksum,
                         tier: lmql_storage::StorageTier::Hot,
+                        stats: Some(seg.stats),
                     })
                 }
             })

@@ -17,13 +17,134 @@ use std::sync::Arc;
 
 use crate::backend::ObjectStorage;
 use crate::segment::SegmentId;
-use crate::wire::{WireManifest, WireManifestV2, WireSegmentEntry, WireSegmentEntryV2};
+use crate::wire::{
+    WireManifest, WireManifestV2, WireManifestV3, WireSegmentEntry, WireSegmentEntryV2,
+    WireSegmentEntryV3,
+};
 
 /// Manifest file format version written by this build.
 ///
-/// v2 adds a storage tier per segment and nanosecond time bounds.
-/// v1 manifests are still read (every segment is then in the hot tier).
-pub const MANIFEST_FORMAT_VERSION: u32 = 2;
+/// v3 adds per-segment pruning statistics ([`EntryStats`]).
+/// v2 added a storage tier per segment and nanosecond time bounds.
+/// v1 and v2 manifests are still read (v1 segments are in the hot tier;
+/// v1/v2 entries have no statistics and are never pruned by them).
+pub const MANIFEST_FORMAT_VERSION: u32 = 3;
+
+/// Manifest format v2 (read; written only by fixtures).
+pub const MANIFEST_FORMAT_VERSION_V2: u32 = 2;
+
+/// Largest distinct-value set kept in [`EntryStats`]; larger sets are
+/// recorded as unknown (`None`) so manifests stay small.
+pub const ENTRY_STATS_MAX_VALUES: usize = 64;
+
+/// Per-segment statistics kept in the manifest so that scans can skip a
+/// segment without opening its file. `None` always means "unknown" (no
+/// pruning on that statistic).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryStats {
+    /// Largest span start time (ns). The smallest is `SegmentEntry::min_timestamp`.
+    #[serde(default)]
+    pub start_time_max_ns: Option<i64>,
+    /// Smallest span end time (ns). The largest is `SegmentEntry::max_timestamp`.
+    #[serde(default)]
+    pub end_time_min_ns: Option<i64>,
+    /// Duration bounds (ns), as in the `duration_ns` column.
+    #[serde(default)]
+    pub duration_min_ns: Option<i64>,
+    #[serde(default)]
+    pub duration_max_ns: Option<i64>,
+    /// Distinct `service.name` values.
+    #[serde(default)]
+    pub services: Option<Vec<String>>,
+    /// Distinct span names.
+    #[serde(default)]
+    pub names: Option<Vec<String>>,
+    /// Bit `c` is set when some span has OTLP status code `c`.
+    #[serde(default)]
+    pub status_mask: Option<u8>,
+    /// Distinct string `gen_ai.request.model` values.
+    #[serde(default)]
+    pub request_models: Option<Vec<String>>,
+    /// Distinct string `gen_ai.response.model` values.
+    #[serde(default)]
+    pub response_models: Option<Vec<String>>,
+}
+
+impl EntryStats {
+    /// Compute the statistics of a set of spans.
+    pub fn from_spans(spans: &[lmql_core::Span]) -> Self {
+        use lmql_core::AttributeValue;
+        use std::collections::BTreeSet;
+
+        fn capped(set: BTreeSet<String>) -> Option<Vec<String>> {
+            (set.len() <= ENTRY_STATS_MAX_VALUES).then(|| set.into_iter().collect())
+        }
+        fn attr_str(span: &lmql_core::Span, key: &str) -> Option<String> {
+            match span.attributes.get(key) {
+                Some(AttributeValue::String(s)) => Some(s.clone()),
+                _ => None,
+            }
+        }
+
+        let mut stats = EntryStats {
+            status_mask: Some(0),
+            ..Default::default()
+        };
+        let (mut services, mut names, mut req, mut resp) = (
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+        );
+        for span in spans {
+            let start = span.start_time.timestamp_nanos_opt().unwrap_or(i64::MIN);
+            let end = span.end_time.timestamp_nanos_opt().unwrap_or(i64::MAX);
+            let duration = end.saturating_sub(start);
+            stats.start_time_max_ns = Some(stats.start_time_max_ns.map_or(start, |t| t.max(start)));
+            stats.end_time_min_ns = Some(stats.end_time_min_ns.map_or(end, |t| t.min(end)));
+            stats.duration_min_ns =
+                Some(stats.duration_min_ns.map_or(duration, |d| d.min(duration)));
+            stats.duration_max_ns =
+                Some(stats.duration_max_ns.map_or(duration, |d| d.max(duration)));
+            if let Some(AttributeValue::String(svc)) = span
+                .resource
+                .attributes
+                .get(crate::columnar::SERVICE_NAME_KEY)
+            {
+                services.insert(svc.clone());
+            }
+            names.insert(span.name.clone());
+            if let Some(m) = attr_str(span, "gen_ai.request.model") {
+                req.insert(m);
+            }
+            if let Some(m) = attr_str(span, "gen_ai.response.model") {
+                resp.insert(m);
+            }
+            let code = crate::columnar::status_code(&span.status);
+            stats.status_mask = stats.status_mask.map(|m| m | (1 << code));
+        }
+        stats.services = capped(services);
+        stats.names = capped(names);
+        stats.request_models = capped(req);
+        stats.response_models = capped(resp);
+        stats
+    }
+
+    fn to_json(stats: &Option<EntryStats>) -> String {
+        stats
+            .as_ref()
+            .and_then(|s| serde_json::to_string(s).ok())
+            .unwrap_or_default()
+    }
+
+    fn from_json(json: &str) -> Option<EntryStats> {
+        if json.is_empty() {
+            None
+        } else {
+            serde_json::from_str(json).ok()
+        }
+    }
+}
 
 /// Legacy manifest format version (read-only).
 pub const LEGACY_MANIFEST_FORMAT_VERSION: u32 = 1;
@@ -90,6 +211,10 @@ pub struct SegmentEntry {
     /// Storage tier (manifest v2; v1 entries are hot)
     #[serde(default)]
     pub tier: StorageTier,
+
+    /// Pruning statistics (manifest v3; absent for older entries)
+    #[serde(default)]
+    pub stats: Option<EntryStats>,
 }
 
 impl SegmentEntry {
@@ -110,6 +235,7 @@ impl SegmentEntry {
             projects: segment.metadata.projects.clone(),
             checksum: segment.metadata.checksum.clone(),
             tier: StorageTier::Hot,
+            stats: Some(EntryStats::from_spans(&segment.spans)),
         }
     }
 
@@ -316,8 +442,40 @@ impl Manifest {
             .unwrap_or_default()
     }
 
-    /// Serialize manifest to rkyv bytes (always format v2)
+    /// Serialize manifest to rkyv bytes (always format v3)
     pub fn serialize(&self) -> Result<Vec<u8>> {
+        let ns = |t: &DateTime<Utc>| {
+            t.timestamp_nanos_opt()
+                .unwrap_or_else(|| t.timestamp_millis().saturating_mul(1_000_000))
+        };
+        let wire = WireManifestV3 {
+            format_version: MANIFEST_FORMAT_VERSION,
+            version: self.version,
+            created_at_ms: self.created_at.timestamp_millis(),
+            segments: self
+                .segments()
+                .iter()
+                .map(|s| WireSegmentEntryV3 {
+                    id: s.id.to_string(),
+                    storage_key: s.storage_key.clone(),
+                    created_at_ms: s.created_at.timestamp_millis(),
+                    span_count: s.span_count as u64,
+                    min_timestamp_ns: ns(&s.min_timestamp),
+                    max_timestamp_ns: ns(&s.max_timestamp),
+                    size_bytes: s.size_bytes as u64,
+                    projects: s.projects.clone(),
+                    checksum: s.checksum.clone(),
+                    tier: s.tier.as_u8(),
+                    stats_json: EntryStats::to_json(&s.stats),
+                })
+                .collect(),
+        };
+        wire.to_bytes().map_err(Error::Serialization)
+    }
+
+    /// Serialize in the v2 layout (tests and fixtures only).
+    #[doc(hidden)]
+    pub fn serialize_v2(&self) -> Result<Vec<u8>> {
         let ns = |t: &DateTime<Utc>| {
             t.timestamp_nanos_opt()
                 .unwrap_or_else(|| t.timestamp_millis().saturating_mul(1_000_000))
@@ -340,7 +498,7 @@ impl Manifest {
             .collect();
 
         let wire = WireManifestV2 {
-            format_version: MANIFEST_FORMAT_VERSION,
+            format_version: MANIFEST_FORMAT_VERSION_V2,
             version: self.version,
             created_at_ms: self.created_at.timestamp_millis(),
             segments: wire_segments,
@@ -388,9 +546,37 @@ impl Manifest {
                 .unwrap_or_else(|_| SegmentId::new())
         };
 
+        if let Ok(wire) = WireManifestV3::from_bytes(data) {
+            if wire.format_version == MANIFEST_FORMAT_VERSION {
+                let segments: Vec<SegmentEntry> = wire
+                    .segments
+                    .into_iter()
+                    .map(|ws| SegmentEntry {
+                        id: parse_id(&ws.id),
+                        storage_key: ws.storage_key,
+                        created_at: ms(ws.created_at_ms),
+                        span_count: ws.span_count as usize,
+                        min_timestamp: Utc.timestamp_nanos(ws.min_timestamp_ns),
+                        max_timestamp: Utc.timestamp_nanos(ws.max_timestamp_ns),
+                        size_bytes: ws.size_bytes as usize,
+                        projects: ws.projects,
+                        checksum: ws.checksum,
+                        tier: StorageTier::from_u8(ws.tier),
+                        stats: EntryStats::from_json(&ws.stats_json),
+                    })
+                    .collect();
+                return Ok(Self::from_parts(
+                    wire.format_version,
+                    wire.version,
+                    ms(wire.created_at_ms),
+                    segments,
+                ));
+            }
+        }
+
         let (format_version, version, created_at_ms, segments) =
             match WireManifestV2::from_bytes(data) {
-                Ok(wire) if wire.format_version == MANIFEST_FORMAT_VERSION => {
+                Ok(wire) if wire.format_version == MANIFEST_FORMAT_VERSION_V2 => {
                     let segments: Vec<SegmentEntry> = wire
                         .segments
                         .into_iter()
@@ -405,6 +591,7 @@ impl Manifest {
                             projects: ws.projects,
                             checksum: ws.checksum,
                             tier: StorageTier::from_u8(ws.tier),
+                            stats: None,
                         })
                         .collect();
                     (
@@ -418,8 +605,9 @@ impl Manifest {
                     let wire = WireManifest::from_bytes(data).map_err(Error::Serialization)?;
                     if wire.format_version != LEGACY_MANIFEST_FORMAT_VERSION {
                         return Err(Error::Serialization(format!(
-                            "unsupported manifest version: expected {} or {}, got {}",
+                            "unsupported manifest version: expected {}, {} or {}, got {}",
                             MANIFEST_FORMAT_VERSION,
+                            MANIFEST_FORMAT_VERSION_V2,
                             LEGACY_MANIFEST_FORMAT_VERSION,
                             wire.format_version
                         )));
@@ -441,6 +629,7 @@ impl Manifest {
                             projects: ws.projects,
                             checksum: ws.checksum,
                             tier: StorageTier::Hot,
+                            stats: None,
                         })
                         .collect();
                     (
@@ -452,19 +641,31 @@ impl Manifest {
                 }
             };
 
+        Ok(Self::from_parts(
+            format_version,
+            version,
+            ms(created_at_ms),
+            segments,
+        ))
+    }
+
+    fn from_parts(
+        format_version: u32,
+        version: u64,
+        created_at: DateTime<Utc>,
+        segments: Vec<SegmentEntry>,
+    ) -> Self {
         let mut manifest = Self {
             format_version,
             version,
-            created_at: ms(created_at_ms),
+            created_at,
             segments: Arc::new(segments),
             project_index: HashMap::new(),
             time_index: BTreeMap::new(),
         };
-
         // Rebuild secondary indexes after deserialization
         manifest.rebuild_indexes();
-
-        Ok(manifest)
+        manifest
     }
 }
 
@@ -780,7 +981,37 @@ mod tests {
             projects: vec!["test-project".to_string()],
             checksum: "abc123".to_string(),
             tier: StorageTier::Hot,
+            stats: None,
         }
+    }
+
+    #[test]
+    fn test_manifest_v3_stats_roundtrip_and_v2_still_reads() {
+        use lmql_core::{Resource, Span};
+        let spans = vec![
+            Span::new("a", "p")
+                .with_resource(Resource::new().with_attribute("service.name", "svc"))
+                .with_attribute("gen_ai.request.model", "gpt-4o"),
+            Span::new("b", "p").with_error("boom"),
+        ];
+        let segment = crate::segment::Segment::new(spans);
+        let entry = SegmentEntry::for_segment(&segment, "segments/x.vortex", 10);
+        let stats = entry.stats.clone().unwrap();
+        assert_eq!(stats.services, Some(vec!["svc".to_string()]));
+        assert_eq!(stats.names, Some(vec!["a".to_string(), "b".to_string()]));
+        assert_eq!(stats.request_models, Some(vec!["gpt-4o".to_string()]));
+        assert_eq!(stats.status_mask, Some(0b101));
+
+        let mut m = Manifest::new();
+        m.add_segment(entry);
+        let back = Manifest::deserialize(&m.serialize().unwrap()).unwrap();
+        assert_eq!(back.format_version, MANIFEST_FORMAT_VERSION);
+        assert_eq!(back.segments()[0].stats, Some(stats));
+
+        let v2 = Manifest::deserialize(&m.serialize_v2().unwrap()).unwrap();
+        assert_eq!(v2.format_version, MANIFEST_FORMAT_VERSION_V2);
+        assert_eq!(v2.segments()[0].stats, None);
+        assert_eq!(v2.segments()[0].storage_key, "segments/x.vortex");
     }
 
     #[test]
