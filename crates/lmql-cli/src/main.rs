@@ -119,6 +119,17 @@ enum StorageCommands {
         command: storage_cmd::RetentionCommands,
     },
 
+    /// Delete media blobs no live segment references (mark and sweep)
+    GcBlobs(storage_cmd::GcBlobsArgs),
+
+    /// Finish or undo segment operations interrupted by a crash, so the
+    /// indexes match the manifest again (run with the server stopped)
+    RepairIndexes {
+        /// Data directory
+        #[arg(long, short = 'd')]
+        data_dir: Option<PathBuf>,
+    },
+
     /// Delete all data of a project (segments, blobs, index entries)
     DeleteProject {
         /// Project name
@@ -1642,6 +1653,14 @@ async fn main() -> anyhow::Result<()> {
                     storage_cmd::retention_apply(args, &data_dir).await?;
                 }
             },
+            StorageCommands::GcBlobs(args) => {
+                let data_dir = args.data_dir.clone().unwrap_or_else(default_data_dir);
+                storage_cmd::gc_blobs(args, &data_dir).await?;
+            }
+            StorageCommands::RepairIndexes { data_dir } => {
+                let data_dir = data_dir.unwrap_or_else(default_data_dir);
+                storage_cmd::repair_indexes(&data_dir).await?;
+            }
             StorageCommands::DeleteProject {
                 project,
                 dry_run,

@@ -68,6 +68,10 @@ pub struct EntryStats {
     /// Distinct string `gen_ai.response.model` values.
     #[serde(default)]
     pub response_models: Option<Vec<String>>,
+    /// Whether any span references a media blob (blob GC skips segments
+    /// known to have none).
+    #[serde(default)]
+    pub has_blob_refs: Option<bool>,
 }
 
 impl EntryStats {
@@ -88,6 +92,7 @@ impl EntryStats {
 
         let mut stats = EntryStats {
             status_mask: Some(0),
+            has_blob_refs: Some(false),
             ..Default::default()
         };
         let (mut services, mut names, mut req, mut resp) = (
@@ -122,6 +127,13 @@ impl EntryStats {
             }
             let code = crate::columnar::status_code(&span.status);
             stats.status_mask = stats.status_mask.map(|m| m | (1 << code));
+            if stats.has_blob_refs == Some(false)
+                && crate::media::span_media(span)
+                    .iter()
+                    .any(|m| m.blob_key.is_some())
+            {
+                stats.has_blob_refs = Some(true);
+            }
         }
         stats.services = capped(services);
         stats.names = capped(names);

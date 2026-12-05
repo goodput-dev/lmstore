@@ -69,8 +69,19 @@ pub fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 
-/// Store `data` as a blob of `project`. Idempotent: if the blob already
-/// exists (hot or archived) nothing is written.
+/// A hot blob older than this is rewritten when it is stored again, so its
+/// modification time shows that a (possibly unflushed) span references it.
+/// Blob GC's grace period must be longer than this plus the longest time a
+/// span can take from upload to segment flush.
+pub const BLOB_REFRESH_AGE: chrono::Duration = chrono::Duration::hours(1);
+
+/// Store `data` as a blob of `project`.
+///
+/// Content addressed, so storing the same bytes again is idempotent. The
+/// hot copy is always present afterwards (an archived copy alone is not
+/// enough: archived blobs follow archived segments), and a hot copy older
+/// than [`BLOB_REFRESH_AGE`] is rewritten to refresh its modification time,
+/// which protects it from blob GC until the span referencing it is flushed.
 pub async fn put_blob(
     storage: &dyn ObjectStorage,
     project: &str,
@@ -80,7 +91,16 @@ pub async fn put_blob(
     let sha = sha256_hex(&data);
     let key = blob_key(project, &sha);
     let size_bytes = data.len() as u64;
-    if !storage.exists(&key).await? && !storage.exists(&archive_key(&key)).await? {
+    let fresh = if storage.exists(&key).await? {
+        match storage.last_modified(&key).await? {
+            Some(at) => chrono::Utc::now() - at < BLOB_REFRESH_AGE,
+            // Unknown age: GC never collects it, nothing to refresh.
+            None => true,
+        }
+    } else {
+        false
+    };
+    if !fresh {
         storage.put(&key, data).await?;
     }
     Ok(BlobRef {

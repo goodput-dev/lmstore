@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use lmql_core::{Error, Result};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -40,6 +41,15 @@ pub trait ObjectStorage: Send + Sync {
     /// Size of an object in bytes.
     async fn size(&self, key: &str) -> Result<u64> {
         Ok(self.get(key).await?.len() as u64)
+    }
+
+    /// When the object was last written, if the backend records it.
+    ///
+    /// Blob garbage collection uses it for its grace period; objects whose
+    /// age is unknown (`None`) are never collected.
+    async fn last_modified(&self, key: &str) -> Result<Option<DateTime<Utc>>> {
+        let _ = key;
+        Ok(None)
     }
 
     /// Copy an object to a new key.
@@ -123,6 +133,13 @@ impl LocalFsBackend {
 
 #[async_trait]
 impl ObjectStorage for LocalFsBackend {
+    async fn last_modified(&self, key: &str) -> Result<Option<DateTime<Utc>>> {
+        let meta = fs::metadata(self.key_to_path(key))
+            .await
+            .map_err(|e| not_found(key, e))?;
+        Ok(meta.modified().ok().map(DateTime::<Utc>::from))
+    }
+
     #[instrument(skip(self, data), fields(key = %key, size = data.len()))]
     async fn put(&self, key: &str, data: Bytes) -> Result<()> {
         let path = self.key_to_path(key);
@@ -259,6 +276,7 @@ impl ObjectStorage for LocalFsBackend {
 #[derive(Default)]
 pub struct MemoryBackend {
     data: std::sync::RwLock<std::collections::HashMap<String, Bytes>>,
+    modified: std::sync::RwLock<std::collections::HashMap<String, DateTime<Utc>>>,
 }
 
 impl MemoryBackend {
@@ -266,7 +284,20 @@ impl MemoryBackend {
     pub fn new() -> Self {
         Self {
             data: std::sync::RwLock::new(std::collections::HashMap::new()),
+            modified: std::sync::RwLock::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// Override an object's modification time (tests of age-based logic).
+    pub fn set_last_modified(&self, key: &str, at: DateTime<Utc>) {
+        self.modified.write().unwrap().insert(key.to_string(), at);
+    }
+
+    fn touch(&self, key: &str) {
+        self.modified
+            .write()
+            .unwrap()
+            .insert(key.to_string(), Utc::now());
     }
 }
 
@@ -274,7 +305,17 @@ impl MemoryBackend {
 impl ObjectStorage for MemoryBackend {
     async fn put(&self, key: &str, data: Bytes) -> Result<()> {
         self.data.write().unwrap().insert(key.to_string(), data);
+        self.touch(key);
         Ok(())
+    }
+
+    async fn last_modified(&self, key: &str) -> Result<Option<DateTime<Utc>>> {
+        if !self.data.read().unwrap().contains_key(key) {
+            return Err(Error::SegmentNotFound {
+                segment_id: key.to_string(),
+            });
+        }
+        Ok(self.modified.read().unwrap().get(key).copied())
     }
 
     async fn get(&self, key: &str) -> Result<Bytes> {
@@ -290,6 +331,7 @@ impl ObjectStorage for MemoryBackend {
 
     async fn delete(&self, key: &str) -> Result<()> {
         self.data.write().unwrap().remove(key);
+        self.modified.write().unwrap().remove(key);
         Ok(())
     }
 
@@ -320,6 +362,7 @@ impl ObjectStorage for MemoryBackend {
     async fn copy(&self, src: &str, dst: &str) -> Result<()> {
         let data = self.get(src).await?;
         self.data.write().unwrap().insert(dst.to_string(), data);
+        self.touch(dst);
         Ok(())
     }
 }

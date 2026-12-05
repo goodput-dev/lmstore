@@ -1,5 +1,5 @@
-//! `lmql storage ...` maintenance commands: verify, migrate, retention and
-//! project deletion. They operate on a local data directory (the layout the
+//! `lmql storage ...` maintenance commands: verify, migrate, retention, blob
+//! GC, index repair and project deletion. They operate on a local data directory (the layout the
 //! server uses with `LocalFsBackend`) and must run while the server is
 //! stopped: the persistent indexes under `{data_dir}/indexes` are sled
 //! databases that only one process can open.
@@ -43,7 +43,35 @@ pub struct RetentionArgs {
     #[arg(long)]
     pub storage_class: Option<String>,
 
+    /// Grace period of the orphan blob GC that ends each run (hours, default 24)
+    #[arg(long)]
+    pub blob_gc_grace_hours: Option<u64>,
+
     /// Print the audit list as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args)]
+pub struct GcBlobsArgs {
+    /// Data directory
+    #[arg(long, short = 'd')]
+    pub data_dir: Option<PathBuf>,
+
+    /// List what would be deleted without deleting anything
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Keep unreferenced blobs younger than this many hours (default 24):
+    /// their spans may not be flushed yet
+    #[arg(long)]
+    pub grace_hours: Option<u64>,
+
+    /// Only collect this project's blobs
+    #[arg(long)]
+    pub project: Option<String>,
+
+    /// Print the report as JSON
     #[arg(long)]
     pub json: bool,
 }
@@ -214,6 +242,9 @@ pub async fn retention_apply(args: RetentionArgs, data_dir: &Path) -> anyhow::Re
     if args.storage_class.is_some() {
         config.archive_storage_class = args.storage_class.clone();
     }
+    if args.blob_gc_grace_hours.is_some() {
+        config.blob_gc_grace_hours = args.blob_gc_grace_hours;
+    }
 
     let (storage, manifest) = open_store(data_dir).await?;
     let indexes = Indexes::open(data_dir, args.dry_run)?;
@@ -255,6 +286,71 @@ pub async fn retention_apply(args: RetentionArgs, data_dir: &Path) -> anyhow::Re
         report.count(RetentionAction::DeleteSegment),
         report.count(RetentionAction::ArchiveBlob),
         report.count(RetentionAction::DeleteBlob),
+    );
+    Ok(())
+}
+
+/// `lmql storage gc-blobs`
+pub async fn gc_blobs(args: GcBlobsArgs, data_dir: &Path) -> anyhow::Result<()> {
+    let (storage, manifest) = open_store(data_dir).await?;
+    let options = retention::BlobGcOptions {
+        grace: args
+            .grace_hours
+            .map(|h| chrono::Duration::hours(h as i64))
+            .unwrap_or(retention::DEFAULT_BLOB_GC_GRACE),
+        project: args.project.clone(),
+        dry_run: args.dry_run,
+        now: chrono::Utc::now(),
+    };
+    let report = retention::gc_blobs(storage, &manifest, &options).await?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    for e in &report.entries {
+        println!(
+            "  {}delete blob {} ({})",
+            if args.dry_run { "would " } else { "" },
+            e.key,
+            e.reason
+        );
+    }
+    println!(
+        "\n{}{} blob(s) examined: {} referenced, {} younger than {}h (kept), {} {}",
+        if args.dry_run { "[dry run] " } else { "" },
+        report.examined,
+        report.referenced,
+        report.kept_young,
+        options.grace.num_hours(),
+        report.entries.len(),
+        if args.dry_run { "to delete" } else { "deleted" },
+    );
+    Ok(())
+}
+
+/// `lmql storage repair-indexes`
+pub async fn repair_indexes(data_dir: &Path) -> anyhow::Result<()> {
+    let (storage, manifest) = open_store(data_dir).await?;
+    let indexes = Indexes::open(data_dir, false)?;
+    // The server is stopped (the indexes opened), so no journal is in flight.
+    let report = lifecycle::recover_index_journal(
+        storage.as_ref(),
+        &manifest,
+        indexes.hook(),
+        chrono::Duration::zero(),
+    )
+    .await?;
+    indexes.flush()?;
+    for id in &report.completed {
+        println!("  completed interrupted operation {}", id);
+    }
+    for id in &report.rolled_back {
+        println!("  rolled back interrupted operation {}", id);
+    }
+    println!(
+        "\n{} operation(s) completed, {} rolled back",
+        report.completed.len(),
+        report.rolled_back.len()
     );
     Ok(())
 }

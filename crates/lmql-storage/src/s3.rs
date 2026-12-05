@@ -228,6 +228,12 @@ impl super::ObjectStorage for S3Backend {
         Ok(meta.size)
     }
 
+    async fn last_modified(&self, key: &str) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
+        let path = Path::from(key);
+        let meta = self.store.head(&path).await.map_err(|e| map_err(key, e))?;
+        Ok(Some(meta.last_modified))
+    }
+
     #[instrument(skip(self), fields(src = %src, dst = %dst))]
     async fn copy(&self, src: &str, dst: &str) -> Result<()> {
         self.store
