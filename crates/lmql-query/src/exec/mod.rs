@@ -973,8 +973,14 @@ impl QueryExecutor {
                 ));
                 // If hot WAL is configured, use unified scan (hot + cold)
                 if let Some(ref hot_wal) = self.ctx.hot_wal {
+                    let filter = self
+                        .ctx
+                        .scan_pushdown
+                        .then(|| SpanScanOperator::scan_filter(project, pushdown.as_ref(), true));
                     let hot_scan =
-                        HotScanOperator::new(hot_wal.clone(), project.clone(), time_range.clone());
+                        HotScanOperator::new(hot_wal.clone(), project.clone(), time_range.clone())
+                            .with_filter(filter)
+                            .with_deletions_from(self.ctx.storage.clone());
                     Ok(Box::new(UnifiedScanOperator::new(
                         Some(hot_scan),
                         cold_scan,

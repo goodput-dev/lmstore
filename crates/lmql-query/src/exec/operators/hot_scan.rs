@@ -38,6 +38,15 @@ pub struct HotScanOperator {
 
     /// Whether this operator has been cancelled
     cancelled: bool,
+
+    /// The query's pushed filter (a superset of its result), applied to
+    /// hot spans before they become rows. A trace-id lookup then keeps
+    /// only that trace's spans instead of every hot span.
+    filter: Option<lmql_storage::segment_reader::ScanFilter>,
+
+    /// Store whose manifest lists deleted projects: their spans written
+    /// before the deletion are hidden here as compaction drops them.
+    storage: Option<Arc<dyn lmql_storage::ObjectStorage>>,
 }
 
 impl HotScanOperator {
@@ -55,18 +64,49 @@ impl HotScanOperator {
             span_index: 0,
             batch_size: 1000,
             cancelled: false,
+            filter: None,
+            storage: None,
         }
+    }
+
+    /// Hide spans of projects deleted after they were written (read from
+    /// the manifest in `storage`).
+    pub fn with_deletions_from(mut self, storage: Arc<dyn lmql_storage::ObjectStorage>) -> Self {
+        self.storage = Some(storage);
+        self
+    }
+
+    /// Apply the query's pushed filter to hot spans as they are read.
+    pub fn with_filter(mut self, filter: Option<lmql_storage::segment_reader::ScanFilter>) -> Self {
+        self.filter = filter;
+        self
     }
 
     /// Fetch spans from hot WAL with filters
     async fn fetch_spans(&mut self) -> Result<()> {
         let project = self.project.clone();
         let time_range = self.time_range.clone();
+        let filter = self.filter.clone();
+        let deleted = match &self.storage {
+            Some(storage) => lmql_storage::ManifestManager::new(storage.clone())
+                .await?
+                .current()
+                .await
+                .deleted_projects()
+                .clone(),
+            None => Default::default(),
+        };
 
         // Query all WAL files with combined filter
         let spans = self
             .hot_wal
-            .query_all(move |span| {
+            .query_all_written(move |written_at_ms, span| {
+                if deleted
+                    .get(&span.project)
+                    .is_some_and(|at| written_at_ms <= *at)
+                {
+                    return false;
+                }
                 // Project filter
                 if let Some(ref proj) = project {
                     if &span.project != proj {
@@ -81,7 +121,7 @@ impl HotScanOperator {
                     }
                 }
 
-                true
+                filter.as_ref().is_none_or(|f| f.matches(span))
             })
             .await?;
 

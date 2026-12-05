@@ -15,6 +15,14 @@ use crate::exec::{fields, Row, Value};
 use crate::plan::{ScanPushdown, TimeRange};
 
 type BatchStream = BoxStream<'static, Result<arrow::record_batch::RecordBatch>>;
+type Prefetched = tokio::task::JoinHandle<Result<Vec<arrow::record_batch::RecordBatch>>>;
+
+/// Segments read ahead concurrently (object storage reads are bound by
+/// request latency, not bandwidth: a small segment costs a few round trips).
+const PREFETCH_SEGMENTS: usize = 16;
+/// Bytes of segment files read ahead at most (by manifest size; the batches
+/// held are the filtered, projected part of those files).
+const PREFETCH_BYTES: usize = 64 * 1024 * 1024;
 
 /// Operator that scans spans from storage
 ///
@@ -37,6 +45,9 @@ pub struct SpanScanOperator {
     /// Record batch stream of the segment being read. Wrapped in a `Mutex`
     /// only to make the operator `Sync`; it is accessed via `get_mut`.
     current_stream: Option<std::sync::Mutex<BatchStream>>,
+    /// Segments being read ahead, in order, with their file sizes. A
+    /// segment larger than [`PREFETCH_BYTES`] is streamed instead.
+    prefetch: VecDeque<(Prefetched, usize)>,
     /// Decoded spans not yet emitted
     pending: VecDeque<lmql_core::Span>,
     /// Batch size
@@ -57,6 +68,14 @@ pub struct SpanScanOperator {
     rows_out: usize,
     /// Profiling: timer
     timer: OperatorTimer,
+}
+
+impl Drop for SpanScanOperator {
+    fn drop(&mut self) {
+        for (read, _) in self.prefetch.drain(..) {
+            read.abort();
+        }
+    }
 }
 
 impl SpanScanOperator {
@@ -82,6 +101,7 @@ impl SpanScanOperator {
             segment_index: 0,
             segment_entries: Vec::new(),
             current_stream: None,
+            prefetch: VecDeque::new(),
             pending: VecDeque::new(),
             batch_size: 1000,
             started: false,
@@ -150,22 +170,58 @@ impl SpanScanOperator {
         Ok(())
     }
 
-    /// Open the record batch stream of the next segment.
-    async fn open_next_segment(&mut self) -> Result<bool> {
-        if self.segment_index >= self.segment_entries.len() {
-            return Ok(false);
-        }
-        let entry = &self.segment_entries[self.segment_index];
-        self.segment_index += 1;
+    /// Start reading ahead the next small segments, up to
+    /// [`PREFETCH_SEGMENTS`] and [`PREFETCH_BYTES`] in flight.
+    fn fill_prefetch(&mut self) {
         let enabled = self.ctx.scan_pushdown;
-        let filter = Self::scan_filter(&self.project, &self.pushdown, enabled);
-        let projection = (enabled && self.pushdown.core_columns_only).then_some(CORE_COLUMNS);
-        let stream = SegmentReader::scan(
-            SegmentSource::for_entry(self.ctx.storage.clone(), entry),
-            projection,
-            &filter,
-        )
-        .await?;
+        let mut in_flight: usize = self.prefetch.iter().map(|(_, size)| size).sum();
+        while self.prefetch.len() < PREFETCH_SEGMENTS
+            && self.segment_index < self.segment_entries.len()
+        {
+            let entry = &self.segment_entries[self.segment_index];
+            if entry.size_bytes > PREFETCH_BYTES
+                || (in_flight + entry.size_bytes > PREFETCH_BYTES && !self.prefetch.is_empty())
+            {
+                break;
+            }
+            self.segment_index += 1;
+            in_flight += entry.size_bytes;
+            let source = SegmentSource::for_entry(self.ctx.storage.clone(), entry);
+            let filter = Self::scan_filter(&self.project, &self.pushdown, enabled);
+            let projection = (enabled && self.pushdown.core_columns_only).then_some(CORE_COLUMNS);
+            let read = tokio::spawn(async move {
+                let stream = SegmentReader::scan(source, projection, &filter).await?;
+                stream.collect::<Vec<_>>().await.into_iter().collect()
+            });
+            self.prefetch.push_back((read, entry.size_bytes));
+        }
+    }
+
+    /// Open the record batch stream of the next segment: a read-ahead one,
+    /// or (for a large segment) a stream reading it as it goes.
+    async fn open_next_segment(&mut self) -> Result<bool> {
+        self.fill_prefetch();
+        let stream: BatchStream = if let Some((read, _)) = self.prefetch.pop_front() {
+            let batches = read
+                .await
+                .map_err(|e| lmql_core::Error::Internal(format!("segment read task: {}", e)))??;
+            self.fill_prefetch();
+            futures::stream::iter(batches.into_iter().map(Ok)).boxed()
+        } else if self.segment_index < self.segment_entries.len() {
+            let entry = &self.segment_entries[self.segment_index];
+            self.segment_index += 1;
+            let enabled = self.ctx.scan_pushdown;
+            let filter = Self::scan_filter(&self.project, &self.pushdown, enabled);
+            let projection = (enabled && self.pushdown.core_columns_only).then_some(CORE_COLUMNS);
+            SegmentReader::scan(
+                SegmentSource::for_entry(self.ctx.storage.clone(), entry),
+                projection,
+                &filter,
+            )
+            .await?
+        } else {
+            return Ok(false);
+        };
         self.current_stream = Some(std::sync::Mutex::new(stream));
         self.segments_scanned_count += 1;
         Ok(true)
@@ -329,6 +385,9 @@ impl Operator for SpanScanOperator {
 
     fn cancel(&mut self) {
         self.cancelled = true;
+        for (read, _) in self.prefetch.drain(..) {
+            read.abort();
+        }
     }
 
     fn stats(&self) -> Option<OperatorStats> {
