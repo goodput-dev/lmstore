@@ -18,9 +18,11 @@
 
 use crate::backend::ObjectStorage;
 use crate::columnar::{self, col, IdLayout};
-use crate::integrity::{ChecksumTable, RangeVerifier, CHECKSUMS_METADATA_KEY};
+use crate::integrity::{ChecksumTable, FooterChecksum, RangeVerifier, CHECKSUMS_METADATA_KEY};
 use crate::manifest::{EntryStats, SegmentEntry};
-pub use crate::predicate::{AttrMatch, AttrPredicate, StringField, StringMatch, StringPattern};
+pub use crate::predicate::{
+    AttrLiteral, AttrMatch, AttrPredicate, CmpOp, StringField, StringMatch, StringPattern,
+};
 use crate::segment::{catch_decode_panic, Segment, SegmentFormat};
 use crate::vortex_io::{self, ObjectStorageReadAt};
 use arrow::record_batch::RecordBatch;
@@ -30,8 +32,8 @@ use futures::{FutureExt, StreamExt, TryStreamExt};
 use lmql_core::{AttributeValue, Error, Result, Span, SpanStatus, TraceId};
 use std::sync::Arc;
 use vortex::expr::{
-    and, and_collect, col as vcol, eq, gt_eq, is_null, lit, lt_eq, or, or_collect, root, select,
-    Expression,
+    and, and_collect, col as vcol, eq, fill_null, gt_eq, is_null, lit, lt_eq, not, or, or_collect,
+    root, select, Expression,
 };
 use vortex::scalar::Scalar;
 
@@ -134,6 +136,10 @@ pub struct ScanFilter {
     /// Disjunctions: each group holds alternatives, one of which must match
     /// (groups are AND-ed with each other and the fields above).
     pub any_of: Vec<Vec<ScanFilter>>,
+    /// Negations: a row must match none of these filters (`!=`, `not in`,
+    /// `not (...)`). A null or missing value does not match the inner
+    /// filter, so the negation holds for it, as in the query engine.
+    pub none_of: Vec<ScanFilter>,
 }
 
 const REQUEST_MODEL_KEY: &str = "gen_ai.request.model";
@@ -207,8 +213,9 @@ impl ScanFilter {
                 .any(|group| group.iter().all(ScanFilter::is_unsatisfiable))
     }
 
-    /// Evaluate the filter on a decoded span (reference semantics; the Vortex
-    /// expression returns exactly these rows).
+    /// Evaluate the filter on a decoded span (reference semantics: the Vortex
+    /// expression keeps at least these rows, and exactly these when
+    /// [`Self::is_exact`]; scans re-check the [`Self::residual`]).
     pub fn matches(&self, span: &Span) -> bool {
         let start = span.start_time.timestamp_nanos_opt().unwrap_or(i64::MIN);
         let end = span.end_time.timestamp_nanos_opt().unwrap_or(i64::MAX);
@@ -257,6 +264,7 @@ impl ScanFilter {
                 .any_of
                 .iter()
                 .all(|group| group.iter().any(|alt| alt.matches(span)))
+            && !self.none_of.iter().any(|inner| inner.matches(span))
     }
 
     /// Whether a segment's time bounds can contain matching rows.
@@ -295,7 +303,7 @@ impl ScanFilter {
             return false;
         }
         if let Some(stats) = &entry.stats {
-            if !self.may_match_stats(stats) {
+            if !self.may_match_stats(stats, entry.span_count as u64) {
                 return false;
             }
         }
@@ -304,7 +312,7 @@ impl ScanFilter {
             .all(|group| group.iter().any(|alt| alt.may_match_entry(entry)))
     }
 
-    fn may_match_stats(&self, stats: &EntryStats) -> bool {
+    fn may_match_stats(&self, stats: &EntryStats, span_count: u64) -> bool {
         fn disjoint(filter: &Option<Vec<String>>, present: &Option<Vec<String>>) -> bool {
             match (filter, present) {
                 (Some(want), Some(have)) => !want.iter().any(|w| have.contains(w)),
@@ -348,8 +356,21 @@ impl ScanFilter {
             }
         }
         if let Some(keys) = &stats.attribute_keys {
-            if self.attributes.iter().any(|a| !keys.contains(&a.key)) {
+            // Only predicates that fail on a missing key (`>`/`>=` hold for
+            // it, like `not (key <= v)` in the engine).
+            if self
+                .attributes
+                .iter()
+                .any(|a| a.requires_key() && !keys.contains(&a.key))
+            {
                 return false;
+            }
+        }
+        for a in &self.attributes {
+            if let Some(values) = stats.attribute_values.iter().find(|v| v.key == a.key) {
+                if !values.may_match(a, span_count) {
+                    return false;
+                }
             }
         }
         !(disjoint(&self.service_names, &stats.services)
@@ -358,9 +379,153 @@ impl ScanFilter {
             || disjoint(&self.response_models, &stats.response_models))
     }
 
-    /// The equivalent Vortex filter expression for a file with `layout`
-    /// (None when the filter is empty).
+    /// The Vortex filter expression for a file with `layout` (None when the
+    /// filter is empty). It keeps every matching row; when
+    /// [`Self::is_exact`] is false it may keep more, and
+    /// [`Self::residual`] holds the predicates to re-check.
     pub fn to_vortex_expr(&self, layout: IdLayout) -> Option<Expression> {
+        self.build_expr(layout, false)
+    }
+
+    /// An expression keeping only matching rows (possibly fewer), never
+    /// null: the basis for pushing `not (...)`.
+    pub fn to_vortex_expr_subset(&self, layout: IdLayout) -> Expression {
+        fill_null(
+            self.build_expr(layout, true).unwrap_or_else(|| lit(true)),
+            lit(false),
+        )
+    }
+
+    /// Whether the Vortex expression keeps exactly the matching rows.
+    pub fn is_exact(&self) -> bool {
+        self.string_matches.iter().all(StringMatch::is_exact)
+            && self.attributes.iter().all(AttrMatch::is_exact)
+            && self.any_of.iter().flatten().all(ScanFilter::is_exact)
+            && self.none_of.iter().all(ScanFilter::is_exact)
+    }
+
+    /// The predicates the Vortex expression does not decide exactly (to be
+    /// re-checked on the rows it returns), or `None` when it is exact.
+    pub fn residual(&self) -> Option<ScanFilter> {
+        if self.is_exact() {
+            return None;
+        }
+        Some(ScanFilter {
+            string_matches: self
+                .string_matches
+                .iter()
+                .filter(|m| !m.is_exact())
+                .cloned()
+                .collect(),
+            attributes: self
+                .attributes
+                .iter()
+                .filter(|m| !m.is_exact())
+                .cloned()
+                .collect(),
+            any_of: self
+                .any_of
+                .iter()
+                .filter(|g| !g.iter().all(ScanFilter::is_exact))
+                .cloned()
+                .collect(),
+            none_of: self
+                .none_of
+                .iter()
+                .filter(|f| !f.is_exact())
+                .cloned()
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    /// Logical columns the filter's predicates read.
+    pub fn columns(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = Vec::new();
+        let mut add = |c: &'static str| {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        };
+        if !self.start_time.is_unbounded() || !self.duration.is_unbounded() {
+            add(col::START_TIME_NS);
+        }
+        if !self.end_time.is_unbounded() || !self.duration.is_unbounded() {
+            add(col::END_TIME_NS);
+        }
+        if self.project.is_some() {
+            add(col::PROJECT);
+        }
+        if self.service_names.is_some() {
+            add(col::SERVICE_NAME);
+        }
+        if self.status_codes.is_some() {
+            add(col::STATUS_CODE);
+            add(col::STATUS_MESSAGE);
+        }
+        if self.names.is_some() {
+            add(col::NAME);
+        }
+        if self.request_models.is_some() {
+            add(col::GEN_AI_REQUEST_MODEL);
+            add(col::ATTRIBUTES);
+        }
+        if self.response_models.is_some() {
+            add(col::GEN_AI_RESPONSE_MODEL);
+            add(col::ATTRIBUTES);
+        }
+        if !self.input_tokens.is_unbounded() {
+            add(col::GEN_AI_INPUT_TOKENS);
+            add(col::ATTRIBUTES);
+        }
+        if !self.output_tokens.is_unbounded() {
+            add(col::GEN_AI_OUTPUT_TOKENS);
+            add(col::ATTRIBUTES);
+        }
+        if self.trace_ids.is_some() {
+            add(col::TRACE_ID_HI);
+            add(col::TRACE_ID_LO);
+        }
+        if self.modality.is_some() {
+            add(col::ATTRIBUTES);
+            add(col::MEDIA);
+            add(col::MODALITY);
+        }
+        if self.kinds.is_some() {
+            add(col::KIND);
+        }
+        for m in &self.string_matches {
+            add(m.column());
+            if matches!(
+                m.field,
+                StringField::RequestModel | StringField::ResponseModel
+            ) {
+                add(col::ATTRIBUTES);
+            }
+            if m.field == StringField::Service {
+                add(col::RESOURCE_ATTRIBUTES);
+            }
+        }
+        if self.service_names.is_some() {
+            add(col::RESOURCE_ATTRIBUTES);
+        }
+        for a in &self.attributes {
+            for c in a.columns() {
+                add(c);
+            }
+        }
+        for f in self.any_of.iter().flatten().chain(&self.none_of) {
+            for c in f.columns() {
+                add(c);
+            }
+        }
+        out
+    }
+
+    /// `subset == false`: keeps every matching row (`None`: no constraint).
+    /// `subset == true`: keeps only matching rows (`None`: every row
+    /// matches); parts that cannot be expressed become `false`.
+    fn build_expr(&self, layout: IdLayout, subset: bool) -> Option<Expression> {
         let ts = |ns: i64| {
             lit(Scalar::extension::<vortex::extension::datetime::Timestamp>(
                 vortex::extension::datetime::TimestampOptions {
@@ -428,6 +593,8 @@ impl ScanFilter {
                 bounds.push(lt_eq(vcol(column), lit(v)));
             }
             if let Some(b) = and_collect(bounds) {
+                // Rows without an integer token value pass (the attribute
+                // may hold another type, which the range does not test).
                 parts.push(or(is_null(vcol(column)), b));
             }
         }
@@ -459,19 +626,58 @@ impl ScanFilter {
                     .unwrap_or_else(|| lit(false)),
             );
         }
-        parts.extend(
-            self.string_matches
-                .iter()
-                .filter_map(StringMatch::to_vortex_expr),
-        );
-        parts.extend(self.attributes.iter().filter_map(AttrMatch::to_vortex_expr));
+        for m in &self.string_matches {
+            match (m.to_vortex_expr(), subset && !m.is_exact()) {
+                (_, true) => parts.push(lit(false)),
+                (Some(e), false) => parts.push(e),
+                (None, false) => {}
+            }
+        }
+        for a in &self.attributes {
+            let e = if subset {
+                Some(a.to_vortex_expr_subset().unwrap_or_else(|| lit(false)))
+            } else {
+                a.to_vortex_expr()
+            };
+            parts.extend(e);
+        }
         for group in &self.any_of {
-            // An alternative without an expression keeps every row, and so
-            // does the whole group.
-            let alternatives: Option<Vec<Expression>> =
-                group.iter().map(|alt| alt.to_vortex_expr(layout)).collect();
-            if let Some(alternatives) = alternatives {
-                parts.push(or_collect(alternatives).unwrap_or_else(|| lit(false)));
+            let alternatives: Vec<Option<Expression>> = group
+                .iter()
+                .map(|alt| alt.build_expr(layout, subset))
+                .collect();
+            if subset {
+                // `None` alternative: every row matches it.
+                if alternatives.iter().any(Option::is_none) {
+                    continue;
+                }
+                parts.push(
+                    or_collect(
+                        alternatives
+                            .into_iter()
+                            .flatten()
+                            .map(|e| fill_null(e, lit(false))),
+                    )
+                    .unwrap_or_else(|| lit(false)),
+                );
+            } else if alternatives.iter().all(Option::is_some) {
+                // An alternative without an expression keeps every row, and
+                // so does the whole group.
+                parts.push(
+                    or_collect(alternatives.into_iter().flatten()).unwrap_or_else(|| lit(false)),
+                );
+            }
+        }
+        for inner in &self.none_of {
+            // Rows outside `inner`: drop those provably inside it.
+            if subset {
+                match inner.build_expr(layout, false) {
+                    Some(e) => parts.push(not(fill_null(e, lit(false)))),
+                    // `inner` may match every row.
+                    None => parts.push(lit(false)),
+                }
+            } else {
+                parts.push(not(inner.to_vortex_expr_subset(layout)));
             }
         }
         and_collect(parts)
@@ -521,6 +727,12 @@ impl ScanFilter {
                 .collect();
             out.push(format!("any{{{}}}", alts.join(" or ")));
         }
+        for inner in &self.none_of {
+            out.push(format!("not({})", inner.describe().join(" and ")));
+        }
+        if !self.is_exact() {
+            out.push("rechecked on scan".to_string());
+        }
         out
     }
 }
@@ -539,6 +751,9 @@ pub enum SegmentSource {
         size: Option<u64>,
         /// Row count the file must hold (from the manifest), checked on open.
         expected_rows: Option<u64>,
+        /// Checksum of the footer region (from the manifest), verified
+        /// before the footer is parsed.
+        footer: Option<FooterChecksum>,
     },
 }
 
@@ -549,6 +764,7 @@ impl SegmentSource {
             key: key.into(),
             size: None,
             expected_rows: None,
+            footer: None,
         }
     }
 
@@ -560,6 +776,7 @@ impl SegmentSource {
             key: entry.storage_key.clone(),
             size: (entry.size_bytes > 0).then_some(entry.size_bytes as u64),
             expected_rows: Some(entry.span_count as u64),
+            footer: entry.footer_checksum,
         }
     }
 }
@@ -661,9 +878,15 @@ impl SegmentReader {
                 key,
                 size,
                 expected_rows,
+                footer,
             } => {
+                // With a footer checksum the file's length is known exactly
+                // (the footer region ends the file); a wrong manifest size
+                // is then irrelevant, and a different object fails the
+                // footer check.
+                let size = &footer.map(|f| f.offset + f.len).or(*size);
                 let open = |size: Option<u64>| {
-                    let verifier = RangeVerifier::new();
+                    let verifier = RangeVerifier::with_footer(*footer);
                     let mut read_at = ObjectStorageReadAt::new(storage.clone(), key.clone())
                         .with_verifier(verifier.clone());
                     if let Some(size) = size {
@@ -678,7 +901,9 @@ impl SegmentReader {
                 let (file, verifier) = match open(*size).await {
                     Ok(opened) => opened,
                     // A stale or wrong recorded size: ask the store instead.
-                    Err(_) if size.is_some() => open(None).await.map_err(|e| open_err(key, e))?,
+                    Err(_) if size.is_some() && footer.is_none() => {
+                        open(None).await.map_err(|e| open_err(key, e))?
+                    }
                     Err(e) => return Err(open_err(key, e)),
                 };
                 Self::install_checksums(&file, &verifier, storage, key).await?;
@@ -734,7 +959,19 @@ impl SegmentReader {
         let (file, key) = Self::open_v2(&source).await?;
         let layout = vortex_io::id_layout(file.dtype());
 
-        let logical: Vec<&str> = columns.iter().map(|s| s.as_str()).collect();
+        // Predicates the pushed expression only approximates are re-checked
+        // on the decoded rows; their columns are read too and dropped after.
+        let residual = filter.residual();
+        let mut read_columns = columns.clone();
+        if let Some(r) = &residual {
+            for c in r.columns() {
+                if !read_columns.iter().any(|x| x == c) {
+                    read_columns.push(c.to_string());
+                }
+            }
+        }
+        let widened = read_columns.len() != columns.len();
+        let logical: Vec<&str> = read_columns.iter().map(|s| s.as_str()).collect();
         let physical = layout.physical_columns(&logical);
         if physical.len() != logical.len() && layout == IdLayout::Integer {
             return Err(Error::Query {
@@ -762,13 +999,22 @@ impl SegmentReader {
             .into_record_batch_stream(schema)
             .map_err(|e| vortex_io::from_vortex_err("scan", e))?;
 
-        let reshape = layout == IdLayout::LegacyBinary;
+        let reshape = layout == IdLayout::LegacyBinary || widened;
+        let residual = residual.map(Arc::new);
         Ok(stream
             .map_err(move |e| corrupted(&key, format!("decode: {}", e)))
             .and_then(move |batch| {
                 let columns = columns.clone();
+                let residual = residual.clone();
                 async move {
-                    let batch = columnar::from_storage_batch(&batch)?;
+                    let mut batch = columnar::from_storage_batch(&batch)?;
+                    if let Some(residual) = residual {
+                        let spans = catch_decode_panic(|| columnar::record_batch_to_spans(&batch))?;
+                        let mask: arrow::array::BooleanArray =
+                            spans.iter().map(|s| Some(residual.matches(s))).collect();
+                        batch = arrow::compute::filter_record_batch(&batch, &mask)
+                            .map_err(|e| Error::Serialization(e.to_string()))?;
+                    }
                     if reshape {
                         let refs: Vec<&str> = columns.iter().map(|s| s.as_str()).collect();
                         columnar::project_logical(&batch, &refs)
@@ -854,6 +1100,14 @@ mod tests {
                     .with_attribute("tier", format!("t{}", i % 6))
                     .with_attribute("ratio", i as f64 / 4.0)
                     .with_attribute("flag", i % 3 == 0)
+                    .with_attribute(
+                        "tags",
+                        if i % 5 == 0 {
+                            AttributeValue::StringArray(vec![format!("t{}", i % 4), "x".into()])
+                        } else {
+                            AttributeValue::String(format!("[t{}, x]", i % 4))
+                        },
+                    )
                     .with_kind(match i % 3 {
                         0 => lmql_core::SpanKind::Server,
                         1 => lmql_core::SpanKind::Client,
@@ -1055,6 +1309,151 @@ mod tests {
                 }]],
                 ..Default::default()
             },
+            // Negations (`!=`, `not in`, `not (...)`): rows with a missing
+            // or null value are kept.
+            ScanFilter {
+                none_of: vec![ScanFilter {
+                    names: Some(vec!["op.1".into(), "op.2".into()]),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ScanFilter {
+                none_of: vec![ScanFilter {
+                    request_models: Some(vec!["claude".into()]),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ScanFilter {
+                none_of: vec![attr("tier", AttrPredicate::EqStr("t1".into()))],
+                ..Default::default()
+            },
+            ScanFilter {
+                none_of: vec![attr("flag", AttrPredicate::EqBool(true))],
+                ..Default::default()
+            },
+            ScanFilter {
+                none_of: vec![attr("ratio", AttrPredicate::EqFloat(2.5))],
+                ..Default::default()
+            },
+            ScanFilter {
+                none_of: vec![
+                    ScanFilter {
+                        input_tokens: range(Some(100), Some(900)),
+                        ..Default::default()
+                    },
+                    ScanFilter {
+                        status_codes: Some(vec![2]),
+                        ..Default::default()
+                    },
+                ],
+                project: Some("p0".into()),
+                ..Default::default()
+            },
+            ScanFilter {
+                none_of: vec![string(
+                    StringField::Name,
+                    StringPattern::Regex("^op\\.[12]$".into()),
+                )],
+                ..Default::default()
+            },
+            ScanFilter {
+                none_of: vec![ScanFilter {
+                    none_of: vec![attr("missing", AttrPredicate::EqInt(1))],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ScanFilter {
+                none_of: vec![ScanFilter {
+                    any_of: vec![vec![
+                        attr("tier", AttrPredicate::EqStr("t2".into())),
+                        attr("i", AttrPredicate::Cmp(CmpOp::Lt, AttrLiteral::Int(100))),
+                    ]],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            // Ordering comparisons on arbitrary attributes, per kind.
+            attr("i", AttrPredicate::Cmp(CmpOp::Lt, AttrLiteral::Int(10))),
+            attr(
+                "i",
+                AttrPredicate::Cmp(CmpOp::Gte, AttrLiteral::Float(2990.5)),
+            ),
+            attr("ratio", AttrPredicate::Cmp(CmpOp::Lte, AttrLiteral::Int(3))),
+            attr(
+                "ratio",
+                AttrPredicate::Cmp(CmpOp::Gt, AttrLiteral::Float(700.0)),
+            ),
+            attr(
+                "tier",
+                AttrPredicate::Cmp(CmpOp::Gte, AttrLiteral::Str("t4".into())),
+            ),
+            attr("tier", AttrPredicate::Cmp(CmpOp::Lt, AttrLiteral::Int(3))),
+            // `>` holds for spans without the key and for incomparable values.
+            attr("tier", AttrPredicate::Cmp(CmpOp::Gt, AttrLiteral::Int(3))),
+            attr(
+                "missing",
+                AttrPredicate::Cmp(CmpOp::Gt, AttrLiteral::Int(3)),
+            ),
+            attr("flag", AttrPredicate::Cmp(CmpOp::Gte, AttrLiteral::Int(0))),
+            attr(
+                "gen_ai.usage.input_tokens",
+                AttrPredicate::Cmp(CmpOp::Gt, AttrLiteral::Int(1_000)),
+            ),
+            // Case-insensitive matching.
+            string(
+                StringField::Name,
+                StringPattern::Lower(Box::new(StringPattern::Equals("op.1".into()))),
+            ),
+            string(
+                StringField::Service,
+                StringPattern::Lower(Box::new(StringPattern::StartsWith("SVC".into()))),
+            ),
+            attr(
+                "tier",
+                AttrPredicate::Pattern(StringPattern::Lower(Box::new(StringPattern::Contains(
+                    "t3".into(),
+                )))),
+            ),
+            // Regexes with alternation, classes and flags.
+            string(
+                StringField::Name,
+                StringPattern::Regex("^op\\.(1|3)$".into()),
+            ),
+            string(
+                StringField::Name,
+                StringPattern::Regex("(?i)^OP\\.[0-2]".into()),
+            ),
+            string(StringField::Service, StringPattern::Regex("svc[^0]".into())),
+            attr(
+                "tier",
+                AttrPredicate::Pattern(StringPattern::Regex("^t(2|4)$|^t5".into())),
+            ),
+            attr(
+                "gen_ai.request.model",
+                AttrPredicate::Pattern(StringPattern::Regex("(?i)GPT-\\d".into())),
+            ),
+            string(StringField::Name, StringPattern::Regex("\\d$".into())),
+            // Arrays read as their rendering (`[t1, x]`), like the engine.
+            attr("tags", AttrPredicate::EqStr("[t1, x]".into())),
+            attr(
+                "tags",
+                AttrPredicate::Pattern(StringPattern::Contains("t2".into())),
+            ),
+            attr(
+                "tags",
+                AttrPredicate::Pattern(StringPattern::StartsWith("[t3".into())),
+            ),
+            attr(
+                "tags",
+                AttrPredicate::Cmp(CmpOp::Lt, AttrLiteral::Str("[t2".into())),
+            ),
+            ScanFilter {
+                none_of: vec![attr("tags", AttrPredicate::EqStr("[t0, x]".into()))],
+                ..Default::default()
+            },
         ]
     }
 
@@ -1072,8 +1471,8 @@ mod tests {
         }
     }
 
-    /// A regex without an exact `LIKE` form: the scan keeps a superset of
-    /// the matching rows, never fewer.
+    /// A regex without an exact `LIKE` form: the pushed prefilter keeps a
+    /// superset of the matching rows and the scan re-checks the regex.
     #[tokio::test]
     async fn inexact_regex_pushdown_keeps_every_match() {
         let segment = Segment::new(spans());
@@ -1103,9 +1502,17 @@ mod tests {
             let got = SegmentReader::scan_spans(SegmentSource::Bytes(v2.clone()), None, &filter)
                 .await
                 .unwrap();
-            assert!(got.len() >= expected.len(), "{:?}", filter);
-            let kept: Vec<Span> = got.into_iter().filter(|s| filter.matches(s)).collect();
-            assert_eq!(kept, expected, "{:?}", filter);
+            // The scan re-checks the regex on the rows the prefilter keeps.
+            assert_eq!(got, expected, "{:?}", filter);
+            // Also when the requested columns omit the ones it reads.
+            let core = SegmentReader::scan_spans(
+                SegmentSource::Bytes(v2.clone()),
+                Some(CORE_COLUMNS),
+                &filter,
+            )
+            .await
+            .unwrap();
+            assert_eq!(core.len(), expected.len(), "{:?}", filter);
         }
     }
 
@@ -1114,7 +1521,7 @@ mod tests {
     #[test]
     fn entry_stats_prune_kind_string_and_attribute_predicates() {
         let segment = Segment::new(spans());
-        let entry = SegmentEntry::for_segment(&segment, "k", 1);
+        let entry = SegmentEntry::for_segment_sized(&segment, "k", 1);
         for filter in filters(&segment.spans) {
             let any = segment.spans.iter().any(|s| filter.matches(s));
             if any {
@@ -1142,7 +1549,10 @@ mod tests {
                 false,
             ),
             (attr("nope", AttrPredicate::EqInt(1)), false),
-            (attr("tier", AttrPredicate::EqInt(1)), true),
+            // `tier` holds strings: value statistics rule out an int.
+            (attr("tier", AttrPredicate::EqInt(1)), false),
+            (attr("tier", AttrPredicate::EqStr("t1".into())), true),
+            (attr("tier", AttrPredicate::EqStr("t7".into())), false),
             (
                 ScanFilter {
                     any_of: vec![vec![
@@ -1233,7 +1643,7 @@ mod tests {
     #[tokio::test]
     async fn test_entry_pruning_is_conservative() {
         let segment = Segment::new(spans());
-        let entry = SegmentEntry::for_segment(&segment, "k", 0);
+        let entry = SegmentEntry::for_segment_sized(&segment, "k", 0);
         for filter in filters(&segment.spans) {
             let any = segment.spans.iter().any(|s| filter.matches(s));
             if any {
@@ -1369,6 +1779,59 @@ mod tests {
         );
     }
 
+    /// The footer region is checked against the manifest's checksum before
+    /// Vortex parses it.
+    #[tokio::test]
+    async fn footer_corruption_is_detected_before_parsing() {
+        let storage: Arc<dyn ObjectStorage> = Arc::new(MemoryBackend::new());
+        let segment = Segment::new(spans());
+        let data = segment.serialize().unwrap();
+        let key = segment.metadata.storage_key();
+        let entry = SegmentEntry::for_segment(&segment, key.clone(), &data);
+        let footer = entry.footer_checksum.unwrap();
+        // Flip a byte in each part of the footer region in turn: metadata,
+        // checksum table, footer flatbuffers and postscript.
+        let len = data.len() as u64;
+        for at in [footer.offset, footer.offset + footer.len / 2, len - 12] {
+            let mut bad = data.clone();
+            bad[at as usize] ^= 0x01;
+            storage.put(&key, Bytes::from(bad)).await.unwrap();
+            let err = SegmentReader::scan_spans(
+                SegmentSource::for_entry(storage.clone(), &entry),
+                Some(CORE_COLUMNS),
+                &ScanFilter::all(),
+            )
+            .await
+            .expect_err("corrupt footer accepted");
+            assert!(
+                err.to_string().contains("footer checksum"),
+                "byte {}: {}",
+                at,
+                err
+            );
+        }
+        // A different (valid) file under the same key is also refused.
+        let other = Segment::new(spans()[..10].to_vec()).serialize().unwrap();
+        storage.put(&key, Bytes::from(other)).await.unwrap();
+        assert!(SegmentReader::scan_spans(
+            SegmentSource::for_entry(storage.clone(), &entry),
+            Some(CORE_COLUMNS),
+            &ScanFilter::all(),
+        )
+        .await
+        .is_err());
+        // The intact file reads.
+        storage.put(&key, Bytes::from(data)).await.unwrap();
+        let got = SegmentReader::scan_spans(
+            SegmentSource::for_entry(storage.clone(), &entry),
+            Some(CORE_COLUMNS),
+            &ScanFilter::all(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got.len(), segment.spans.len());
+    }
+
     #[tokio::test]
     async fn test_manifest_size_and_row_count() {
         let storage: Arc<dyn ObjectStorage> = Arc::new(MemoryBackend::new());
@@ -1376,7 +1839,7 @@ mod tests {
         let data = segment.serialize().unwrap();
         let key = segment.metadata.storage_key();
         storage.put(&key, Bytes::from(data.clone())).await.unwrap();
-        let entry = SegmentEntry::for_segment(&segment, key.clone(), data.len());
+        let entry = SegmentEntry::for_segment(&segment, key.clone(), &data);
         let got = SegmentReader::scan_spans(
             SegmentSource::for_entry(storage.clone(), &entry),
             Some(CORE_COLUMNS),

@@ -108,11 +108,17 @@ enum StorageCommands {
         data_dir: Option<PathBuf>,
     },
 
-    /// Rewrite legacy v1 (.seg) segments as v2 (.vortex), one per project
+    /// Upgrade segments: rewrite legacy v1 (.seg) segments as v2 (.vortex),
+    /// one per project, and v2 files without range checksums; record the
+    /// footer checksum of the others
     Migrate {
         /// Show what would be migrated without changing anything
         #[arg(long)]
         dry_run: bool,
+
+        /// Only the integrity upgrades (leave v1 segments alone)
+        #[arg(long)]
+        checksums: bool,
 
         /// Data directory
         #[arg(long, short = 'd')]
@@ -1665,8 +1671,12 @@ async fn main() -> anyhow::Result<()> {
                 StorageCommands::Verify { segment, data_dir } => {
                     storage_cmd::verify(&target(data_dir), segment.as_deref()).await?;
                 }
-                StorageCommands::Migrate { dry_run, data_dir } => {
-                    storage_cmd::migrate(&target(data_dir), dry_run).await?;
+                StorageCommands::Migrate {
+                    dry_run,
+                    checksums,
+                    data_dir,
+                } => {
+                    storage_cmd::migrate(&target(data_dir), dry_run, checksums).await?;
                 }
                 StorageCommands::Retention { command } => match command {
                     storage_cmd::RetentionCommands::Apply(args) => {

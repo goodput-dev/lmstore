@@ -66,7 +66,7 @@ async fn build_store(dir: &Path) {
         };
         storage.put(&key, Bytes::from(data.clone())).await.unwrap();
         manifest
-            .commit_segment(SegmentEntry::for_segment(&segment, key, data.len()))
+            .commit_segment(SegmentEntry::for_segment(&segment, key, &data))
             .await
             .unwrap();
     }
@@ -88,11 +88,11 @@ async fn storage_commands_end_to_end() {
 
     let (ok, out) = lmql(&["storage", "migrate", "--dry-run", "-d", dir]);
     assert!(ok, "{}", out);
-    assert!(out.contains("Would migrate 2 legacy segment(s)"), "{}", out);
+    assert!(out.contains("Would migrate 2 segment(s)"), "{}", out);
 
     let (ok, out) = lmql(&["storage", "migrate", "-d", dir]);
     assert!(ok, "{}", out);
-    assert!(out.contains("Migrated 2 legacy segment(s)"), "{}", out);
+    assert!(out.contains("Migrated 2 segment(s)"), "{}", out);
 
     let (ok, out) = lmql(&["storage", "verify", "-d", dir]);
     assert!(ok, "{}", out);
@@ -101,6 +101,12 @@ async fn storage_commands_end_to_end() {
         "{}",
         out
     );
+    assert!(!out.contains("lack v2 range or footer checksums"), "{}", out);
+
+    // Every file now has range and footer checksums.
+    let (ok, out) = lmql(&["storage", "migrate", "--checksums", "-d", dir]);
+    assert!(ok, "{}", out);
+    assert!(out.contains("nothing to migrate"), "{}", out);
 
     // Verify a single file by path.
     let storage = LocalFsBackend::new(temp.path()).await.unwrap();
@@ -290,7 +296,7 @@ async fn storage_commands_go_through_a_running_server() {
         .await
         .unwrap();
     assert!(ok, "{}", out);
-    assert!(out.contains("Migrated 2 legacy segment(s)"), "{}", out);
+    assert!(out.contains("Migrated 2 segment(s)"), "{}", out);
 
     // The migrated segments were indexed by the server's own trace index.
     let (ok, out) = run(

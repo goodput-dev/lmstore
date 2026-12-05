@@ -56,6 +56,11 @@ pub struct SegmentCheck {
     pub span_count: Option<usize>,
     /// `None` when the segment is healthy.
     pub error: Option<String>,
+    /// Integrity data of the file and its manifest entry: `"v1"`, `"no
+    /// checksum table"`, `"no footer checksum"` (table present, footer
+    /// checksum not yet recorded in the manifest) or `"full"`.
+    #[serde(default)]
+    pub integrity: Option<String>,
 }
 
 impl SegmentCheck {
@@ -85,6 +90,14 @@ impl VerifyReport {
             .filter(|c| c.format_version == Some(version))
             .count()
     }
+
+    /// Healthy segments that `lmql storage migrate` would still upgrade.
+    pub fn needs_upgrade(&self) -> usize {
+        self.checks
+            .iter()
+            .filter(|c| c.is_ok() && c.integrity.as_deref().is_some_and(|i| i != "full"))
+            .count()
+    }
 }
 
 /// Verify raw segment bytes (either format): structure, the semantic checksum
@@ -101,7 +114,54 @@ pub fn verify_segment_bytes(
         format_version: Some(format_version),
         span_count: None,
         error: None,
+        integrity: None,
     };
+    // The footer region is checked first: it is what readers trust to find
+    // everything else.
+    if let Some(footer) = entry.and_then(|e| e.footer_checksum) {
+        if footer.offset + footer.len != data.len() as u64 {
+            check.error = Some(format!(
+                "file is {} bytes, the footer checksum covers {}..{}",
+                data.len(),
+                footer.offset,
+                footer.offset + footer.len
+            ));
+            return check;
+        }
+        if let Err(e) = footer.verify_within(0, data) {
+            check.error = Some(e);
+            return check;
+        }
+    }
+    let file_integrity = match crate::segment::file_integrity(data) {
+        Ok(i) => i,
+        Err(e) => {
+            check.error = Some(e.to_string());
+            return check;
+        }
+    };
+    check.integrity = Some(
+        match (&file_integrity, entry.map(|e| e.footer_checksum)) {
+            (crate::segment::FileIntegrity::V1, _) => "v1",
+            (crate::segment::FileIntegrity::NoChecksumTable, _) => "no checksum table",
+            (crate::segment::FileIntegrity::Checksummed(_), Some(None)) => "no footer checksum",
+            (crate::segment::FileIntegrity::Checksummed(found), Some(Some(recorded)))
+                if *found != recorded =>
+            {
+                check.error = Some(format!(
+                    "footer region {}..{} differs from the manifest's {}..{}",
+                    found.offset,
+                    found.offset + found.len,
+                    recorded.offset,
+                    recorded.offset + recorded.len
+                ));
+                return check;
+            }
+            (crate::segment::FileIntegrity::Checksummed(_), None) => "checksummed",
+            (crate::segment::FileIntegrity::Checksummed(_), _) => "full",
+        }
+        .to_string(),
+    );
     let segment = match Segment::deserialize(data) {
         Ok(segment) => segment,
         Err(e) => {
@@ -191,6 +251,7 @@ pub async fn verify_segments(
                 format_version: None,
                 span_count: None,
                 error: Some(format!("cannot read object: {}", e)),
+                integrity: None,
             },
         };
         report.checks.push(check);
@@ -447,6 +508,9 @@ pub struct MigratedSegment {
     pub new_entries: Vec<SegmentEntry>,
     /// Projects in the legacy segment (one v2 segment is written per project).
     pub projects: Vec<String>,
+    /// Why it was rewritten: `"v1"` or `"no checksum table"`.
+    #[serde(default)]
+    pub reason: String,
 }
 
 /// Summary of [`migrate_legacy_segments`].
@@ -458,6 +522,11 @@ pub struct MigrationReport {
     pub failed: Vec<(String, String)>,
     /// Legacy segments removed from the manifest concurrently (skipped).
     pub skipped: Vec<String>,
+    /// Checksummed v2 segments whose footer checksum (and attribute value
+    /// statistics) were recorded in the manifest without a rewrite (to be
+    /// recorded, in a dry run).
+    #[serde(default)]
+    pub footers_recorded: Vec<String>,
 }
 
 impl MigrationReport {
@@ -474,26 +543,68 @@ impl MigrationReport {
     }
 }
 
-/// Rewrite every legacy v1 (`.seg`) segment in the manifest as v2, one
-/// segment per project, keeping its tier.
-///
-/// For each legacy segment: decode and verify it, write the v2 parts, decode
-/// the written bytes again and check that the semantic checksum is
-/// unchanged, then atomically replace the manifest entry and finally delete
-/// the legacy object. A failure leaves that segment untouched. With
-/// `dry_run`, segments are decoded and verified but nothing is written.
+/// Which segments [`migrate_segments`] upgrades.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MigrateScope {
+    /// Legacy v1 segments and every integrity upgrade below.
+    #[default]
+    All,
+    /// Only integrity upgrades: rewrite v2 files without a checksum table,
+    /// and record the footer checksum of checksummed files whose manifest
+    /// entry lacks it.
+    Checksums,
+}
+
+/// Rewrite every legacy v1 (`.seg`) segment in the manifest as v2, and
+/// bring v2 segments up to the current integrity level (see
+/// [`migrate_segments`]).
 pub async fn migrate_legacy_segments(
     storage: Arc<dyn ObjectStorage>,
     manifest: &ManifestManager,
     dry_run: bool,
     hook: &dyn SegmentLifecycleHook,
 ) -> Result<MigrationReport> {
-    let legacy: Vec<SegmentEntry> = {
+    migrate_segments(storage, manifest, MigrateScope::All, dry_run, None, hook).await
+}
+
+/// Upgrade segments to the current format and integrity level.
+///
+/// * Legacy v1 (`.seg`) segments (scope [`MigrateScope::All`]) are rewritten
+///   as v2, one segment per project, keeping their tier.
+/// * v2 files without a checksum table are rewritten under new ids (with
+///   range checksums, a footer checksum and fresh statistics).
+/// * v2 files with a table whose manifest entry has no footer checksum are
+///   fully decoded and verified (range and content checksums); then their
+///   footer checksum and statistics are recorded in the manifest. The file
+///   is not rewritten.
+///
+/// Every rewrite decodes and verifies the source, encodes the new parts and
+/// checks that a re-read matches, then atomically replaces the manifest
+/// entry and finally deletes the old object. A failure leaves that segment
+/// untouched. With `dry_run`, segments are decoded and verified but nothing
+/// is written. `limit` caps the number of segments upgraded (compaction
+/// uses it to spread the work over runs).
+pub async fn migrate_segments(
+    storage: Arc<dyn ObjectStorage>,
+    manifest: &ManifestManager,
+    scope: MigrateScope,
+    dry_run: bool,
+    limit: Option<usize>,
+    hook: &dyn SegmentLifecycleHook,
+) -> Result<MigrationReport> {
+    let candidates: Vec<SegmentEntry> = {
         let current = manifest.current().await;
         current
             .segments()
             .iter()
-            .filter(|e| e.is_legacy_format())
+            .filter(|e| {
+                if e.is_legacy_format() {
+                    scope == MigrateScope::All
+                } else {
+                    e.footer_checksum.is_none()
+                }
+            })
             .cloned()
             .collect()
     };
@@ -503,9 +614,41 @@ pub async fn migrate_legacy_segments(
         ..Default::default()
     };
 
-    for entry in legacy {
-        match migrate_one(&storage, manifest, &entry, dry_run, hook).await {
-            Ok(Some(migrated)) => report.migrated.push(migrated),
+    for entry in candidates {
+        if limit.is_some_and(|l| report.migrated.len() + report.footers_recorded.len() >= l) {
+            break;
+        }
+        let result = async {
+            if entry.is_legacy_format() {
+                return migrate_one(&storage, manifest, &entry, None, dry_run, hook)
+                    .await
+                    .map(|m| m.map(Upgrade::Rewritten));
+            }
+            let data = storage.get(&entry.storage_key).await?;
+            let integrity = {
+                let data = data.clone();
+                tokio::task::spawn_blocking(move || crate::segment::file_integrity(&data))
+                    .await
+                    .map_err(|e| Error::Internal(format!("inspect task failed: {}", e)))??
+            };
+            match integrity {
+                crate::segment::FileIntegrity::Checksummed(footer) => {
+                    record_footer(manifest, &entry, data, footer, dry_run).await
+                }
+                crate::segment::FileIntegrity::NoChecksumTable
+                | crate::segment::FileIntegrity::V1 => {
+                    migrate_one(&storage, manifest, &entry, Some(data), dry_run, hook)
+                        .await
+                        .map(|m| m.map(Upgrade::Rewritten))
+                }
+            }
+        }
+        .await;
+        match result {
+            Ok(Some(Upgrade::Rewritten(migrated))) => report.migrated.push(migrated),
+            Ok(Some(Upgrade::FooterRecorded)) => {
+                report.footers_recorded.push(entry.storage_key.clone())
+            }
             Ok(None) => report.skipped.push(entry.storage_key.clone()),
             Err(e) => report
                 .failed
@@ -515,14 +658,81 @@ pub async fn migrate_legacy_segments(
     Ok(report)
 }
 
+enum Upgrade {
+    Rewritten(MigratedSegment),
+    FooterRecorded,
+}
+
+/// Verify a checksummed file in full, then record its footer checksum and
+/// statistics in its manifest entry (`None`: the entry changed meanwhile).
+async fn record_footer(
+    manifest: &ManifestManager,
+    entry: &SegmentEntry,
+    data: bytes::Bytes,
+    footer: crate::integrity::FooterChecksum,
+    dry_run: bool,
+) -> Result<Option<Upgrade>> {
+    if footer.offset + footer.len != entry.size_bytes as u64 {
+        return Err(Error::SegmentCorrupted {
+            segment_id: entry.id.to_string(),
+            reason: format!(
+                "file is {} bytes, the manifest records {}",
+                footer.offset + footer.len,
+                entry.size_bytes
+            ),
+        });
+    }
+    // Full decode: verifies every range checksum and the content checksum.
+    let segment = tokio::task::spawn_blocking(move || Segment::deserialize(&data))
+        .await
+        .map_err(|e| Error::Internal(format!("decode task failed: {}", e)))??;
+    if segment.metadata.id != entry.id || segment.spans.len() != entry.span_count {
+        return Err(Error::SegmentCorrupted {
+            segment_id: entry.id.to_string(),
+            reason: format!(
+                "file holds segment {} with {} spans",
+                segment.metadata.id,
+                segment.spans.len()
+            ),
+        });
+    }
+    if dry_run {
+        return Ok(Some(Upgrade::FooterRecorded));
+    }
+    let stats = crate::manifest::EntryStats::from_spans(&segment.spans);
+    let (id, key) = (entry.id, entry.storage_key.clone());
+    let mut recorded = false;
+    manifest
+        .commit_edit(|m| {
+            recorded = false;
+            if let Some(e) = m
+                .entries_mut()
+                .iter_mut()
+                .find(|e| e.id == id && e.storage_key == key && e.footer_checksum.is_none())
+            {
+                e.footer_checksum = Some(footer);
+                e.stats = Some(stats.clone());
+                recorded = true;
+            }
+        })
+        .await?;
+    Ok(recorded.then_some(Upgrade::FooterRecorded))
+}
+
 async fn migrate_one(
     storage: &Arc<dyn ObjectStorage>,
     manifest: &ManifestManager,
     entry: &SegmentEntry,
+    data: Option<bytes::Bytes>,
     dry_run: bool,
     hook: &dyn SegmentLifecycleHook,
 ) -> Result<Option<MigratedSegment>> {
-    let data = storage.get(&entry.storage_key).await?;
+    let legacy = entry.is_legacy_format();
+    let reason = if legacy { "v1" } else { "no checksum table" }.to_string();
+    let data = match data {
+        Some(d) => d,
+        None => storage.get(&entry.storage_key).await?,
+    };
     let old_size = data.len();
     let segment = tokio::task::spawn_blocking(move || Segment::deserialize(&data))
         .await
@@ -543,11 +753,26 @@ async fn migrate_one(
             old_size,
             new_entries: Vec::new(),
             projects,
+            reason,
         }));
     }
 
     // Encode and self-check every part before touching storage.
-    let parts = segment.split_by_project();
+    let mut parts = segment.split_by_project();
+    if !legacy {
+        // A v2 rewrite would otherwise reuse the id, and so the object key,
+        // of the file it replaces: give every part a new one.
+        parts = parts
+            .into_iter()
+            .map(|p| {
+                if p.metadata.id == entry.id {
+                    Segment::new(p.spans)
+                } else {
+                    p
+                }
+            })
+            .collect();
+    }
     let encoded = tokio::task::spawn_blocking(move || -> Result<Vec<(Segment, Vec<u8>)>> {
         parts
             .into_iter()
@@ -576,7 +801,7 @@ async fn migrate_one(
             StorageTier::Hot => hot_key,
             StorageTier::Archive => archive_key(&hot_key),
         };
-        let mut new_entry = SegmentEntry::for_segment(part, key, bytes.len());
+        let mut new_entry = SegmentEntry::for_segment(part, key, bytes);
         new_entry.tier = entry.tier;
         new_entries.push(new_entry);
     }
@@ -644,6 +869,7 @@ async fn migrate_one(
         old_size,
         new_entries,
         projects,
+        reason,
     }))
 }
 
@@ -694,7 +920,7 @@ mod tests {
             .put(&key, bytes::Bytes::from(data.clone()))
             .await
             .unwrap();
-        let entry = SegmentEntry::for_segment(segment, key, data.len());
+        let entry = SegmentEntry::for_segment(segment, key, &data);
         manifest.commit_segment(entry.clone()).await.unwrap();
         entry
     }
@@ -725,7 +951,7 @@ mod tests {
             .commit_segment(SegmentEntry::for_segment(
                 &v2,
                 v2.metadata.storage_key(),
-                v2_data.len(),
+                &v2_data,
             ))
             .await
             .unwrap();
@@ -785,6 +1011,141 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_migrate_checksums_upgrades_older_v2_files() {
+        let storage: Arc<dyn ObjectStorage> = Arc::new(MemoryBackend::new());
+        let manifest = ManifestManager::new(storage.clone()).await.unwrap();
+        let hook = RecordingHook::default();
+
+        let legacy = Segment::new(spans("a", 4));
+        let legacy_entry = put_legacy(&storage, &manifest, &legacy).await;
+
+        // A v2 file from before range checksums.
+        let bare = Segment::new(spans("b", 30));
+        let bare_data = bare.serialize_without_checksums().unwrap();
+        assert!(matches!(
+            crate::segment::file_integrity(&bare_data).unwrap(),
+            crate::segment::FileIntegrity::NoChecksumTable
+        ));
+        let bare_key = bare.metadata.storage_key();
+        storage
+            .put(&bare_key, bytes::Bytes::from(bare_data.clone()))
+            .await
+            .unwrap();
+        manifest
+            .commit_segment(SegmentEntry::for_segment(
+                &bare,
+                bare_key.clone(),
+                &bare_data,
+            ))
+            .await
+            .unwrap();
+
+        // A checksummed file whose entry predates footer checksums.
+        let older = Segment::new(spans("c", 12));
+        let older_data = older.serialize().unwrap();
+        let older_key = older.metadata.storage_key();
+        storage
+            .put(&older_key, bytes::Bytes::from(older_data.clone()))
+            .await
+            .unwrap();
+        let mut older_entry = SegmentEntry::for_segment(&older, older_key.clone(), &older_data);
+        let expected_footer = older_entry.footer_checksum.take();
+        older_entry.stats = None;
+        manifest.commit_segment(older_entry).await.unwrap();
+
+        let before = verify_segments(&*storage, &manifest, None).await.unwrap();
+        assert_eq!(before.failed(), 0, "{:?}", before.checks);
+        assert_eq!(before.needs_upgrade(), 3);
+
+        let dry = migrate_segments(
+            storage.clone(),
+            &manifest,
+            MigrateScope::Checksums,
+            true,
+            None,
+            &hook,
+        )
+        .await
+        .unwrap();
+        assert_eq!(dry.migrated.len(), 1);
+        assert_eq!(dry.footers_recorded, vec![older_key.clone()]);
+        assert_eq!(
+            manifest
+                .current()
+                .await
+                .find_segment(bare.metadata.id)
+                .unwrap()
+                .storage_key,
+            bare_key
+        );
+
+        let report = migrate_segments(
+            storage.clone(),
+            &manifest,
+            MigrateScope::Checksums,
+            false,
+            None,
+            &hook,
+        )
+        .await
+        .unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(report.migrated.len(), 1);
+        assert_eq!(report.migrated[0].reason, "no checksum table");
+        assert_eq!(report.footers_recorded, vec![older_key.clone()]);
+
+        let current = manifest.current().await;
+        // The bare file was rewritten under a new id; the old object is gone.
+        assert!(current.find_segment(bare.metadata.id).is_none());
+        assert!(!storage.exists(&bare_key).await.unwrap());
+        let rewritten = &report.migrated[0].new_entries[0];
+        assert_ne!(rewritten.storage_key, bare_key);
+        assert!(rewritten.footer_checksum.is_some());
+        // The checksummed file kept its object; the entry gained the footer
+        // checksum and statistics.
+        let older_now = current.find_segment(older.metadata.id).unwrap();
+        assert_eq!(older_now.footer_checksum, expected_footer);
+        assert!(older_now.stats.is_some());
+        // The checksums scope leaves v1 segments alone.
+        assert!(current.find_segment(legacy_entry.id).is_some());
+        assert_eq!(current.total_span_count(), 4 + 30 + 12);
+        drop(current);
+
+        let after = verify_segments(&*storage, &manifest, None).await.unwrap();
+        assert_eq!(after.failed(), 0, "{:?}", after.checks);
+        assert_eq!(after.needs_upgrade(), 1); // the v1 segment
+
+        // The full migration then handles the v1 segment.
+        let all = migrate_legacy_segments(storage.clone(), &manifest, false, &hook)
+            .await
+            .unwrap();
+        assert_eq!(all.migrated.len(), 1);
+        assert!(all.footers_recorded.is_empty());
+        let done = verify_segments(&*storage, &manifest, None).await.unwrap();
+        assert_eq!(done.needs_upgrade(), 0, "{:?}", done.checks);
+    }
+
+    #[tokio::test]
+    async fn test_verify_checks_footer_against_manifest() {
+        let storage: Arc<dyn ObjectStorage> = Arc::new(MemoryBackend::new());
+        let manifest = ManifestManager::new(storage.clone()).await.unwrap();
+        let seg = Segment::new(spans("a", 40));
+        let key = seg.metadata.storage_key();
+        let data = seg.serialize().unwrap();
+        let entry = SegmentEntry::for_segment(&seg, key.clone(), &data);
+        manifest.commit_segment(entry.clone()).await.unwrap();
+        // Corrupt the postscript region (near the end of the file).
+        let mut bad = data.clone();
+        let at = bad.len() - 20;
+        bad[at] ^= 0x10;
+        storage.put(&key, bytes::Bytes::from(bad)).await.unwrap();
+        let report = verify_segments(&*storage, &manifest, None).await.unwrap();
+        assert_eq!(report.failed(), 1);
+        let error = report.checks[0].error.clone().unwrap();
+        assert!(error.contains("footer checksum"), "{}", error);
+    }
+
+    #[tokio::test]
     async fn test_verify_detects_corruption_and_missing_objects() {
         let storage: Arc<dyn ObjectStorage> = Arc::new(MemoryBackend::new());
         let manifest = ManifestManager::new(storage.clone()).await.unwrap();
@@ -792,7 +1153,7 @@ mod tests {
         let key = seg.metadata.storage_key();
         let mut data = seg.serialize().unwrap();
         manifest
-            .commit_segment(SegmentEntry::for_segment(&seg, key.clone(), data.len()))
+            .commit_segment(SegmentEntry::for_segment(&seg, key.clone(), &data))
             .await
             .unwrap();
 

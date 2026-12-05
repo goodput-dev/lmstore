@@ -2962,6 +2962,7 @@ dependencies = [
  "parquet",
  "rayon",
  "regex",
+ "regex-syntax",
  "rkyv",
  "serde",
  "serde_json",

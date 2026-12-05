@@ -300,6 +300,12 @@ pub async fn verify(target: &Target, segment: Option<&str>) -> anyhow::Result<()
         report.checked() - report.failed(),
         report.failed()
     );
+    if report.needs_upgrade() > 0 {
+        println!(
+            "{} segment(s) lack v2 range or footer checksums; `lmql storage migrate` upgrades them",
+            report.needs_upgrade()
+        );
+    }
     if report.failed() > 0 {
         anyhow::bail!("{} segment(s) failed verification", report.failed());
     }
@@ -316,20 +322,28 @@ fn print_check(check: &lifecycle::SegmentCheck) {
         .map(|n| format!("{} spans", n))
         .unwrap_or_default();
     match &check.error {
-        None => println!("  OK    {} [{}] {}", check.storage_key, format, spans),
+        None => println!(
+            "  OK    {} [{}] {} ({})",
+            check.storage_key,
+            format,
+            spans,
+            check.integrity.as_deref().unwrap_or("?")
+        ),
         Some(e) => println!("  FAIL  {} [{}] {}", check.storage_key, format, e),
     }
 }
 
 /// `lmql storage migrate`
-pub async fn migrate(target: &Target, dry_run: bool) -> anyhow::Result<()> {
-    let report = match execute(MaintenanceOp::Migrate { dry_run }, target).await? {
+pub async fn migrate(target: &Target, dry_run: bool, checksums: bool) -> anyhow::Result<()> {
+    let op = MaintenanceOp::Migrate { dry_run, checksums };
+    let report = match execute(op, target).await? {
         MaintenanceOutcome::Migrate(r) => r,
         other => return Err(unexpected(other)),
     };
 
-    if report.migrated.is_empty() && report.failed.is_empty() {
-        println!("No legacy (v1) segments found; nothing to migrate.");
+    if report.migrated.is_empty() && report.failed.is_empty() && report.footers_recorded.is_empty()
+    {
+        println!("Every segment is up to date; nothing to migrate.");
         return Ok(());
     }
     let verb = if dry_run { "Would migrate" } else { "Migrated" };
@@ -343,7 +357,7 @@ pub async fn migrate(target: &Target, dry_run: bool) -> anyhow::Result<()> {
             );
         } else {
             for e in &m.new_entries {
-                println!("  {} -> {}", m.old_key, e.storage_key);
+                println!("  {} -> {} ({})", m.old_key, e.storage_key, m.reason);
             }
         }
     }
@@ -353,7 +367,25 @@ pub async fn migrate(target: &Target, dry_run: bool) -> anyhow::Result<()> {
     for key in &report.skipped {
         println!("  SKIP  {} (removed from the manifest concurrently)", key);
     }
-    print!("\n{} {} legacy segment(s)", verb, report.migrated.len());
+    for key in &report.footers_recorded {
+        println!(
+            "  {} footer checksum: {}",
+            if dry_run { "record" } else { "recorded" },
+            key
+        );
+    }
+    if !report.footers_recorded.is_empty() {
+        println!(
+            "\n{} footer checksum for {} segment(s) (no rewrite needed)",
+            if dry_run {
+                "Would record the"
+            } else {
+                "Recorded the"
+            },
+            report.footers_recorded.len()
+        );
+    }
+    print!("\n{} {} segment(s)", verb, report.migrated.len());
     if dry_run {
         println!(", {} bytes", report.bytes_before());
     } else {

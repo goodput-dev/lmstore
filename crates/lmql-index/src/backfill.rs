@@ -131,7 +131,7 @@ mod tests {
             let data = segment.serialize().unwrap();
             storage.put(&key, Bytes::from(data.clone())).await.unwrap();
             manifest
-                .commit_segment(SegmentEntry::for_segment(&segment, key, data.len()))
+                .commit_segment(SegmentEntry::for_segment(&segment, key, &data))
                 .await
                 .unwrap();
         }

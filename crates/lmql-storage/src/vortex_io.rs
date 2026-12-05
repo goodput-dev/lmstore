@@ -182,9 +182,9 @@ impl VortexReadAt for ObjectStorageReadAt {
         async move {
             let wanted = offset..offset + length as u64;
             // With a checksum table, fetch whole checksummed ranges.
-            let fetch = match verifier.as_ref().and_then(|v| v.table()) {
-                Some(Some(table)) => table.widen(wanted.clone()),
-                _ => wanted.clone(),
+            let fetch = match &verifier {
+                Some(v) => v.fetch_range(wanted.clone()),
+                None => wanted.clone(),
             };
             let bytes = storage
                 .get_range(&key, fetch.clone())
@@ -202,15 +202,9 @@ impl VortexReadAt for ObjectStorageReadAt {
             stats.requests.fetch_add(1, Ordering::Relaxed);
             stats.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
             if let Some(verifier) = &verifier {
-                match verifier.table() {
-                    Some(Some(table)) => {
-                        table
-                            .verify_within(fetch.start, &bytes)
-                            .map_err(|e| vortex_err!("{}: {}", key, e))?;
-                    }
-                    Some(None) => {}
-                    None => verifier.record_early(fetch.start, bytes.clone()),
-                }
+                verifier
+                    .verify_fetched(fetch.start, &bytes)
+                    .map_err(|e| vortex_err!("{}: {}", key, e))?;
             }
             let start = (wanted.start - fetch.start) as usize;
             let mut buf = ByteBufferMut::with_capacity_aligned(length, alignment);

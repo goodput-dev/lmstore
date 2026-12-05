@@ -68,7 +68,7 @@ async fn store(indexes: &IndexSet, legacy: bool) -> Store {
         };
         storage.put(&key, Bytes::from(data.clone())).await.unwrap();
         indexes.segment_written(&segment).unwrap();
-        let entry = SegmentEntry::for_segment(&segment, key, data.len());
+        let entry = SegmentEntry::for_segment(&segment, key, &data);
         manifest.commit_segment(entry.clone()).await.unwrap();
         segments.push(segment);
         entries.push(entry);
@@ -311,7 +311,7 @@ async fn crash_after_commit_is_completed() {
         .unwrap();
     journal.index_added([&merged]).unwrap();
     let old_ids: Vec<_> = store.entries[..2].iter().map(|e| e.id).collect();
-    let new_entry = SegmentEntry::for_segment(&merged, key.clone(), data.len());
+    let new_entry = SegmentEntry::for_segment(&merged, key.clone(), &data);
     store
         .manifest
         .commit_edit(move |m| {

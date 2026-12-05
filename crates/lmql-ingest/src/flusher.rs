@@ -17,6 +17,7 @@ struct SerializedSegment {
     metadata: SegmentMetadata,
     size_bytes: usize,
     stats: lmql_storage::manifest::EntryStats,
+    footer_checksum: Option<lmql_storage::integrity::FooterChecksum>,
 }
 
 /// Statistics from a flush operation
@@ -61,6 +62,7 @@ impl SegmentFlusher {
 
         // Get storage key
         let storage_key = segment.metadata.storage_key();
+        let entry = SegmentEntry::for_segment(&segment, storage_key.clone(), &data);
 
         // Write to storage
         self.storage.put(&storage_key, Bytes::from(data)).await?;
@@ -70,9 +72,6 @@ impl SegmentFlusher {
             size_bytes = size_bytes,
             "wrote segment to storage"
         );
-
-        // Create manifest entry
-        let entry = SegmentEntry::for_segment(&segment, storage_key, size_bytes);
 
         // Commit to manifest
         let manifest_version = self.manifest.commit_segment(entry).await?;
@@ -124,7 +123,9 @@ impl SegmentFlusher {
                 let size_bytes = data.len();
                 let storage_key = segment.metadata.storage_key();
                 let stats = lmql_storage::manifest::EntryStats::from_spans(&segment.spans);
+                let footer_checksum = lmql_storage::segment::footer_checksum(&data);
                 Ok(SerializedSegment {
+                    footer_checksum,
                     data,
                     storage_key,
                     metadata: segment.metadata,
@@ -160,6 +161,7 @@ impl SegmentFlusher {
                         checksum: seg.metadata.checksum,
                         tier: lmql_storage::StorageTier::Hot,
                         stats: Some(seg.stats),
+                        footer_checksum: seg.footer_checksum,
                     })
                 }
             })

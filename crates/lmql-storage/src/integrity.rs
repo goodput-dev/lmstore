@@ -8,15 +8,124 @@
 //! still verifies everything it reads, and corruption surfaces as
 //! [`Error::SegmentCorrupted`], as in a full decode.
 //!
-//! The footer and metadata region after the last data buffer is not in the
-//! table (it is written after the table); Vortex validates its structure
-//! when the file is opened, the reader checks the row count against the
-//! manifest, and full decodes check the content checksum.
+//! The region after the last data buffer (metadata segments including the
+//! table itself, the footer flatbuffers, the postscript and the end-of-file
+//! marker) cannot be in the table, which is written inside it. Its CRC32 is a
+//! [`FooterChecksum`] recorded in the segment's manifest entry: readers that
+//! open a file through the manifest verify the whole footer region before
+//! Vortex parses any of it, and check that it starts exactly where the
+//! table's ranges end, so every byte of the file is covered by exactly one
+//! checksum.
 
 use bytes::Bytes;
 use lmql_core::{Error, Result};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
+
+/// CRC32 of a file's footer region: bytes `offset..offset + len`, which run
+/// to the end of the file and start where the checksum table's ranges end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FooterChecksum {
+    pub offset: u64,
+    pub len: u64,
+    pub crc32: u32,
+}
+
+impl FooterChecksum {
+    /// Encoded size in the manifest.
+    pub const ENCODED_LEN: usize = 20;
+
+    pub fn range(&self) -> Range<u64> {
+        self.offset..self.offset + self.len
+    }
+
+    /// The footer checksum of a file whose data ranges end at `data_end`.
+    pub fn of(file: &[u8], data_end: u64) -> Self {
+        let offset = data_end.min(file.len() as u64);
+        Self {
+            offset,
+            len: file.len() as u64 - offset,
+            crc32: crc32fast::hash(&file[offset as usize..]),
+        }
+    }
+
+    /// Verify `data`, which holds the file's bytes from `data_offset`, when
+    /// it contains the whole footer region; error when it holds only part.
+    pub fn verify_within(
+        &self,
+        data_offset: u64,
+        data: &[u8],
+    ) -> std::result::Result<bool, String> {
+        let span = data_offset..data_offset + data.len() as u64;
+        let r = self.range();
+        if r.end <= span.start || r.start >= span.end {
+            return Ok(false);
+        }
+        if r.start < span.start || r.end > span.end {
+            return Err(format!(
+                "read {}..{} covers only part of the footer region {}..{}",
+                span.start, span.end, r.start, r.end
+            ));
+        }
+        let slice = &data[(r.start - data_offset) as usize..(r.end - data_offset) as usize];
+        let crc = crc32fast::hash(slice);
+        if crc != self.crc32 {
+            return Err(format!(
+                "footer checksum mismatch in bytes {}..{} (crc32 expected {:08x}, got {:08x})",
+                r.start, r.end, self.crc32, crc
+            ));
+        }
+        Ok(true)
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(Self::ENCODED_LEN);
+        out.extend_from_slice(&self.offset.to_le_bytes());
+        out.extend_from_slice(&self.len.to_le_bytes());
+        out.extend_from_slice(&self.crc32.to_le_bytes());
+        out
+    }
+
+    /// Decode; an empty slice means "none recorded".
+    pub fn decode(data: &[u8]) -> Option<Self> {
+        (data.len() == Self::ENCODED_LEN).then(|| Self {
+            offset: u64::from_le_bytes(data[0..8].try_into().unwrap()),
+            len: u64::from_le_bytes(data[8..16].try_into().unwrap()),
+            crc32: u32::from_le_bytes(data[16..20].try_into().unwrap()),
+        })
+    }
+
+    /// Check that the footer region starts where `table`'s ranges end and
+    /// runs to the end of a file of `file_len` bytes.
+    pub fn check_alignment(
+        &self,
+        table: Option<&ChecksumTable>,
+        file_len: Option<u64>,
+    ) -> std::result::Result<(), String> {
+        let Some(table) = table else {
+            return Err(
+                "the manifest records a footer checksum but the file has no checksum table".into(),
+            );
+        };
+        if table.end() != self.offset {
+            return Err(format!(
+                "footer region starts at {} but checksummed data ends at {}",
+                self.offset,
+                table.end()
+            ));
+        }
+        if let Some(len) = file_len {
+            if self.offset + self.len != len {
+                return Err(format!(
+                    "footer region ends at {} but the file has {} bytes",
+                    self.offset + self.len,
+                    len
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Vortex metadata segment holding the checksum table.
 pub const CHECKSUMS_METADATA_KEY: &str = "lmql.checksums";
@@ -225,11 +334,58 @@ impl vortex::io::VortexWrite for ChecksummingWrite {
 pub struct RangeVerifier {
     table: OnceLock<Option<ChecksumTable>>,
     early_reads: Mutex<Vec<(u64, Bytes)>>,
+    footer: Option<FooterChecksum>,
 }
 
 impl RangeVerifier {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// A verifier that also knows the footer region's checksum (from the
+    /// manifest): reads touching the footer fetch and verify all of it
+    /// before Vortex sees any byte of it.
+    pub fn with_footer(footer: Option<FooterChecksum>) -> Arc<Self> {
+        Arc::new(Self {
+            footer,
+            ..Default::default()
+        })
+    }
+
+    pub fn footer(&self) -> Option<&FooterChecksum> {
+        self.footer.as_ref()
+    }
+
+    /// The byte range to fetch for a read of `wanted`: whole checksummed
+    /// ranges and, when it touches it, the whole footer region.
+    pub fn fetch_range(&self, wanted: Range<u64>) -> Range<u64> {
+        let mut fetch = match self.table() {
+            Some(Some(table)) => table.widen(wanted),
+            _ => wanted,
+        };
+        if let Some(f) = &self.footer {
+            let r = f.range();
+            if r.start < fetch.end && fetch.start < r.end {
+                fetch = fetch.start.min(r.start)..fetch.end.max(r.end);
+            }
+        }
+        fetch
+    }
+
+    /// Verify bytes fetched from `offset` (as widened by
+    /// [`Self::fetch_range`]).
+    pub fn verify_fetched(&self, offset: u64, data: &Bytes) -> std::result::Result<(), String> {
+        if let Some(f) = &self.footer {
+            f.verify_within(offset, data)?;
+        }
+        match self.table() {
+            Some(Some(table)) => {
+                table.verify_within(offset, data)?;
+            }
+            Some(None) => {}
+            None => self.record_early(offset, data.clone()),
+        }
+        Ok(())
     }
 
     /// The table, once installed (`Some(None)`: the file has none).
@@ -252,6 +408,9 @@ impl RangeVerifier {
         &self,
         table: Option<ChecksumTable>,
     ) -> std::result::Result<Vec<Range<u64>>, String> {
+        if let Some(footer) = &self.footer {
+            footer.check_alignment(table.as_ref(), None)?;
+        }
         let _ = self.table.set(table);
         let early = std::mem::take(&mut *self.early_reads.lock().unwrap());
         let Some(Some(table)) = self.table.get() else {
@@ -307,6 +466,37 @@ mod tests {
         assert!(err.contains("100..400"), "{}", err);
         // Ranges not containing the flipped byte still verify.
         assert_eq!(t.verify_within(400, &data[400..900]).unwrap(), 1);
+    }
+
+    #[test]
+    fn footer_region_is_fetched_whole_and_verified() {
+        let (t, mut data) = table();
+        let footer = FooterChecksum::of(&data, t.end());
+        assert_eq!(footer.range(), 900..1000);
+        assert_eq!(FooterChecksum::decode(&footer.encode()), Some(footer));
+        let v = RangeVerifier::with_footer(Some(footer));
+        // A tail read is widened to the whole footer region.
+        assert_eq!(v.fetch_range(980..1000), 900..1000);
+        let tail = Bytes::copy_from_slice(&data[900..1000]);
+        v.verify_fetched(900, &tail).unwrap();
+        assert!(v.install(Some(t.clone())).is_ok());
+        data[950] ^= 1;
+        let v = RangeVerifier::with_footer(Some(footer));
+        let err = v
+            .verify_fetched(900, &Bytes::copy_from_slice(&data[900..1000]))
+            .unwrap_err();
+        assert!(err.contains("footer checksum mismatch"), "{}", err);
+        // A footer that does not start where the data ends is rejected.
+        let shifted = FooterChecksum {
+            offset: 901,
+            ..footer
+        };
+        assert!(RangeVerifier::with_footer(Some(shifted))
+            .install(Some(t.clone()))
+            .is_err());
+        assert!(RangeVerifier::with_footer(Some(footer))
+            .install(None)
+            .is_err());
     }
 
     #[test]

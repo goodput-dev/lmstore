@@ -7,6 +7,7 @@
 //! - Compaction for merging small segments
 //! - Wire format for rkyv zero-copy serialization
 
+pub mod attr_stats;
 pub mod backend;
 pub mod background;
 pub mod blobs;

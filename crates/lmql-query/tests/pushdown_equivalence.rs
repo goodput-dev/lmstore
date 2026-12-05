@@ -8,7 +8,7 @@
 
 use bytes::Bytes;
 use chrono::{Duration, Utc};
-use lmql_core::{Resource, Span, SpanEvent, SpanKind};
+use lmql_core::{AttributeValue, Resource, Span, SpanEvent, SpanKind};
 use lmql_query::exec::{ExecutionContext, QueryExecutor, Row};
 use lmql_storage::{
     ManifestManager, MemoryBackend, ObjectStorage, Segment, SegmentEntry, StorageTier,
@@ -48,6 +48,24 @@ fn make_spans(project: &str, n: i64, offset_min: i64) -> Vec<Span> {
                         "gpt-4o-2024-08-06"
                     } else {
                         "claude-3-5"
+                    },
+                )
+                .with_attribute(
+                    "label",
+                    if i % 2 == 0 {
+                        format!("Alpha-{}", i % 3)
+                    } else {
+                        format!("alpha-{}", i % 3)
+                    },
+                )
+                // Arrays: the engine reads them rendered (`[t1, b]`); some
+                // spans hold that rendering as a plain string.
+                .with_attribute(
+                    "tags",
+                    if i % 3 == 0 {
+                        AttributeValue::StringArray(vec![format!("t{}", i % 4), "b".into()])
+                    } else {
+                        AttributeValue::String(format!("[t{}, b]", i % 4))
                     },
                 )
                 .with_event(SpanEvent::new("chunk").with_attribute("n", i));
@@ -96,7 +114,7 @@ async fn put_segment(
         ),
     };
     storage.put(&key, Bytes::from(data.clone())).await.unwrap();
-    let mut entry = SegmentEntry::for_segment(&segment, key, data.len());
+    let mut entry = SegmentEntry::for_segment(&segment, key, &data);
     entry.tier = tier;
     manifest.commit_segment(entry).await.unwrap();
     segment
@@ -256,6 +274,84 @@ const PUSHED_QUERIES: &[&str] = &[
     "from spans() | where span.attributes.temperature = 0.3 | select span.span_id",
     "from spans() | where span.attributes.temperature = 0 | select span.span_id",
     "from spans() | where span.attributes.gen_ai.usage.input_tokens = 512.5 | select span.span_id",
+    // Negations on every pushed column (null and missing values are kept).
+    "from spans() | where span.name != \"op.1\" | select span.span_id",
+    "from spans() | where span.service != \"svc-1\" | select span.span_id, span.service",
+    "from spans() | where span.resource.service.name != \"svc-2\" | select span.span_id",
+    "from spans() | where span.project != \"checkout\" | select span.span_id",
+    "from spans() | where span.trace_id != \"{t1}\" | select span.span_id",
+    "from spans() | where span.duration_ms != 47 | select span.span_id",
+    "from spans() | where span.duration_ns != 47ms | select span.span_id",
+    "from spans() | where span.attributes.tier != \"t2\" | select span.span_id",
+    "from spans() | where span.attributes.gen_ai.request.model != \"claude\" | select span.span_id",
+    "from spans() | where span.attributes.gen_ai.usage.input_tokens != 55 | select span.span_id",
+    "from spans() | where span.attributes.gen_ai.usage.output_tokens != 3 | select span.span_id",
+    "from spans() | where span.attributes.temperature != 0.3 | select span.span_id",
+    "from spans() | where span.attributes.cached != true | select span.span_id",
+    "from spans() | where span.attributes.missing != 1 | select span.span_id",
+    "from spans() | where span.name not in (\"op.1\", \"op.2\") | select span.span_id",
+    "from spans() | where span.service not in (\"svc-0\") | select span.span_id",
+    "from spans() | where span.attributes.tier not in (\"t0\", \"t1\") | select span.span_id",
+    "from spans() | where span.attributes.http.status_code not in (200, 300) | select span.span_id",
+    "from spans() | where span.trace_id not in (\"{t1}\", \"{t2}\") | select span.span_id",
+    "from spans() | where span.attributes.gen_ai.response.model not in (\"claude-3-5\") | select span.span_id",
+    "from spans() | where not (span.name = \"op.1\" or span.attributes.tier = \"t2\") | select span.span_id",
+    "from spans() | where not (span.name = \"op.1\" and span.kind = \"server\") | select span.span_id",
+    "from spans() | where not contains(span.name, \"2\") | select span.span_id",
+    "from spans() | where not starts_with(span.service, \"svc-1\") | select span.span_id",
+    "from spans() | where not (span.name matches \"^op.[12]$\") | select span.span_id",
+    "from spans() | where not (span.attributes.gen_ai.usage.input_tokens between 100 and 300) | select span.span_id",
+    "from spans() | where span.attributes.http.status_code not between 250 and 350 | select span.span_id",
+    "from spans() | where span.start_time not between ago(4h) and ago(1h) | select span.span_id",
+    "from spans() | where not (span.start_time > ago(1h)) | select span.span_id",
+    // Ordering comparisons on arbitrary attributes, per kind.
+    "from spans() | where span.attributes.http.status_code > 250 | select span.span_id",
+    "from spans() | where span.attributes.http.status_code >= 300 | select span.span_id",
+    "from spans() | where span.attributes.http.status_code < 300 | select span.span_id",
+    "from spans() | where span.attributes.http.status_code <= 300.5 | select span.span_id",
+    "from spans() | where span.attributes.http.status_code between 250 and 450 | select span.span_id",
+    "from spans() | where span.attributes.temperature < 0.25 | select span.span_id",
+    "from spans() | where span.attributes.temperature >= 0.2 | select span.span_id",
+    "from spans() | where span.attributes.temperature > 0 | select span.span_id",
+    "from spans() | where span.attributes.tier >= \"t2\" | select span.span_id",
+    "from spans() | where span.attributes.tier < \"t1\" | select span.span_id",
+    "from spans() | where span.attributes.tier > 3 | select span.span_id",
+    "from spans() | where span.attributes.tier < 3 or span.name = \"op.1\" | select span.span_id",
+    "from spans() | where span.attributes.missing > 1 | select span.span_id",
+    "from spans() | where span.attributes.cached > 0 | select span.span_id",
+    "from spans() | where span.attributes.gen_ai.usage.input_tokens > 500.0 | select span.span_id",
+    "from spans() | where span.attributes.gen_ai.usage.input_tokens <= 512.5 | select span.span_id",
+    "from spans() | where span.attributes.gen_ai.request.model >= \"d\" | select span.span_id",
+    "from spans() | where 300 <= span.attributes.http.status_code | select span.span_id",
+    // Time comparisons at their boundaries.
+    "from spans() | where span.start_time <= ago(45m) | select span.span_id",
+    "from spans() | where span.end_time > ago(45m) | select span.span_id",
+    // Case-insensitive matching.
+    "from spans() | where lower(span.attributes.label) = \"alpha-1\" | select span.span_id",
+    "from spans() | where lower(span.name) = \"op.1\" | select span.span_id",
+    "from spans() | where lower(span.service) = \"svc-2\" | select span.span_id",
+    "from spans() | where lower(span.attributes.gen_ai.request.model) = \"gpt-4o\" | select span.span_id",
+    "from spans() | where contains(lower(span.attributes.label), \"pha-2\") | select span.span_id",
+    "from spans() | where starts_with(lower(span.attributes.label), \"alpha-0\") | select span.span_id",
+    "from spans() | where lower(span.attributes.label) != \"alpha-0\" | select span.span_id",
+    "from spans() | where lower(span.attributes.label) in (\"alpha-0\", \"alpha-2\") | select span.span_id",
+    "from spans() | where lower(span.name) not in (\"op.0\") | select span.span_id",
+    "from spans() | where span.attributes.label matches \"(?i)^ALPHA-1\" | select span.span_id",
+    // Regexes: alternation, classes, flags.
+    "from spans() | where span.name matches \"^op[.](1|3)$\" | select span.span_id",
+    "from spans() | where span.name matches \"(?i)^OP[.][0-2]\" | select span.span_id",
+    "from spans() | where span.service matches \"svc-[^0]\" | select span.span_id",
+    "from spans() | where span.attributes.tier matches \"^t(2|3)$|^t0\" | select span.span_id",
+    "from spans() | where regex_match(span.attributes.gen_ai.request.model, \"(?i)GPT-[0-9]\") | select span.span_id",
+    "from spans() | where span.attributes.gen_ai.response.model matches \"claude|2024\" | select span.span_id",
+    "from spans() | where span.name matches \"[0-9]$\" | select span.span_id",
+    "from spans() | where span.project matches \"^(check|supp)\" | select span.span_id",
+    // Arrays read as their rendering.
+    "from spans() | where span.attributes.tags = \"[t1, b]\" | select span.span_id",
+    "from spans() | where contains(span.attributes.tags, \"t2\") | select span.span_id",
+    "from spans() | where span.attributes.tags matches \"^.t3,\" | select span.span_id",
+    "from spans() | where span.attributes.tags != \"[t0, b]\" | select span.span_id",
+    "from spans() | where span.attributes.tags < \"[t2\" | select span.span_id",
 ];
 
 /// Queries that legitimately return no rows.
@@ -269,6 +365,12 @@ const EMPTY_OK: &[&str] = &[
     "from spans() | where span.attributes.tier = 2",
     "from spans() | where span.name matches \"(\"",
     "from spans() | where span.kind = \"producer\" or starts_with(span.name, \"x\")",
+    "from spans() | where span.attributes.http.status_code > 1000",
+    "from spans() | where span.attributes.tier = \"t9\"",
+    "from spans() | where lower(span.name) = \"OP.1\"",
+    "from spans() | where span.name matches \"^(x|y)[0-9]\"",
+    "from spans() | where span.name != \"op.1\" and span.name = \"op.1\"",
+    "from spans() | where not (span.attributes.missing != 1)",
 ];
 
 fn expand(q: &str, store: &Store) -> String {
@@ -436,6 +538,57 @@ async fn manifest_stats_prune_kind_string_attribute_and_or_predicates() {
         .unwrap();
     assert!(!result.rows.is_empty());
     assert_eq!(result.stats.segments_scanned, 2, "{:?}", result.stats);
+}
+
+/// Attribute value statistics skip segments on a value, not just on the
+/// key's presence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manifest_value_stats_prune_segments() {
+    let store = store().await;
+    let exec = QueryExecutor::new(Arc::new(ExecutionContext::new(store.storage.clone())));
+    for q in [
+        "from spans() | where span.attributes.tier = \"t9\"",
+        "from spans() | where span.attributes.http.status_code = 999",
+        "from spans() | where span.attributes.http.status_code > 1000",
+        "from spans() | where span.attributes.temperature < -1",
+        "from spans() | where starts_with(span.attributes.tier, \"x\")",
+        "from spans() | where span.attributes.tier in (\"t7\", \"t8\")",
+        "from spans() | where span.attributes.cached = 3",
+        "from spans() | where span.attributes.label < \"A\"",
+    ] {
+        let result = exec.execute(q).await.unwrap();
+        assert!(result.rows.is_empty(), "{}", q);
+        assert_eq!(
+            result.stats.segments_scanned, 0,
+            "{}: {:?}",
+            q, result.stats
+        );
+    }
+    // A value present in every segment opens every hot segment.
+    let result = exec
+        .execute("from spans() | where span.attributes.tier = \"t1\"")
+        .await
+        .unwrap();
+    assert!(!result.rows.is_empty());
+    assert_eq!(result.stats.segments_scanned, 4, "{:?}", result.stats);
+}
+
+#[test]
+fn negations_and_ranges_show_in_explain() {
+    let explain = |q: &str| {
+        lmql_query::plan::Planner::plan(&lmql_query::parser::Parser::parse(q).unwrap()).explain()
+    };
+    let e = explain("from spans() | where span.name != \"a\"");
+    assert!(e.contains("not(name in (a))"), "{}", e);
+    let e = explain("from spans() | where span.attributes.x not in (1, 2)");
+    assert!(e.contains("not(attributes.x=1)"), "{}", e);
+    let e = explain("from spans() | where span.attributes.x >= 2.5");
+    assert!(e.contains("attributes.x>=2.5"), "{}", e);
+    let e = explain("from spans() | where lower(span.name) = \"a\"");
+    assert!(e.contains("lower"), "{}", e);
+    // A predicate that may be null under `not` is not pushed.
+    let e = explain("from spans() | where not span.attributes.flag");
+    assert!(!e.contains("not("), "{}", e);
 }
 
 #[test]

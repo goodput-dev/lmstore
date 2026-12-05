@@ -33,7 +33,16 @@ pub struct CompactionStats {
     pub bytes_freed: i64,
     /// Total spans processed
     pub spans_processed: usize,
+    /// v2 segments brought up to the current integrity level (rewritten
+    /// with a checksum table, or footer checksum recorded); see
+    /// [`crate::lifecycle::migrate_segments`].
+    #[serde(default)]
+    pub segments_upgraded: usize,
 }
+
+/// Segments upgraded by [`Compactor::run`] at most per run (the rest are
+/// picked up by later runs).
+pub const INTEGRITY_UPGRADES_PER_RUN: usize = 64;
 
 /// A compaction task to merge a group of segments
 #[derive(Debug, Clone)]
@@ -262,7 +271,7 @@ impl Compactor {
         for segment in &merged {
             let data = segment.serialize()?;
             let storage_key = segment.metadata.storage_key();
-            new_entries.push(SegmentEntry::for_segment(segment, storage_key, data.len()));
+            new_entries.push(SegmentEntry::for_segment(segment, storage_key, &data));
             encoded.push(data);
         }
 
@@ -367,10 +376,9 @@ impl Compactor {
 
         if tasks.is_empty() {
             tracing::debug!("no compaction tasks identified");
-            return Ok(CompactionStats::default());
+        } else {
+            tracing::info!(tasks = tasks_count, "identified compaction tasks");
         }
-
-        tracing::info!(tasks = tasks_count, "identified compaction tasks");
 
         let mut stats = CompactionStats {
             tasks_identified: tasks_count,
@@ -401,6 +409,30 @@ impl Compactor {
             }
         }
 
+        // Bring older v2 files up to the current integrity level: rewrite
+        // those without a checksum table, record the footer checksum of the
+        // others (merged files above already have both).
+        if keep_going() {
+            match crate::lifecycle::migrate_segments(
+                self.storage.clone(),
+                &self.manifest,
+                crate::lifecycle::MigrateScope::Checksums,
+                false,
+                Some(INTEGRITY_UPGRADES_PER_RUN),
+                self.hook.as_ref(),
+            )
+            .await
+            {
+                Ok(report) => {
+                    stats.segments_upgraded = report.migrated.len() + report.footers_recorded.len();
+                    for (key, error) in &report.failed {
+                        tracing::error!(key = %key, error = %error, "integrity upgrade failed");
+                    }
+                }
+                Err(e) => tracing::error!(error = %e, "integrity upgrade failed"),
+            }
+        }
+
         tracing::info!(
             tasks_completed = stats.tasks_completed,
             segments_merged = stats.segments_merged,
@@ -426,7 +458,11 @@ impl Compactor {
             return true;
         }
 
-        false
+        // v2 files without a recorded footer checksum await an upgrade.
+        manifest
+            .segments()
+            .iter()
+            .any(|e| !e.is_legacy_format() && e.footer_checksum.is_none())
     }
 
     /// Get policy configuration
@@ -473,7 +509,7 @@ mod tests {
             .await
             .unwrap();
 
-        let entry = SegmentEntry::for_segment(&segment, storage_key, data.len());
+        let entry = SegmentEntry::for_segment(&segment, storage_key, &data);
 
         manifest.commit_segment(entry).await.unwrap();
     }
@@ -573,7 +609,7 @@ mod tests {
             let data = seg.serialize_v1().unwrap();
             storage.put(&key, Bytes::from(data.clone())).await.unwrap();
             manifest
-                .commit_segment(SegmentEntry::for_segment(seg, key, data.len()))
+                .commit_segment(SegmentEntry::for_segment(seg, key, &data))
                 .await
                 .unwrap();
             expected_spans.extend(seg.spans.iter().cloned());

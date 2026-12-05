@@ -34,6 +34,10 @@ pub enum MaintenanceOp {
     Migrate {
         #[serde(default)]
         dry_run: bool,
+        /// Only the integrity upgrades (v2 files without a checksum table,
+        /// entries without a footer checksum); leave v1 segments alone.
+        #[serde(default)]
+        checksums: bool,
     },
     Retention {
         #[serde(default)]
@@ -69,7 +73,7 @@ impl MaintenanceOp {
     pub fn mutates(&self) -> bool {
         match self {
             MaintenanceOp::Verify { .. } => false,
-            MaintenanceOp::Migrate { dry_run }
+            MaintenanceOp::Migrate { dry_run, .. }
             | MaintenanceOp::Retention { dry_run, .. }
             | MaintenanceOp::DeleteProject { dry_run, .. }
             | MaintenanceOp::GcBlobs { dry_run, .. }
@@ -214,9 +218,17 @@ impl Maintenance {
             MaintenanceOp::Verify { segment } => MaintenanceOutcome::Verify(
                 lifecycle::verify_segments(&*storage, &manifest, segment.as_deref()).await?,
             ),
-            MaintenanceOp::Migrate { dry_run } => MaintenanceOutcome::Migrate(
-                lifecycle::migrate_legacy_segments(storage, &manifest, dry_run, hook).await?,
-            ),
+            MaintenanceOp::Migrate { dry_run, checksums } => {
+                let scope = if checksums {
+                    lifecycle::MigrateScope::Checksums
+                } else {
+                    lifecycle::MigrateScope::All
+                };
+                MaintenanceOutcome::Migrate(
+                    lifecycle::migrate_segments(storage, &manifest, scope, dry_run, None, hook)
+                        .await?,
+                )
+            }
             MaintenanceOp::Retention { config, dry_run } => MaintenanceOutcome::Retention(
                 retention::apply_retention(storage, &manifest, &config, Utc::now(), dry_run, hook)
                     .await?,
@@ -428,7 +440,7 @@ mod tests {
             let data = segment.serialize().unwrap();
             storage.put(&key, Bytes::from(data.clone())).await.unwrap();
             manifest
-                .commit_segment(SegmentEntry::for_segment(&segment, key, data.len()))
+                .commit_segment(SegmentEntry::for_segment(&segment, key, &data))
                 .await
                 .unwrap();
         }

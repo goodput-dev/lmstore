@@ -498,7 +498,7 @@ pub async fn delete_project(
                 StorageTier::Hot => hot_key,
                 StorageTier::Archive => archive_key(&hot_key),
             };
-            let mut new_entry = SegmentEntry::for_segment(&part, key, bytes.len());
+            let mut new_entry = SegmentEntry::for_segment(&part, key, &bytes);
             new_entry.tier = entry.tier;
             parts.push((part, new_entry, bytes));
         }
@@ -953,7 +953,7 @@ mod tests {
         let key = seg.metadata.storage_key();
         let data = seg.serialize().unwrap();
         storage.put(&key, Bytes::from(data.clone())).await.unwrap();
-        let entry = SegmentEntry::for_segment(&seg, key, data.len());
+        let entry = SegmentEntry::for_segment(&seg, key, &data);
         manifest.commit_segment(entry.clone()).await.unwrap();
         entry
     }
@@ -1181,7 +1181,7 @@ mod tests {
             .commit_segment(SegmentEntry::for_segment(
                 &mixed,
                 mixed_key.clone(),
-                mixed_data.len(),
+                &mixed_data,
             ))
             .await
             .unwrap();
@@ -1264,7 +1264,7 @@ mod gc_tests {
         };
         let data = seg.serialize().unwrap();
         storage.put(&key, Bytes::from(data.clone())).await.unwrap();
-        let mut entry = SegmentEntry::for_segment(&seg, key, data.len());
+        let mut entry = SegmentEntry::for_segment(&seg, key, &data);
         entry.tier = tier;
         manifest.commit_segment(entry.clone()).await.unwrap();
         entry

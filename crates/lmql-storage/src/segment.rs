@@ -488,6 +488,16 @@ impl Segment {
         self.serialize_with_metadata(&meta)
     }
 
+    /// Serialize as a v2 file without the range checksum table, as files
+    /// written before it existed. Only for compatibility tests and fixtures.
+    #[doc(hidden)]
+    pub fn serialize_without_checksums(&self) -> Result<Vec<u8>> {
+        let batch = columnar::to_storage_batch(&columnar::spans_to_record_batch(&self.spans)?)?;
+        let meta = serde_json::to_vec(&self.file_metadata())
+            .map_err(|e| Error::Serialization(e.to_string()))?;
+        write_vortex_with(&batch, Some(meta), false)
+    }
+
     fn serialize_with_metadata(&self, meta: &SegmentFileMetadata) -> Result<Vec<u8>> {
         let batch = columnar::spans_to_record_batch(&self.spans)?;
         let batch = match columnar::IdLayout::for_minor(meta.format_minor) {
@@ -718,6 +728,14 @@ pub(crate) mod hex {
 /// Write a storage-schema batch as a Vortex file the way segments are
 /// written, with an optional `lmql.segment` metadata segment.
 fn write_vortex(batch: &arrow::array::RecordBatch, meta: Option<Vec<u8>>) -> Result<Vec<u8>> {
+    write_vortex_with(batch, meta, true)
+}
+
+fn write_vortex_with(
+    batch: &arrow::array::RecordBatch,
+    meta: Option<Vec<u8>>,
+    checksums: bool,
+) -> Result<Vec<u8>> {
     use vortex::file::WriteOptionsSessionExt;
 
     let array = vortex::arrow::convert::from_arrow_batch(batch, false)
@@ -732,6 +750,12 @@ fn write_vortex(batch: &arrow::array::RecordBatch, meta: Option<Vec<u8>>) -> Res
             SEGMENT_METADATA_KEY,
             vortex::buffer::ByteBuffer::copy_from(meta),
         );
+    }
+    if !checksums {
+        let mut out = Vec::new();
+        vortex_io::block_on(options.write(&mut out, array.to_array_stream()))
+            .map_err(|e| vortex_io::from_vortex_err("writing vortex segment", e))?;
+        return Ok(out);
     }
     // Every buffer up to the footer is checksummed (see `integrity`).
     let mut sink = crate::integrity::ChecksummingWrite::new(options.deferred_metadata());
@@ -806,6 +830,49 @@ fn write_strategy(
             }
             strategy.build()
         }
+    }
+}
+
+/// What a v2 file's integrity data says about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileIntegrity {
+    /// A v1 (rkyv) file: whole-file checksums only.
+    V1,
+    /// A v2 file written before range checksums.
+    NoChecksumTable,
+    /// A v2 file with a checksum table; the footer region's checksum.
+    Checksummed(crate::integrity::FooterChecksum),
+}
+
+/// Inspect a segment file's integrity data (opens only the footer).
+pub fn file_integrity(data: &[u8]) -> Result<FileIntegrity> {
+    use vortex::file::OpenOptionsSessionExt;
+    if SegmentFormat::detect(data) == SegmentFormat::V1Rkyv {
+        return Ok(FileIntegrity::V1);
+    }
+    let file = vortex_io::blocking_session()
+        .open_options()
+        .include_metadata()
+        .open_buffer(vortex::buffer::ByteBuffer::copy_from(data))
+        .map_err(|e| corrupted("unknown", format!("invalid vortex file: {}", e)))?;
+    match file.metadata_segment(crate::integrity::CHECKSUMS_METADATA_KEY) {
+        None => Ok(FileIntegrity::NoChecksumTable),
+        Some(raw) => {
+            let table = crate::integrity::ChecksumTable::decode(raw.as_slice())
+                .map_err(|e| corrupted("unknown", e.to_string()))?;
+            Ok(FileIntegrity::Checksummed(
+                crate::integrity::FooterChecksum::of(data, table.end()),
+            ))
+        }
+    }
+}
+
+/// The footer checksum to record for a file (`None` for v1 files and v2
+/// files without a checksum table).
+pub fn footer_checksum(data: &[u8]) -> Option<crate::integrity::FooterChecksum> {
+    match file_integrity(data) {
+        Ok(FileIntegrity::Checksummed(f)) => Some(f),
+        _ => None,
     }
 }
 

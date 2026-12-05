@@ -2,8 +2,8 @@
 
 use chrono::{DateTime, Duration, Utc};
 use lmql_storage::segment_reader::{
-    intersect_set, AttrMatch, AttrPredicate, I64Range, ScanFilter, StringField, StringMatch,
-    StringPattern,
+    intersect_set, AttrLiteral, AttrMatch, AttrPredicate, CmpOp, I64Range, ScanFilter, StringField,
+    StringMatch, StringPattern,
 };
 use serde::{Deserialize, Serialize};
 
@@ -470,6 +470,11 @@ pub struct ScanPushdown {
     /// `or` groups: one alternative of each group must hold
     #[serde(default)]
     pub any_of: Vec<Vec<ScanPushdown>>,
+    /// Negations (`!=`, `not in`, `not between`, `not (...)`): rows matching
+    /// any of these are dropped. Each inner pushdown matches only rows where
+    /// the negated predicate is true, so no row the query keeps is dropped.
+    #[serde(default)]
+    pub none_of: Vec<ScanPushdown>,
     /// Only the core span columns are needed (no attribute lists, events,
     /// links or media): the query projects or aggregates, and never reads
     /// attributes, resource attributes, events, links or whole spans.
@@ -510,6 +515,11 @@ impl ScanPushdown {
                 .any_of
                 .iter()
                 .map(|group| group.iter().map(ScanPushdown::to_scan_filter).collect())
+                .collect(),
+            none_of: self
+                .none_of
+                .iter()
+                .map(ScanPushdown::to_scan_filter)
                 .collect(),
         }
     }
@@ -573,6 +583,9 @@ impl ScanPushdown {
                 .map(|alt| format!("({})", alt.describe().replace(", ", " and ")))
                 .collect();
             parts.push(format!("any{{{}}}", alts.join(" or ")));
+        }
+        for inner in &self.none_of {
+            parts.push(format!("not({})", inner.describe().replace(", ", " and ")));
         }
         if self.core_columns_only {
             parts.push("columns=core".to_string());
@@ -1683,16 +1696,484 @@ impl Planner {
     }
 
     /// Push a string predicate (`contains`, `starts_with`, `ends_with`,
-    /// regex) on a span field.
+    /// regex) on a span field, or on `lower(<span field>)`.
     fn push_string_pattern(target: &Expr, pattern: StringPattern, pd: &mut ScanPushdown) {
-        let Some(field) = Self::span_field(target) else {
-            return;
+        if let Some(p) = Self::string_pattern_pushdown(target, pattern) {
+            Self::merge_into(pd, p);
+        }
+    }
+
+    /// A pushdown matching exactly the rows where the string predicate
+    /// `pattern` holds on `target` (a string span field or attribute,
+    /// possibly under `lower(...)`).
+    fn string_pattern_pushdown(target: &Expr, pattern: StringPattern) -> Option<ScanPushdown> {
+        let (field, lower) = Self::target_field(target)?;
+        let pattern = if lower {
+            StringPattern::Lower(Box::new(pattern))
+        } else {
+            pattern
         };
-        if let Some(f) = Self::string_field(&field) {
-            pd.string_matches.push(StringMatch::new(f, pattern));
-        } else if let Some(key) = Self::attribute_key(&field) {
+        let mut pd = ScanPushdown::default();
+        match Self::string_field(&field) {
+            // Model fields go through the attribute path when an array value
+            // (which the engine reads rendered as a string) could match.
+            Some(StringField::RequestModel | StringField::ResponseModel)
+                if pattern.may_match_rendered_array() =>
+            {
+                let key = Self::any_attribute_key(&field)?;
+                pd.attributes
+                    .push(AttrMatch::new(key, AttrPredicate::Pattern(pattern)));
+            }
+            None => {
+                let key = Self::any_attribute_key(&field)?;
+                pd.attributes
+                    .push(AttrMatch::new(key, AttrPredicate::Pattern(pattern)));
+            }
+            Some(f) => pd.string_matches.push(StringMatch::new(f, pattern)),
+        }
+        Some(pd)
+    }
+
+    /// Whether a string could be the engine's rendering of an array value.
+    fn looks_like_array(s: &str) -> bool {
+        s.starts_with('[') && s.ends_with(']')
+    }
+
+    /// `span.<field>` or `lower(span.<field>)` (`true` when lowered).
+    fn target_field(expr: &Expr) -> Option<(Vec<&str>, bool)> {
+        if let Some(f) = Self::span_field(expr) {
+            return Some((f, false));
+        }
+        match expr {
+            Expr::Call(call)
+                if call.args.len() == 1 && matches!(call.name.as_str(), "lower" | "lowercase") =>
+            {
+                Self::span_field(&call.args[0]).map(|f| (f, true))
+            }
+            _ => None,
+        }
+    }
+
+    /// The attribute key of any `span.attributes.<key>` path (including the
+    /// ones with dedicated pushdown columns).
+    fn any_attribute_key(field: &[&str]) -> Option<String> {
+        match field {
+            ["attributes", rest @ ..] if !rest.is_empty() => Some(rest.join(".")),
+            _ => None,
+        }
+    }
+
+    /// An ordering literal for attribute comparisons.
+    fn attr_literal(value: &Expr) -> Option<AttrLiteral> {
+        if let Some(v) = Self::int_literal(value) {
+            return Some(AttrLiteral::Int(v));
+        }
+        match value {
+            Expr::Literal(lit) => match &lit.kind {
+                LiteralKind::String(s) => Some(AttrLiteral::Str(s.clone())),
+                LiteralKind::Float(f) if f.is_finite() => Some(AttrLiteral::Float(*f)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn cmp_op(op: BinaryOp) -> Option<CmpOp> {
+        Some(match op {
+            BinaryOp::Lt => CmpOp::Lt,
+            BinaryOp::Lte => CmpOp::Lte,
+            BinaryOp::Gt => CmpOp::Gt,
+            BinaryOp::Gte => CmpOp::Gte,
+            _ => return None,
+        })
+    }
+
+    /// AND `other` into `pd`.
+    fn merge_into(pd: &mut ScanPushdown, other: ScanPushdown) {
+        pd.any_of.push(vec![other]);
+    }
+
+    fn and_pushdown(a: ScanPushdown, b: ScanPushdown) -> ScanPushdown {
+        ScanPushdown {
+            any_of: vec![vec![a], vec![b]],
+            ..Default::default()
+        }
+    }
+
+    fn negation(inner: ScanPushdown) -> Option<ScanPushdown> {
+        inner.has_row_filter().then(|| ScanPushdown {
+            none_of: vec![inner],
+            ..Default::default()
+        })
+    }
+
+    /// `(field, lowered, op, value)` of a comparison with a span field (or
+    /// `lower(span field)`) on one side, the field moved to the left.
+    fn split_comparison(bin: &BinaryExpr) -> Option<(Vec<&str>, bool, BinaryOp, &Expr)> {
+        match (
+            Self::target_field(&bin.left),
+            Self::target_field(&bin.right),
+        ) {
+            (Some((f, lower)), None) => Some((f, lower, bin.op, &bin.right)),
+            (None, Some((f, lower))) => {
+                let flipped = match bin.op {
+                    BinaryOp::Lt => BinaryOp::Gt,
+                    BinaryOp::Lte => BinaryOp::Gte,
+                    BinaryOp::Gt => BinaryOp::Lt,
+                    BinaryOp::Gte => BinaryOp::Lte,
+                    other => other,
+                };
+                Some((f, lower, flipped, &bin.left))
+            }
+            _ => None,
+        }
+    }
+
+    /// A pushdown matching exactly the rows where `field = value` is true
+    /// (`None` when that is not expressible).
+    fn exact_eq(field: &[&str], lower: bool, value: &Expr) -> Option<ScanPushdown> {
+        if lower {
+            let lit = Self::string_literal(value)?;
+            let target_pd = Self::string_pattern_pushdown_for_field(
+                field,
+                StringPattern::Lower(Box::new(StringPattern::Equals(lit.to_string()))),
+            )?;
+            return Some(target_pd);
+        }
+        let mut pd = ScanPushdown::default();
+        if let Some(key) = Self::any_attribute_key(field) {
             pd.attributes
-                .push(AttrMatch::new(key, AttrPredicate::Pattern(pattern)));
+                .push(AttrMatch::new(key, Self::attribute_eq(value)?));
+            return Some(pd);
+        }
+        const MS: i64 = 1_000_000;
+        match Self::pushdown_field(field)? {
+            f
+            @ (PushField::Name | PushField::Project | PushField::Service | PushField::TraceId) => {
+                let lit = Self::string_literal(value)?;
+                Self::push_in(f, &[lit], &mut pd);
+            }
+            PushField::Kind => {
+                let lit = Self::string_literal(value)?;
+                pd.kinds = Some(Self::kind_number(lit).into_iter().collect());
+            }
+            PushField::Status => match Self::string_literal(value)? {
+                "unset" => pd.status_codes = Some(vec![0]),
+                "ok" => pd.status_codes = Some(vec![1]),
+                _ => return None,
+            },
+            PushField::StartTime | PushField::EndTime => {
+                let t = Self::evaluate_constant_time(value)?.timestamp_nanos_opt()?;
+                let range = I64Range {
+                    min: Some(t),
+                    max: Some(t),
+                };
+                if Self::pushdown_field(field)? == PushField::StartTime {
+                    pd.start_time = range;
+                } else {
+                    pd.end_time = range;
+                }
+            }
+            PushField::DurationNs => {
+                let v = Self::duration_literal(value).or_else(|| Self::int_literal(value))?;
+                pd.duration_ns = I64Range {
+                    min: Some(v),
+                    max: Some(v),
+                };
+            }
+            PushField::DurationMs => {
+                // Whole milliseconds of a non-negative duration.
+                let m = Self::int_literal(value).filter(|m| *m >= 1)?;
+                pd.duration_ns = I64Range {
+                    min: Some(m.checked_mul(MS)?),
+                    max: Some(m.checked_add(1)?.checked_mul(MS)? - 1),
+                };
+            }
+            // Attribute-backed fields are handled above.
+            _ => return None,
+        }
+        Some(pd)
+    }
+
+    fn string_pattern_pushdown_for_field(
+        field: &[&str],
+        pattern: StringPattern,
+    ) -> Option<ScanPushdown> {
+        let mut pd = ScanPushdown::default();
+        match Self::string_field(field) {
+            Some(StringField::RequestModel | StringField::ResponseModel)
+                if pattern.may_match_rendered_array() =>
+            {
+                let key = Self::any_attribute_key(field)?;
+                pd.attributes
+                    .push(AttrMatch::new(key, AttrPredicate::Pattern(pattern)));
+            }
+            None => {
+                let key = Self::any_attribute_key(field)?;
+                pd.attributes
+                    .push(AttrMatch::new(key, AttrPredicate::Pattern(pattern)));
+            }
+            Some(f) => pd.string_matches.push(StringMatch::new(f, pattern)),
+        }
+        Some(pd)
+    }
+
+    /// A pushdown matching exactly the rows where `field op value` is true
+    /// for an ordering `op`.
+    fn exact_cmp(field: &[&str], op: BinaryOp, value: &Expr) -> Option<ScanPushdown> {
+        let mut pd = ScanPushdown::default();
+        if let Some(key) = Self::any_attribute_key(field) {
+            let lit = Self::attr_literal(value)?;
+            pd.attributes.push(AttrMatch::new(
+                key,
+                AttrPredicate::Cmp(Self::cmp_op(op)?, lit),
+            ));
+            return Some(pd);
+        }
+        Self::cmp_op(op)?;
+        match Self::pushdown_field(field)? {
+            f @ (PushField::StartTime | PushField::EndTime) => {
+                Self::evaluate_constant_time(value)?.timestamp_nanos_opt()?;
+                Self::push_comparison(f, op, value, &mut pd);
+            }
+            PushField::DurationNs => {
+                Self::duration_literal(value).or_else(|| Self::int_literal(value))?;
+                Self::push_comparison(PushField::DurationNs, op, value, &mut pd);
+            }
+            _ => return None,
+        }
+        Some(pd)
+    }
+
+    /// Whether `expr` always evaluates to a boolean (never null), so that
+    /// "not true" means "false".
+    fn never_null(expr: &Expr) -> bool {
+        match expr {
+            Expr::Binary(bin) => matches!(
+                bin.op,
+                BinaryOp::Eq
+                    | BinaryOp::Neq
+                    | BinaryOp::Lt
+                    | BinaryOp::Lte
+                    | BinaryOp::Gt
+                    | BinaryOp::Gte
+                    | BinaryOp::Matches
+                    | BinaryOp::And
+                    | BinaryOp::Or
+            ),
+            Expr::In(_) | Expr::Between(_) => true,
+            Expr::Unary(un) => un.op == crate::ast::UnaryOp::Not && Self::never_null(&un.operand),
+            Expr::Call(call) => {
+                call.args.len() == 2
+                    && matches!(
+                        call.name.as_str(),
+                        "contains" | "starts_with" | "ends_with" | "regex_match"
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// The superset pushdown of a single predicate.
+    fn superset_pushdown(expr: &Expr) -> ScanPushdown {
+        let mut pd = ScanPushdown::default();
+        let mut conjuncts = Vec::new();
+        Self::collect_conjuncts(expr, &mut conjuncts);
+        for c in conjuncts {
+            Self::apply_pushdown_conjunct(c, &mut pd);
+        }
+        pd
+    }
+
+    /// A pushdown matching only rows where `expr` is true (a subset of
+    /// them; `None` when nothing useful is expressible). Negations push
+    /// "none of" such a subset.
+    fn subset_pushdown(expr: &Expr) -> Option<ScanPushdown> {
+        let pd = match expr {
+            Expr::Binary(bin) if bin.op == BinaryOp::And => Self::and_pushdown(
+                Self::subset_pushdown(&bin.left)?,
+                Self::subset_pushdown(&bin.right)?,
+            ),
+            Expr::Binary(bin) if bin.op == BinaryOp::Or => {
+                let mut disjuncts = Vec::new();
+                Self::collect_disjuncts(expr, &mut disjuncts);
+                let alternatives = disjuncts
+                    .into_iter()
+                    .map(Self::subset_pushdown)
+                    .collect::<Option<Vec<_>>>()?;
+                ScanPushdown {
+                    any_of: vec![alternatives],
+                    ..Default::default()
+                }
+            }
+            Expr::Binary(bin) if bin.op == BinaryOp::Matches => {
+                let re = Self::string_literal(&bin.right)?;
+                Self::string_pattern_pushdown(&bin.left, StringPattern::Regex(re.to_string()))?
+            }
+            Expr::Binary(bin) => {
+                let (field, lower, op, value) = Self::split_comparison(bin)?;
+                match op {
+                    BinaryOp::Eq => Self::exact_eq(&field, lower, value)?,
+                    // `!=` is `not (=)`, and `=` is never null.
+                    BinaryOp::Neq => {
+                        let mut eq = ScanPushdown::default();
+                        Self::push_field_comparison(&field, lower, BinaryOp::Eq, value, &mut eq);
+                        Self::negation(eq)?
+                    }
+                    _ if lower => return None,
+                    _ => Self::exact_cmp(&field, op, value)?,
+                }
+            }
+            Expr::In(in_expr) => {
+                let (field, lower) = Self::target_field(&in_expr.expr)?;
+                if in_expr.negated {
+                    // Rows where every `=` is provably false.
+                    let mut pd = ScanPushdown::default();
+                    for v in &in_expr.values {
+                        let mut eq = ScanPushdown::default();
+                        Self::push_field_comparison(&field, lower, BinaryOp::Eq, v, &mut eq);
+                        pd.none_of.push(eq.has_row_filter().then_some(eq)?);
+                    }
+                    pd
+                } else {
+                    let alternatives = in_expr
+                        .values
+                        .iter()
+                        .map(|v| Self::exact_eq(&field, lower, v))
+                        .collect::<Option<Vec<_>>>()?;
+                    ScanPushdown {
+                        any_of: vec![alternatives],
+                        ..Default::default()
+                    }
+                }
+            }
+            Expr::Between(between) => {
+                let field = Self::span_field(&between.expr)?;
+                if between.negated {
+                    let mut range = ScanPushdown::default();
+                    Self::push_field_comparison(
+                        &field,
+                        false,
+                        BinaryOp::Gte,
+                        &between.low,
+                        &mut range,
+                    );
+                    Self::push_field_comparison(
+                        &field,
+                        false,
+                        BinaryOp::Lte,
+                        &between.high,
+                        &mut range,
+                    );
+                    Self::negation(range)?
+                } else {
+                    Self::and_pushdown(
+                        Self::exact_cmp(&field, BinaryOp::Gte, &between.low)?,
+                        Self::exact_cmp(&field, BinaryOp::Lte, &between.high)?,
+                    )
+                }
+            }
+            Expr::Unary(un) if un.op == crate::ast::UnaryOp::Not => {
+                if !Self::never_null(&un.operand) {
+                    return None;
+                }
+                Self::negation(Self::superset_pushdown(&un.operand))?
+            }
+            Expr::Call(call) if call.args.len() == 2 => {
+                let arg = Self::string_literal(&call.args[1])?.to_string();
+                let pattern = match call.name.as_str() {
+                    "contains" => StringPattern::Contains(arg),
+                    "starts_with" => StringPattern::StartsWith(arg),
+                    "ends_with" => StringPattern::EndsWith(arg),
+                    "regex_match" => StringPattern::Regex(arg),
+                    _ => return None,
+                };
+                if Self::target_field(&call.args[0]).and_then(|(f, _)| Self::pushdown_field(&f))
+                    == Some(PushField::Status)
+                {
+                    return None;
+                }
+                Self::string_pattern_pushdown(&call.args[0], pattern)?
+            }
+            _ => return None,
+        };
+        pd.has_row_filter().then_some(pd)
+    }
+
+    /// Push `field op value` (superset), for any span field or attribute.
+    fn push_field_comparison(
+        field: &[&str],
+        lower: bool,
+        op: BinaryOp,
+        value: &Expr,
+        pd: &mut ScanPushdown,
+    ) {
+        if lower {
+            // lower(x) = 'v' and lower(x) != 'v' are exact string tests.
+            let Some(lit) = Self::string_literal(value) else {
+                return;
+            };
+            let Some(eq) = Self::string_pattern_pushdown_for_field(
+                field,
+                StringPattern::Lower(Box::new(StringPattern::Equals(lit.to_string()))),
+            ) else {
+                return;
+            };
+            match op {
+                BinaryOp::Eq => Self::merge_into(pd, eq),
+                BinaryOp::Neq => pd.none_of.push(eq),
+                _ => {}
+            }
+            return;
+        }
+        let pushed = Self::pushdown_field(field);
+        // `!=`: drop the rows where `=` provably holds (status and kind use
+        // their code sets below).
+        if op == BinaryOp::Neq && !matches!(pushed, Some(PushField::Status | PushField::Kind)) {
+            if let Some(eq) = Self::exact_eq(field, false, value) {
+                pd.none_of.push(eq);
+            }
+            return;
+        }
+        if let Some(pf) = pushed {
+            let attr_backed = matches!(
+                pf,
+                PushField::RequestModel
+                    | PushField::ResponseModel
+                    | PushField::InputTokens
+                    | PushField::OutputTokens
+            );
+            if attr_backed && Self::cmp_op(op).is_some() && Self::int_literal(value).is_none() {
+                // Ordering against a string or float literal: an attribute
+                // comparison (the token columns only hold integers).
+                if let Some(p) = Self::exact_cmp(field, op, value) {
+                    Self::merge_into(pd, p);
+                }
+                return;
+            }
+            if matches!(pf, PushField::RequestModel | PushField::ResponseModel)
+                && op == BinaryOp::Eq
+                && !Self::string_literal(value).is_some_and(|v| !Self::looks_like_array(v))
+            {
+                if let Some(p) = Self::exact_eq(field, false, value) {
+                    Self::merge_into(pd, p);
+                }
+                return;
+            }
+            Self::push_comparison(pf, op, value, pd);
+        } else if let Some(key) = Self::attribute_key(field) {
+            match op {
+                BinaryOp::Eq => {
+                    if let Some(predicate) = Self::attribute_eq(value) {
+                        pd.attributes.push(AttrMatch::new(key, predicate));
+                    }
+                }
+                _ => {
+                    if let Some(p) = Self::exact_cmp(field, op, value) {
+                        Self::merge_into(pd, p);
+                    }
+                }
+            }
         }
     }
 
@@ -1738,26 +2219,29 @@ impl Planner {
             }
             Expr::Binary(bin) => {
                 // Normalise to (field, op, value) with the field on the left.
-                let (field, op, value) =
-                    match (Self::span_field(&bin.left), Self::span_field(&bin.right)) {
-                        (Some(f), None) => (f, bin.op, &bin.right),
-                        (None, Some(f)) => {
-                            let flipped = match bin.op {
-                                BinaryOp::Lt => BinaryOp::Gt,
-                                BinaryOp::Lte => BinaryOp::Gte,
-                                BinaryOp::Gt => BinaryOp::Lt,
-                                BinaryOp::Gte => BinaryOp::Lte,
-                                other => other,
-                            };
-                            (f, flipped, &bin.left)
+                if let Some((field, lower, op, value)) = Self::split_comparison(bin) {
+                    Self::push_field_comparison(&field, lower, op, value, pd);
+                }
+            }
+            Expr::In(in_expr) if Self::span_field(&in_expr.expr).is_none() => {
+                // lower(x) in (...) / not in (...): exact string tests.
+                let Some((field, true)) = Self::target_field(&in_expr.expr) else {
+                    return;
+                };
+                if in_expr.negated {
+                    for v in &in_expr.values {
+                        if let Some(eq) = Self::exact_eq(&field, true, v) {
+                            pd.none_of.push(eq);
                         }
-                        _ => return,
-                    };
-                if let Some(field) = Self::pushdown_field(&field) {
-                    Self::push_comparison(field, op, value, pd);
-                } else if let (Some(key), BinaryOp::Eq) = (Self::attribute_key(&field), op) {
-                    if let Some(predicate) = Self::attribute_eq(value) {
-                        pd.attributes.push(AttrMatch::new(key, predicate));
+                    }
+                } else {
+                    let alternatives = in_expr
+                        .values
+                        .iter()
+                        .map(|v| Self::exact_eq(&field, true, v))
+                        .collect::<Option<Vec<_>>>();
+                    if let Some(alternatives) = alternatives.filter(|a| !a.is_empty()) {
+                        pd.any_of.push(alternatives);
                     }
                 }
             }
@@ -1778,6 +2262,47 @@ impl Planner {
                             })
                         })
                         .collect();
+                    if let Some(alternatives) = alternatives.filter(|a| !a.is_empty()) {
+                        pd.any_of.push(alternatives);
+                    }
+                    return;
+                }
+                if in_expr.negated
+                    && !matches!(
+                        span_field.as_deref().and_then(Self::pushdown_field),
+                        Some(PushField::Kind | PushField::Status)
+                    )
+                {
+                    // NOT IN holds when no `=` does (also for nulls): drop the
+                    // rows where one provably holds.
+                    let Some(field) = span_field else {
+                        return;
+                    };
+                    for v in &in_expr.values {
+                        if let Some(eq) = Self::exact_eq(&field, false, v) {
+                            pd.none_of.push(eq);
+                        }
+                    }
+                    return;
+                }
+                if !in_expr.negated
+                    && matches!(
+                        span_field.as_deref().and_then(Self::pushdown_field),
+                        Some(PushField::RequestModel | PushField::ResponseModel)
+                    )
+                    && !in_expr.values.iter().all(|v| {
+                        Self::string_literal(v).is_some_and(|v| !Self::looks_like_array(v))
+                    })
+                {
+                    // Through the attribute path (arrays render as strings).
+                    let Some(field) = span_field else {
+                        return;
+                    };
+                    let alternatives = in_expr
+                        .values
+                        .iter()
+                        .map(|v| Self::exact_eq(&field, false, v))
+                        .collect::<Option<Vec<_>>>();
                     if let Some(alternatives) = alternatives.filter(|a| !a.is_empty()) {
                         pd.any_of.push(alternatives);
                     }
@@ -1813,29 +2338,42 @@ impl Planner {
                 }
             }
             Expr::Between(between) if !between.negated => {
-                let Some(field) =
-                    Self::span_field(&between.expr).and_then(|f| Self::pushdown_field(&f))
-                else {
+                let Some(field) = Self::span_field(&between.expr) else {
                     return;
                 };
-                Self::push_comparison(field, BinaryOp::Gte, &between.low, pd);
-                Self::push_comparison(field, BinaryOp::Lte, &between.high, pd);
+                Self::push_field_comparison(&field, false, BinaryOp::Gte, &between.low, pd);
+                Self::push_field_comparison(&field, false, BinaryOp::Lte, &between.high, pd);
+            }
+            Expr::Between(between) => {
+                // not between: drop the rows provably in range.
+                let Some(field) = Self::span_field(&between.expr) else {
+                    return;
+                };
+                if let (Some(low), Some(high)) = (
+                    Self::exact_cmp(&field, BinaryOp::Gte, &between.low),
+                    Self::exact_cmp(&field, BinaryOp::Lte, &between.high),
+                ) {
+                    pd.none_of.push(Self::and_pushdown(low, high));
+                }
             }
             Expr::Unary(un) if un.op == crate::ast::UnaryOp::Not => {
                 // not (span.status = 'x')  ==  span.status != 'x'
                 if let Expr::Binary(bin) = &un.operand {
                     if bin.op == BinaryOp::Eq {
-                        let (f, v) =
-                            match (Self::span_field(&bin.left), Self::span_field(&bin.right)) {
-                                (Some(f), None) => (f, &bin.right),
-                                (None, Some(f)) => (f, &bin.left),
-                                _ => return,
-                            };
-                        if let Some(f @ (PushField::Status | PushField::Kind)) =
-                            Self::pushdown_field(&f)
-                        {
-                            Self::push_comparison(f, BinaryOp::Neq, v, pd);
+                        if let Some((f, false, _, v)) = Self::split_comparison(bin) {
+                            if let Some(f @ (PushField::Status | PushField::Kind)) =
+                                Self::pushdown_field(&f)
+                            {
+                                Self::push_comparison(f, BinaryOp::Neq, v, pd);
+                                return;
+                            }
                         }
+                    }
+                }
+                // not E: drop the rows where E provably holds.
+                if Self::never_null(&un.operand) {
+                    if let Some(inner) = Self::subset_pushdown(&un.operand) {
+                        pd.none_of.push(inner);
                     }
                 }
             }

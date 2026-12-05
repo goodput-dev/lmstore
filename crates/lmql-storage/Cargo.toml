@@ -38,6 +38,7 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 crc32fast = "1.5"
 regex = { workspace = true }
+regex-syntax = "0.8"
 
 # Observability
 tracing = { workspace = true }

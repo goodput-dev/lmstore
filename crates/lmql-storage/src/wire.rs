@@ -355,6 +355,84 @@ impl WireManifestV3 {
     }
 }
 
+/// A distinct attribute value in manifest v4 statistics.
+#[derive(Clone, Debug, Archive, RkyvSerialize, RkyvDeserialize)]
+#[archive(check_bytes)]
+pub enum WireStatValue {
+    Str(String),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+}
+
+/// Value statistics of one attribute key (manifest v4).
+#[derive(Clone, Debug, Archive, RkyvSerialize, RkyvDeserialize)]
+#[archive(check_bytes)]
+pub struct WireAttrStats {
+    pub key: String,
+    pub count: u64,
+    pub kinds: u8,
+    pub int_min: i64,
+    pub int_max: i64,
+    pub float_min: f64,
+    pub float_max: f64,
+    pub str_min: String,
+    pub str_max: Option<String>,
+    pub distinct: Option<Vec<WireStatValue>>,
+    /// Bloom filter words (empty: no filter).
+    pub bloom_bits: Vec<u64>,
+    pub bloom_hashes: u32,
+}
+
+/// Wire format for a manifest v4 segment entry: v3 plus the footer checksum
+/// and attribute value statistics.
+#[derive(Clone, Debug, Archive, RkyvSerialize, RkyvDeserialize)]
+#[archive(check_bytes)]
+pub struct WireSegmentEntryV4 {
+    pub id: String,
+    pub storage_key: String,
+    pub created_at_ms: i64,
+    pub span_count: u64,
+    pub min_timestamp_ns: i64,
+    pub max_timestamp_ns: i64,
+    pub size_bytes: u64,
+    pub projects: Vec<String>,
+    pub checksum: String,
+    /// 0 = hot, 1 = archive
+    pub tier: u8,
+    /// `EntryStats` as JSON (empty when unknown), without the attribute
+    /// value statistics, which are in `attr_stats`.
+    pub stats_json: String,
+    /// Footer checksum (`FooterChecksum::encode`, 20 bytes) or empty.
+    pub footer: Vec<u8>,
+    pub attr_stats: Vec<WireAttrStats>,
+}
+
+/// Wire format for manifest format v4 (rkyv-serializable)
+#[derive(Clone, Debug, Archive, RkyvSerialize, RkyvDeserialize)]
+#[archive(check_bytes)]
+pub struct WireManifestV4 {
+    pub format_version: u32,
+    pub version: u64,
+    pub created_at_ms: i64,
+    pub segments: Vec<WireSegmentEntryV4>,
+}
+
+impl WireManifestV4 {
+    pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
+        rkyv::to_bytes::<_, 4096>(self)
+            .map(|v| v.to_vec())
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
+        let archived =
+            rkyv::check_archived_root::<WireManifestV4>(data).map_err(|e| e.to_string())?;
+        rkyv::Deserialize::deserialize(archived, &mut rkyv::Infallible)
+            .map_err(|e: std::convert::Infallible| match e {})
+    }
+}
+
 /// Wire format for manifest format v2 (rkyv-serializable)
 #[derive(Clone, Debug, Archive, RkyvSerialize, RkyvDeserialize)]
 #[archive(check_bytes)]
