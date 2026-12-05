@@ -48,13 +48,16 @@ impl IndexSet {
             && self.text.is_none()
     }
 
-    /// Flush persistent indexes.
+    /// Flush persistent indexes (and commit the text index).
     pub fn flush(&self) -> Result<()> {
         if let Some(trace) = &self.trace {
             trace.flush()?;
         }
         if let Some(partition) = &self.partition {
             partition.flush()?;
+        }
+        if let Some(duration) = &self.duration {
+            duration.flush()?;
         }
         if let Some(text) = &self.text {
             text.commit()?;
@@ -110,6 +113,8 @@ impl SegmentLifecycleHook for IndexSet {
             }
         }
         if let Some(text) = &self.text {
+            // Replace, so re-indexing a segment does not duplicate documents.
+            text.delete_segment(&id)?;
             let docs = segment
                 .spans
                 .iter()
@@ -118,6 +123,10 @@ impl SegmentLifecycleHook for IndexSet {
             text.index_batch(docs)?;
         }
         Ok(())
+    }
+
+    fn flush(&self) -> Result<()> {
+        IndexSet::flush(self)
     }
 }
 

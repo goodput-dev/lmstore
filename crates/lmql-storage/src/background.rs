@@ -145,6 +145,7 @@ pub struct BackgroundCompactorBuilder {
     storage: Arc<dyn ObjectStorage>,
     manifest: Arc<ManifestManager>,
     config: CompactionConfig,
+    hook: Option<Arc<dyn crate::lifecycle::SegmentLifecycleHook>>,
 }
 
 impl BackgroundCompactorBuilder {
@@ -154,7 +155,14 @@ impl BackgroundCompactorBuilder {
             storage,
             manifest,
             config: CompactionConfig::default(),
+            hook: None,
         }
+    }
+
+    /// Keep secondary indexes in step with compaction.
+    pub fn with_hook(mut self, hook: Arc<dyn crate::lifecycle::SegmentLifecycleHook>) -> Self {
+        self.hook = Some(hook);
+        self
     }
 
     /// Set the compaction config
@@ -174,12 +182,12 @@ impl BackgroundCompactorBuilder {
     ) {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-        let compactor = BackgroundCompactor::from_config(
-            self.storage,
-            self.manifest,
-            &self.config,
-            shutdown_rx,
-        );
+        let mut compactor = Compactor::from_config(self.storage, self.manifest, &self.config);
+        if let Some(hook) = self.hook {
+            compactor = compactor.with_hook(hook);
+        }
+        let compactor =
+            BackgroundCompactor::new(Arc::new(compactor), self.config.check_interval, shutdown_rx);
 
         let handle = tokio::spawn(async move { compactor.run().await });
 

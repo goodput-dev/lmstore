@@ -224,18 +224,24 @@ impl CompactionManager {
 
         stats.spans_compacted = all_spans.len();
 
-        // Build segments in batches
+        // Build segments in batches (one project each, so the flusher keeps
+        // their ids)
         let segments = self.build_segments(all_spans);
         let segment_count = segments.len();
+
+        // Index before the manifest commit: the trace index then always
+        // covers every committed segment (a crash before the commit leaves
+        // entries for segments the manifest never references, which readers
+        // ignore).
+        for segment in &segments {
+            self.update_trace_index(segment)?;
+        }
 
         // Flush segments
         let flush_stats = self.flusher.flush_batch(segments).await?;
 
         stats.segments_created = flush_stats.segments;
         stats.bytes_written = flush_stats.bytes;
-
-        // Update trace index for all compacted files
-        // (Note: spans are already in hot index, this adds them to cold index)
 
         info!(
             segments = segment_count,
@@ -287,7 +293,6 @@ impl CompactionManager {
     }
 
     /// Update the trace index for compacted spans
-    #[allow(dead_code)]
     fn update_trace_index(&self, segment: &Segment) -> Result<()> {
         let segment_id = segment.metadata.id.to_string();
 
@@ -302,8 +307,8 @@ impl CompactionManager {
             })
             .collect();
 
-        // Batch insert
-        self.trace_index.insert_many(entries)?;
+        // Batch insert and mark the segment as covered
+        self.trace_index.insert_segment(&segment_id, entries)?;
 
         Ok(())
     }

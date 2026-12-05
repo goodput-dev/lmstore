@@ -11,6 +11,9 @@ use std::sync::Arc;
 use tracing::instrument;
 
 use crate::backend::ObjectStorage;
+use crate::lifecycle::{
+    recover_index_journal, JournalSegment, JournaledCommit, NoopHook, SegmentLifecycleHook,
+};
 use crate::manifest::{ManifestManager, SegmentEntry};
 use crate::segment::{Segment, SegmentId};
 use crate::segment_merger::{MergeStats, SegmentMerger};
@@ -94,7 +97,14 @@ pub struct Compactor {
     storage: Arc<dyn ObjectStorage>,
     manifest: Arc<ManifestManager>,
     policy: CompactionPolicy,
+    /// Index maintenance (trace, partition, duration, text) for merged and
+    /// replaced segments.
+    hook: Arc<dyn SegmentLifecycleHook>,
 }
+
+/// Journals older than this are assumed abandoned by a crashed compactor and
+/// are repaired at the start of [`Compactor::run`].
+pub const JOURNAL_RECOVERY_MIN_AGE: chrono::Duration = chrono::Duration::minutes(15);
 
 impl Compactor {
     /// Create a new compactor with default policy
@@ -103,6 +113,7 @@ impl Compactor {
             storage,
             manifest,
             policy: CompactionPolicy::default(),
+            hook: Arc::new(NoopHook),
         }
     }
 
@@ -116,7 +127,14 @@ impl Compactor {
             storage,
             manifest,
             policy,
+            hook: Arc::new(NoopHook),
         }
+    }
+
+    /// Keep indexes in step with compaction (see [`JournaledCommit`]).
+    pub fn with_hook(mut self, hook: Arc<dyn SegmentLifecycleHook>) -> Self {
+        self.hook = hook;
+        self
     }
 
     /// Create a compactor from config
@@ -238,35 +256,65 @@ impl Compactor {
         // Phase 2: Merge, one output segment per project
         let (merged, merge_stats) = SegmentMerger::merge_by_project(segments)?;
 
-        // Phase 3: Serialize (always v2) and write merged segments
+        // Phase 3: Serialize (always v2)
+        let mut encoded = Vec::with_capacity(merged.len());
         let mut new_entries = Vec::with_capacity(merged.len());
         for segment in &merged {
             let data = segment.serialize()?;
             let storage_key = segment.metadata.storage_key();
-            let size = data.len();
-            self.storage.put(&storage_key, Bytes::from(data)).await?;
-            new_entries.push(SegmentEntry::for_segment(segment, storage_key, size));
+            new_entries.push(SegmentEntry::for_segment(segment, storage_key, data.len()));
+            encoded.push(data);
         }
 
-        // Phase 4: Atomic manifest update
+        // Phase 4: journal, write, index the new segments, commit, then drop
+        // the old ones from the indexes and storage. The indexes always cover
+        // a superset of the manifest; a crash is repaired from the journal.
+        let journal = JournaledCommit::begin(
+            self.storage.as_ref(),
+            self.hook.as_ref(),
+            "compact",
+            new_entries
+                .iter()
+                .map(|e| JournalSegment {
+                    id: e.id,
+                    storage_key: e.storage_key.clone(),
+                })
+                .collect(),
+            source_ids.clone(),
+            task.source_segments
+                .iter()
+                .map(|e| e.storage_key.clone())
+                .collect(),
+        )
+        .await?;
+        let write = async {
+            for (entry, data) in new_entries.iter().zip(encoded) {
+                self.storage
+                    .put(&entry.storage_key, Bytes::from(data))
+                    .await?;
+            }
+            journal.index_added(merged.iter())
+        };
+        if let Err(e) = write.await {
+            journal.aborted().await?;
+            return Err(e);
+        }
+
         let added = new_entries.clone();
-        self.manifest
+        let commit = self
+            .manifest
             .commit_edit(move |m| {
                 m.remove_segments_by_id(&source_ids);
                 m.add_segments(added);
             })
-            .await?;
-
-        // Phase 5: Delete old segment files (best effort)
-        for entry in &task.source_segments {
-            if let Err(e) = self.storage.delete(&entry.storage_key).await {
-                tracing::warn!(
-                    storage_key = %entry.storage_key,
-                    error = %e,
-                    "failed to delete compacted segment"
-                );
-            }
+            .await;
+        if let Err(e) = commit {
+            journal.aborted().await?;
+            return Err(e);
         }
+
+        // Phase 5: drop old index entries and delete old segment files
+        journal.committed().await?;
 
         tracing::info!(
             merged_segments = new_entries.len(),
@@ -282,6 +330,22 @@ impl Compactor {
     /// Identifies tasks and executes them one by one.
     #[instrument(skip(self))]
     pub async fn run(&self) -> Result<CompactionStats> {
+        // Finish or undo operations of a compactor that crashed mid-commit.
+        let recovered = recover_index_journal(
+            self.storage.as_ref(),
+            &self.manifest,
+            self.hook.as_ref(),
+            JOURNAL_RECOVERY_MIN_AGE,
+        )
+        .await?;
+        if !recovered.completed.is_empty() || !recovered.rolled_back.is_empty() {
+            tracing::warn!(
+                completed = recovered.completed.len(),
+                rolled_back = recovered.rolled_back.len(),
+                "repaired interrupted segment operations from the index journal"
+            );
+        }
+
         let tasks = self.identify_tasks().await?;
         let tasks_count = tasks.len();
 

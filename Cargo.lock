@@ -2841,6 +2841,7 @@ name = "lmql-index"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "chrono",
  "lmql-core",
  "lmql-storage",

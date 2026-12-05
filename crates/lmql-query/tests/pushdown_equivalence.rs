@@ -413,3 +413,91 @@ async fn archive_segments_excluded_by_default() {
     let support = "from spans(project = \"support\") | summarize count(*)";
     assert_eq!(count(&hot.execute(support).await.unwrap().rows), 110);
 }
+
+/// Trace-id lookups through the trace index stay correct after the segments
+/// they point at are compacted or migrated.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trace_index_lookups_after_compaction_and_migration() {
+    use lmql_index::IndexSet;
+    use lmql_storage::SegmentLifecycleHook;
+
+    let store = store().await;
+    let manifest = Arc::new(ManifestManager::new(store.storage.clone()).await.unwrap());
+    let index = Arc::new(lmql_index::TraceIndex::new());
+    let indexes = IndexSet {
+        trace: Some(index.clone()),
+        ..Default::default()
+    };
+    for seg in &store.segments {
+        indexes.segment_written(seg).unwrap();
+    }
+
+    let indexed = QueryExecutor::new(Arc::new(
+        ExecutionContext::new(store.storage.clone())
+            .with_trace_index(index.clone())
+            .with_include_archive(true),
+    ));
+    let plain = QueryExecutor::new(Arc::new(
+        ExecutionContext::new(store.storage.clone())
+            .with_scan_pushdown(false)
+            .with_include_archive(true),
+    ));
+    let queries: Vec<String> = store
+        .segments
+        .iter()
+        .map(|seg| {
+            format!(
+                "from spans() | where span.trace_id = \"{}\" | select span.span_id, span.name",
+                seg.spans[1].trace_id()
+            )
+        })
+        .collect();
+    let check = || async {
+        for q in &queries {
+            assert_same(&indexed, &plain, q, false).await;
+        }
+    };
+    check().await;
+
+    // Migrate the v1 segment, then compact the two hot v2 segments of
+    // different projects plus the migrated one.
+    let report = lmql_storage::lifecycle::migrate_legacy_segments(
+        store.storage.clone(),
+        &manifest,
+        false,
+        &indexes,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.migrated.len(), 1);
+    check().await;
+
+    let hot: Vec<SegmentEntry> = manifest
+        .current()
+        .await
+        .segments()
+        .iter()
+        .filter(|e| e.tier == StorageTier::Hot)
+        .cloned()
+        .collect();
+    let compactor = lmql_storage::Compactor::new(store.storage.clone(), manifest.clone())
+        .with_hook(Arc::new(indexes.clone()));
+    compactor
+        .compact(lmql_storage::CompactionTask {
+            source_segments: hot,
+            time_bucket: None,
+            estimated_size: 0,
+        })
+        .await
+        .unwrap();
+    check().await;
+
+    // Every live segment is covered, so a lookup opens only the segment
+    // that holds the trace.
+    let live = manifest.current().await;
+    for e in live.segments() {
+        assert!(index.is_segment_indexed(&e.id.to_string()));
+    }
+    let result = indexed.execute(&queries[0]).await.unwrap();
+    assert_eq!(result.stats.segments_scanned, 1, "{:?}", result.stats);
+}

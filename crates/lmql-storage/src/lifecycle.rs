@@ -12,7 +12,9 @@ use crate::backend::ObjectStorage;
 use crate::blobs::archive_key;
 use crate::manifest::{ManifestManager, SegmentEntry, StorageTier};
 use crate::segment::{Segment, SegmentFormat, SegmentId};
+use chrono::{DateTime, Utc};
 use lmql_core::{Error, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -26,6 +28,12 @@ pub trait SegmentLifecycleHook: Send + Sync {
 
     /// A new segment was committed (e.g. a migrated part with a new id).
     fn segment_written(&self, _segment: &Segment) -> Result<()> {
+        Ok(())
+    }
+
+    /// Make the changes so far durable and visible. Called at the end of
+    /// each journaled operation, before its journal record is deleted.
+    fn flush(&self) -> Result<()> {
         Ok(())
     }
 }
@@ -191,6 +199,239 @@ pub async fn verify_segments(
 }
 
 // ---------------------------------------------------------------------------
+// Index journal: keep indexes consistent across a manifest commit
+// ---------------------------------------------------------------------------
+
+/// Storage prefix of index journal records.
+pub const INDEX_JOURNAL_PREFIX: &str = "_journal/index/";
+
+/// A segment a journaled operation adds.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JournalSegment {
+    pub id: SegmentId,
+    pub storage_key: String,
+}
+
+/// Durable record of an operation that replaces segments (compaction,
+/// migration, project deletion, retention deletes).
+///
+/// Indexes and the manifest live in different stores, so one atomic commit
+/// is impossible. The operation keeps this invariant instead: **the indexes
+/// cover a superset of the manifest**. New segments are indexed before the
+/// manifest commit, old segments are removed from the indexes after it, and
+/// readers only consider segments that are in the manifest. A crash at any
+/// point leaves at worst index entries (and objects) for segments that are
+/// not in the manifest, which [`recover_index_journal`] removes:
+///
+/// - commit happened (every added segment is in the manifest under its new
+///   key and no removed id is): finish it — drop the removed segments from the indexes and delete
+///   `delete_after_commit`;
+/// - commit did not happen: undo it — drop the added segments from the
+///   indexes and delete their objects if the manifest does not reference them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IndexJournal {
+    pub id: String,
+    pub created_at: DateTime<Utc>,
+    pub operation: String,
+    pub added: Vec<JournalSegment>,
+    pub removed: Vec<SegmentId>,
+    /// Objects to delete once the commit is durable (replaced segment files).
+    pub delete_after_commit: Vec<String>,
+}
+
+impl IndexJournal {
+    fn key(&self) -> String {
+        format!("{}{}.json", INDEX_JOURNAL_PREFIX, self.id)
+    }
+
+    /// Whether `manifest` reflects this operation's commit.
+    pub fn is_committed(&self, manifest: &crate::manifest::Manifest) -> bool {
+        self.added.iter().all(|a| {
+            manifest
+                .find_segment(a.id)
+                .is_some_and(|e| e.storage_key == a.storage_key)
+        }) && self
+            .removed
+            .iter()
+            .all(|r| manifest.find_segment(*r).is_none())
+    }
+}
+
+/// An operation in progress under an [`IndexJournal`]. Create it with
+/// [`JournaledCommit::begin`] before writing anything, index the new
+/// segments with [`JournaledCommit::index_added`] before the manifest
+/// commit, then call [`JournaledCommit::committed`] or
+/// [`JournaledCommit::aborted`].
+pub struct JournaledCommit<'a> {
+    storage: &'a dyn ObjectStorage,
+    hook: &'a dyn SegmentLifecycleHook,
+    journal: IndexJournal,
+}
+
+impl<'a> JournaledCommit<'a> {
+    pub async fn begin(
+        storage: &'a dyn ObjectStorage,
+        hook: &'a dyn SegmentLifecycleHook,
+        operation: &str,
+        added: Vec<JournalSegment>,
+        removed: Vec<SegmentId>,
+        delete_after_commit: Vec<String>,
+    ) -> Result<JournaledCommit<'a>> {
+        let journal = IndexJournal {
+            id: uuid::Uuid::new_v4().to_string(),
+            created_at: Utc::now(),
+            operation: operation.to_string(),
+            added,
+            removed,
+            delete_after_commit,
+        };
+        let body = serde_json::to_vec(&journal).map_err(|e| Error::Serialization(e.to_string()))?;
+        storage
+            .put(&journal.key(), bytes::Bytes::from(body))
+            .await?;
+        Ok(Self {
+            storage,
+            hook,
+            journal,
+        })
+    }
+
+    /// Index the new segments (before the manifest commit).
+    pub fn index_added<'s>(&self, segments: impl IntoIterator<Item = &'s Segment>) -> Result<()> {
+        for segment in segments {
+            self.hook.segment_written(segment)?;
+        }
+        Ok(())
+    }
+
+    /// The manifest commit succeeded: drop the replaced segments from the
+    /// indexes, delete their objects and the journal record.
+    pub async fn committed(self) -> Result<()> {
+        finish_committed(self.storage, self.hook, &self.journal).await
+    }
+
+    /// The operation failed before the manifest commit: undo the index
+    /// additions, delete the objects it wrote and the journal record.
+    pub async fn aborted(self) -> Result<()> {
+        undo_uncommitted(self.storage, self.hook, &self.journal, None).await
+    }
+}
+
+async fn delete_quietly(storage: &dyn ObjectStorage, key: &str) -> Result<()> {
+    if storage.exists(key).await? {
+        storage.delete(key).await?;
+    }
+    Ok(())
+}
+
+async fn finish_committed(
+    storage: &dyn ObjectStorage,
+    hook: &dyn SegmentLifecycleHook,
+    journal: &IndexJournal,
+) -> Result<()> {
+    let added: HashSet<SegmentId> = journal.added.iter().map(|a| a.id).collect();
+    for id in &journal.removed {
+        // A replaced segment that keeps its id (e.g. a migrated
+        // single-project segment) still has valid index entries.
+        if !added.contains(id) {
+            hook.segment_removed(id)?;
+        }
+    }
+    let added_keys: HashSet<&str> = journal
+        .added
+        .iter()
+        .map(|a| a.storage_key.as_str())
+        .collect();
+    for key in &journal.delete_after_commit {
+        if !added_keys.contains(key.as_str()) {
+            delete_quietly(storage, key).await?;
+        }
+    }
+    hook.flush()?;
+    storage.delete(&journal.key()).await
+}
+
+async fn undo_uncommitted(
+    storage: &dyn ObjectStorage,
+    hook: &dyn SegmentLifecycleHook,
+    journal: &IndexJournal,
+    manifest: Option<&crate::manifest::Manifest>,
+) -> Result<()> {
+    let removed: HashSet<SegmentId> = journal.removed.iter().copied().collect();
+    for added in &journal.added {
+        // Index entries of an id the operation kept (or that the manifest
+        // still references) describe a live segment: leave them.
+        let id_live = removed.contains(&added.id)
+            || manifest.is_some_and(|m| m.find_segment(added.id).is_some());
+        if !id_live {
+            hook.segment_removed(&added.id)?;
+        }
+        let key_live = manifest.is_some_and(|m| {
+            m.segments()
+                .iter()
+                .any(|e| e.storage_key == added.storage_key)
+        });
+        if !key_live {
+            delete_quietly(storage, &added.storage_key).await?;
+        }
+    }
+    hook.flush()?;
+    storage.delete(&journal.key()).await
+}
+
+/// What [`recover_index_journal`] did.
+#[derive(Clone, Debug, Default)]
+pub struct JournalRecoveryReport {
+    /// Journals whose commit had happened (finished).
+    pub completed: Vec<String>,
+    /// Journals whose commit had not happened (rolled back).
+    pub rolled_back: Vec<String>,
+    /// Journals younger than `min_age` (left alone: may be in flight).
+    pub in_flight: Vec<String>,
+}
+
+/// Repair indexes and storage after a crash during a journaled operation.
+///
+/// Journals younger than `min_age` are skipped because another process may
+/// still be running that operation; pass zero when no writer is running
+/// (e.g. from the CLI with the server stopped).
+pub async fn recover_index_journal(
+    storage: &dyn ObjectStorage,
+    manifest: &ManifestManager,
+    hook: &dyn SegmentLifecycleHook,
+    min_age: chrono::Duration,
+) -> Result<JournalRecoveryReport> {
+    let mut report = JournalRecoveryReport::default();
+    let now = Utc::now();
+    let mut keys = storage.list(INDEX_JOURNAL_PREFIX).await?;
+    keys.sort();
+    for key in keys {
+        let data = storage.get(&key).await?;
+        let journal: IndexJournal = match serde_json::from_slice(&data) {
+            Ok(j) => j,
+            Err(e) => {
+                tracing::warn!(key = %key, error = %e, "unreadable index journal, removing");
+                storage.delete(&key).await?;
+                continue;
+            }
+        };
+        if now - journal.created_at < min_age {
+            report.in_flight.push(journal.id);
+            continue;
+        }
+        let current = manifest.current().await;
+        if journal.is_committed(&current) {
+            finish_committed(storage, hook, &journal).await?;
+            report.completed.push(journal.id);
+        } else {
+            undo_uncommitted(storage, hook, &journal, Some(&current)).await?;
+            report.rolled_back.push(journal.id);
+        }
+    }
+    Ok(report)
+}
+
+// ---------------------------------------------------------------------------
 // Migration
 // ---------------------------------------------------------------------------
 
@@ -333,18 +574,48 @@ async fn migrate_one(
             StorageTier::Hot => hot_key,
             StorageTier::Archive => archive_key(&hot_key),
         };
-        storage.put(&key, bytes::Bytes::from(bytes.clone())).await?;
         let mut new_entry = SegmentEntry::for_segment(part, key, bytes.len());
         new_entry.tier = entry.tier;
         new_entries.push(new_entry);
     }
 
+    let old_id = entry.id;
+    let journal = JournaledCommit::begin(
+        storage.as_ref(),
+        hook,
+        "migrate",
+        new_entries
+            .iter()
+            .map(|e| JournalSegment {
+                id: e.id,
+                storage_key: e.storage_key.clone(),
+            })
+            .collect(),
+        vec![old_id],
+        vec![entry.storage_key.clone()],
+    )
+    .await?;
+
+    let write = async {
+        for ((_, bytes), new_entry) in encoded.iter().zip(&new_entries) {
+            storage
+                .put(&new_entry.storage_key, bytes::Bytes::from(bytes.clone()))
+                .await?;
+        }
+        // Every part is (re)indexed, which also marks a migrated segment
+        // that keeps its id as fully covered by the trace index.
+        journal.index_added(encoded.iter().map(|(part, _)| part))
+    };
+    if let Err(e) = write.await {
+        journal.aborted().await?;
+        return Err(e);
+    }
+
     // Swap the entries atomically, unless the legacy segment vanished
     // meanwhile (e.g. compacted by another process).
-    let old_id = entry.id;
     let mut replaced = false;
     let commit_entries = new_entries.clone();
-    manifest
+    let commit = manifest
         .commit_edit(|m| {
             let entries = m.entries_mut();
             if let Some(pos) = entries.iter().position(|e| e.id == old_id) {
@@ -353,33 +624,16 @@ async fn migrate_one(
                 replaced = true;
             }
         })
-        .await?;
-
-    if !replaced {
-        for new_entry in &new_entries {
-            if new_entry.id != old_id {
-                let _ = storage.delete(&new_entry.storage_key).await;
-            }
-        }
+        .await;
+    if commit.is_err() || !replaced {
+        journal.aborted().await?;
+        commit?;
         return Ok(None);
     }
 
-    // The manifest no longer points at the legacy object.
-    if !new_entries
-        .iter()
-        .any(|e| e.storage_key == entry.storage_key)
-    {
-        storage.delete(&entry.storage_key).await?;
-    }
-
-    // Indexes: a single-project segment keeps its id; split parts are new.
-    let new_ids: HashSet<SegmentId> = new_entries.iter().map(|e| e.id).collect();
-    if !new_ids.contains(&old_id) {
-        hook.segment_removed(&old_id)?;
-        for (part, _) in &encoded {
-            hook.segment_written(part)?;
-        }
-    }
+    // Drops the legacy segment from the indexes (unless the id is kept) and
+    // deletes the legacy object, which the manifest no longer references.
+    journal.committed().await?;
 
     Ok(Some(MigratedSegment {
         old_id,
@@ -507,9 +761,14 @@ mod tests {
         assert!(!storage.exists(&single_entry.storage_key).await.unwrap());
         assert!(!storage.exists(&mixed_entry.storage_key).await.unwrap());
 
-        // Only the split segment changes ids, so only it touches the indexes.
+        // Only the split segment changes ids, so only it is removed from the
+        // indexes. Every written part is (re)indexed: the two split parts and
+        // the single-project segment that keeps its id (which marks it as
+        // fully covered by the trace index).
         assert_eq!(*hook.removed.lock().unwrap(), vec![mixed_entry.id]);
-        assert_eq!(hook.written.lock().unwrap().len(), 2);
+        assert_eq!(hook.written.lock().unwrap().len(), 3);
+        assert!(hook.written.lock().unwrap().contains(&single_entry.id));
+        assert!(storage.list(INDEX_JOURNAL_PREFIX).await.unwrap().is_empty());
 
         let report = verify_segments(&*storage, &manifest, None).await.unwrap();
         assert_eq!(report.failed(), 0, "{:?}", report.checks);
