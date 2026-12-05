@@ -11,6 +11,24 @@
 //! Blobs are content addressed and scoped per project, so writes are
 //! idempotent (the same bytes in the same project are stored once) and
 //! retention or project deletion only has to look at one project's prefix.
+//!
+//! ## Pins: blobs of spans not flushed yet
+//!
+//! Between offload and the segment flush, the only reference to a blob is a
+//! span in a WAL or an in-memory builder, which blob GC cannot see (it may
+//! live in another process or replica). So every span that references a blob
+//! first writes a *pin* object:
+//!
+//! ```text
+//! _pins/blobs/{project_hash}/{sha256}/{trace_id}{span_id}
+//! ```
+//!
+//! The pin is written before the blob, and removed only after the segment
+//! holding the span is committed to the manifest ([`unpin_spans`]). Blob GC
+//! never deletes a pinned blob, however old, and reads the manifest only
+//! after listing pins, so a blob is always covered by a pin or by a manifest
+//! reference. See [`crate::retention::gc_blobs`] for the race with uploads
+//! that start during a GC run.
 
 use crate::backend::ObjectStorage;
 use crate::media::{MediaRef, MEDIA_ATTRIBUTE};
@@ -26,6 +44,86 @@ pub const BLOB_PREFIX: &str = "blobs/";
 
 /// Prefix that archived objects (segments and blobs) are moved under.
 pub const ARCHIVE_PREFIX: &str = "archive/";
+
+/// Prefix of blob pins (see the module docs).
+pub const PIN_PREFIX: &str = "_pins/";
+
+/// Prefix of the pins of one hot blob key.
+pub fn pin_prefix(hot_blob_key: &str) -> String {
+    format!("{}{}/", PIN_PREFIX, hot_blob_key)
+}
+
+/// Pin of a blob for one span.
+pub fn pin_key(hot_blob_key: &str, span: &Span) -> String {
+    format!(
+        "{}{}{}",
+        pin_prefix(hot_blob_key),
+        span.trace_id(),
+        span.span_id()
+    )
+}
+
+/// Pin `hot_blob_key` for `span` (idempotent).
+pub async fn pin_blob(storage: &dyn ObjectStorage, hot_blob_key: &str, span: &Span) -> Result<()> {
+    let body = serde_json::json!({ "pinned_at": chrono::Utc::now() }).to_string();
+    storage
+        .put(&pin_key(hot_blob_key, span), Bytes::from(body))
+        .await
+}
+
+/// Whether any span still pins this blob.
+pub async fn is_pinned(storage: &dyn ObjectStorage, hot_blob_key: &str) -> Result<bool> {
+    Ok(!storage.list(&pin_prefix(hot_blob_key)).await?.is_empty())
+}
+
+/// Hot blob keys pinned under a blob directory (`blobs/{project_hash}/`).
+pub async fn pinned_blobs(
+    storage: &dyn ObjectStorage,
+    blob_dir: &str,
+) -> Result<std::collections::HashSet<String>> {
+    let prefix = format!("{}{}", PIN_PREFIX, blob_dir);
+    Ok(storage
+        .list(&prefix)
+        .await?
+        .iter()
+        .filter_map(|k| {
+            let blob = k.strip_prefix(PIN_PREFIX)?;
+            Some(blob[..blob.rfind('/')?].to_string())
+        })
+        .collect())
+}
+
+/// Hot blob keys a span references (from its `lmql.media` entries).
+pub fn span_blob_keys(span: &Span) -> Vec<String> {
+    match span.attributes.get(MEDIA_ATTRIBUTE) {
+        Some(AttributeValue::String(json)) if json.contains("blob_key") => {
+            crate::media::span_media(span)
+                .into_iter()
+                .filter_map(|m| m.blob_key)
+                .map(|k| k.strip_prefix(ARCHIVE_PREFIX).unwrap_or(&k).to_string())
+                .filter(|k| k.starts_with(BLOB_PREFIX))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Remove the pins of `spans` once the segments holding them are committed
+/// to the manifest (from then on the manifest references their blobs).
+/// Returns the number of pins removed.
+pub async fn unpin_spans(storage: &dyn ObjectStorage, spans: &[Span]) -> Result<usize> {
+    let mut removed = 0;
+    for span in spans {
+        for key in span_blob_keys(span) {
+            let pin = pin_key(&key, span);
+            if storage.exists(&pin).await? {
+                storage.delete(&pin).await?;
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
 
 /// Default size above which inline media is moved to blob storage (64 KiB).
 pub const DEFAULT_INLINE_MEDIA_THRESHOLD: usize = 64 * 1024;
@@ -147,8 +245,11 @@ pub async fn get_blob_by_key(
 
 /// Move inline media payloads larger than `threshold` bytes out of a span.
 ///
-/// Each such `lmql.media` entry is stored with [`put_blob`] and rewritten to
-/// carry `blob_key`, `sha256` and `size_bytes` instead of `data_base64`.
+/// Each such `lmql.media` entry is pinned for the span, stored with
+/// [`put_blob`] and rewritten to carry `blob_key`, `sha256` and `size_bytes`
+/// instead of `data_base64`. Blob references the span already carries are
+/// pinned too. The caller removes the pins with [`unpin_spans`] after the
+/// span's segment is committed (or if the span is dropped before the WAL).
 /// Payloads at or below the threshold stay inline. Returns the number of
 /// payloads offloaded. Entries whose base64 does not decode are left as is.
 pub async fn offload_inline_media(
@@ -163,8 +264,18 @@ pub async fn offload_inline_media(
                 Err(_) => return Ok(0),
             }
         }
+        Some(AttributeValue::String(json)) if json.contains("blob_key") => {
+            // Already offloaded (e.g. replayed): pin what it references.
+            for key in span_blob_keys(span) {
+                pin_blob(storage, &key, span).await?;
+            }
+            return Ok(0);
+        }
         _ => return Ok(0),
     };
+    for key in span_blob_keys(span) {
+        pin_blob(storage, &key, span).await?;
+    }
 
     let mut offloaded = 0;
     for entry in &mut media {
@@ -181,6 +292,9 @@ pub async fn offload_inline_media(
         if data.len() <= threshold {
             continue;
         }
+        // Pin before the blob exists, so GC can never see it unprotected.
+        let sha = sha256_hex(&data);
+        pin_blob(storage, &blob_key(&span.project, &sha), span).await?;
         let blob = put_blob(storage, &span.project, Bytes::from(data), &entry.mime).await?;
         entry.sha256 = Some(blob.sha256);
         entry.size_bytes = Some(blob.size_bytes);

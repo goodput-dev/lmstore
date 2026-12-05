@@ -76,6 +76,7 @@ impl SegmentFlusher {
 
         // Commit to manifest
         let manifest_version = self.manifest.commit_segment(entry).await?;
+        self.unpin(&segment.spans).await;
 
         tracing::info!(
             manifest_version = manifest_version,
@@ -104,6 +105,14 @@ impl SegmentFlusher {
         let segments: Vec<Segment> = segments
             .into_iter()
             .flat_map(Segment::split_by_project)
+            .collect();
+
+        // Spans holding blob pins, released after the commit.
+        let pinned: Vec<lmql_core::Span> = segments
+            .iter()
+            .flat_map(|s| s.spans.iter())
+            .filter(|s| !lmql_storage::blobs::span_blob_keys(s).is_empty())
+            .cloned()
             .collect();
 
         // Phase 1: Parallel serialization (CPU-bound) using rayon
@@ -174,6 +183,7 @@ impl SegmentFlusher {
         // Phase 3: Atomic manifest commit
         let segment_count = entries.len();
         let manifest_version = self.manifest.commit_segments(entries).await?;
+        self.unpin(&pinned).await;
 
         tracing::info!(
             segments = segment_count,
@@ -189,6 +199,18 @@ impl SegmentFlusher {
             bytes: total_bytes,
             manifest_version,
         })
+    }
+
+    /// Release the blob pins of spans whose segments are now committed (the
+    /// manifest references their blobs from here on). A pin left behind by a
+    /// failure only keeps its blob alive; it never makes data unreadable.
+    async fn unpin(&self, spans: &[lmql_core::Span]) {
+        if spans.is_empty() {
+            return;
+        }
+        if let Err(e) = lmql_storage::blobs::unpin_spans(&*self.storage, spans).await {
+            tracing::warn!(error = %e, "failed to release blob pins of flushed spans");
+        }
     }
 
     /// Get the current manifest version

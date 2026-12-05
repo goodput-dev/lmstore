@@ -199,8 +199,15 @@ impl IngestPipeline {
         )
         .await?;
 
-        // Step 2: Write to WAL
-        let wal_seq = self.wal.append(&valid_spans)?;
+        // Step 2: Write to WAL. If that fails the spans are dropped, so
+        // release their blob pins.
+        let wal_seq = match self.wal.append(&valid_spans) {
+            Ok(seq) => seq,
+            Err(e) => {
+                let _ = lmql_storage::blobs::unpin_spans(&*self.blob_storage, &valid_spans).await;
+                return Err(e);
+            }
+        };
 
         // Step 3: Add to segment builder
         let build_result = self.builder.add_spans(valid_spans, wal_seq);
@@ -486,6 +493,88 @@ mod tests {
         assert_eq!(refs[0].blob_key.as_deref(), Some(blobs[0].as_str()));
         assert_eq!(refs[0].size_bytes, Some(3000));
         assert!(refs[0].data_base64.is_none());
+    }
+
+    /// A span whose blob was offloaded but which still sits in the WAL (not
+    /// flushed) keeps its blob through blob GC however old the blob is, also
+    /// across a restart; after the flush the segment references it.
+    #[tokio::test]
+    async fn blob_of_span_held_in_wal_survives_gc() {
+        use lmql_storage::media::MEDIA_ATTRIBUTE;
+        use lmql_storage::retention::{gc_blobs, BlobGcOptions};
+        use lmql_storage::{ManifestManager, ObjectStorage};
+
+        let temp = TempDir::new().unwrap();
+        let wal_path = temp.path().join("wal");
+        let storage = Arc::new(MemoryBackend::new());
+        let make = |wal: Arc<Wal>| {
+            let storage = storage.clone();
+            async move {
+                let mut config = Config::default();
+                config.ingest.max_batch_size = 1000; // never flush on its own
+                IngestPipeline::with_config(
+                    wal,
+                    storage,
+                    Arc::new(TraceIndex::new()),
+                    Arc::new(config),
+                    PipelineConfig {
+                        inline_media_threshold: 1024,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+
+        let payload = "QUFB".repeat(1000);
+        let media = format!(
+            r#"[{{"direction":"input","mime":"image/png","data_base64":"{}"}}]"#,
+            payload
+        );
+        {
+            let mut pipeline = make(Arc::new(Wal::open(&wal_path).unwrap())).await;
+            pipeline
+                .ingest(vec![
+                    Span::new("vision", "proj").with_attribute(MEDIA_ATTRIBUTE, media)
+                ])
+                .await
+                .unwrap();
+            // Dropped without flushing: the span lives only in the WAL.
+        }
+        let blob_prefix = lmql_storage::blobs::project_blob_prefix("proj");
+        let blobs = storage.list(&blob_prefix).await.unwrap();
+        assert_eq!(blobs.len(), 1);
+        assert!(storage.list("segments/").await.unwrap().is_empty());
+
+        // The blob is a week old and no segment references it.
+        let week_ago = chrono::Utc::now() - chrono::Duration::days(7);
+        storage.set_last_modified(&blobs[0], week_ago);
+        let manifest = ManifestManager::new(storage.clone()).await.unwrap();
+        let report = gc_blobs(storage.clone(), &manifest, &BlobGcOptions::default())
+            .await
+            .unwrap();
+        assert!(report.entries.is_empty(), "{:?}", report.entries);
+        assert_eq!(report.kept_pinned, 1);
+        assert!(storage.exists(&blobs[0]).await.unwrap());
+
+        // Restart: WAL recovery flushes the span; the pin is released and
+        // the committed segment now references the blob.
+        let mut pipeline = make(Arc::new(Wal::open(&wal_path).unwrap())).await;
+        pipeline.recover().await.unwrap();
+        assert_eq!(storage.list("segments/").await.unwrap().len(), 1);
+        assert!(storage
+            .list(lmql_storage::blobs::PIN_PREFIX)
+            .await
+            .unwrap()
+            .is_empty());
+        storage.set_last_modified(&blobs[0], week_ago);
+        let report = gc_blobs(storage.clone(), &manifest, &BlobGcOptions::default())
+            .await
+            .unwrap();
+        assert!(report.entries.is_empty());
+        assert_eq!(report.referenced, 1);
+        assert!(storage.exists(&blobs[0]).await.unwrap());
     }
 
     #[tokio::test]

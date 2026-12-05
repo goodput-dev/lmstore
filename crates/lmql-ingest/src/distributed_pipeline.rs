@@ -229,8 +229,17 @@ impl DistributedIngestPipeline {
         )
         .await?;
 
-        // Step 2: Append to hot WAL (immediately queryable)
-        self.hot_wal.append(valid_spans).await?;
+        // Step 2: Append to hot WAL (immediately queryable). If that fails
+        // the spans are dropped, so release their blob pins.
+        let pinned: Vec<Span> = valid_spans
+            .iter()
+            .filter(|s| !lmql_storage::blobs::span_blob_keys(s).is_empty())
+            .cloned()
+            .collect();
+        if let Err(e) = self.hot_wal.append(valid_spans).await {
+            let _ = lmql_storage::blobs::unpin_spans(&*self.blob_storage, &pinned).await;
+            return Err(e);
+        }
 
         self.stats.hot_spans = self.hot_wal.hot_index_len().await as u64;
 

@@ -377,12 +377,14 @@ pub async fn apply_retention(
     // 3. Delete what the manifest no longer references (segment objects and
     //    index entries through the journal, then blobs).
     journal.committed().await?;
+    // Blobs that a span not flushed yet pins stay (its segment will
+    // reference the hot copy); the GC handles them once unpinned.
     for (src, _) in &blob_moves {
-        delete_if_exists(&*storage, src).await?;
+        delete_blob_unless_pinned(&*storage, src, None).await?;
     }
     for key in &blob_deletes {
-        delete_if_exists(&*storage, key).await?;
-        delete_if_exists(&*storage, &archive_key(key)).await?;
+        delete_blob_unless_pinned(&*storage, key, None).await?;
+        delete_blob_unless_pinned(&*storage, &archive_key(key), None).await?;
     }
 
     with_blob_gc(storage, manifest, config, now, dry_run, report).await
@@ -511,6 +513,11 @@ pub async fn delete_project(
     for prefix in [
         project_segment_prefix(project),
         project_blob_prefix(project),
+        format!(
+            "{}{}",
+            crate::blobs::PIN_PREFIX,
+            project_blob_prefix(project)
+        ),
     ] {
         prefix_objects.extend(storage.list(&prefix).await?);
         prefix_objects.extend(
@@ -634,6 +641,12 @@ pub struct BlobGcReport {
     pub referenced: usize,
     /// Unreferenced but younger than the grace period (or of unknown age).
     pub kept_young: usize,
+    /// Unreferenced by segments but pinned by spans not flushed yet.
+    pub kept_pinned: usize,
+    /// Deleted, then put back because a span pinned it during the deletion.
+    pub restored: usize,
+    /// Deleted blobs dropped from the GC trash after the grace period.
+    pub trash_purged: usize,
     /// One `DeleteBlob` record per deleted object.
     pub entries: Vec<RetentionAuditEntry>,
 }
@@ -646,18 +659,26 @@ fn blob_dir(key: &str) -> Option<&str> {
     Some(&hot[..crate::blobs::BLOB_PREFIX.len() + end + 1])
 }
 
+/// Where [`gc_blobs`] moves a blob it deletes, until the next run purges it
+/// (see [`delete_blob_unless_pinned`]).
+pub const GC_TRASH_PREFIX: &str = "_gc/trash/";
+
 /// Mark-and-sweep garbage collection of media blobs, one project at a time.
 ///
-/// Mark: the blob keys referenced by every live segment (hot and archive
-/// tiers) of the project. Sweep: every object under the project's hot and
-/// archived blob prefixes that no live segment references and that was
-/// written more than `grace` ago is deleted. The grace period protects blobs
-/// uploaded for spans that are not flushed into a segment yet (re-storing an
-/// existing blob refreshes it, see [`crate::blobs::BLOB_REFRESH_AGE`]).
-/// Objects whose age the backend cannot tell are never deleted.
+/// 1. List the pins of the project's blobs (spans not flushed yet, see
+///    [`crate::blobs`]), *then* load the newest manifest. A pin is removed
+///    only after its segment is committed, so every blob of an unflushed or
+///    just-flushed span is either pinned in the listing or referenced by the
+///    manifest read after it.
+/// 2. Mark: the blob keys referenced by every live segment (hot and archive
+///    tiers) of the project.
+/// 3. Sweep: an object under the project's hot or archived blob prefix that is
+///    neither referenced nor pinned and was written more than `grace` ago is
+///    deleted with [`delete_blob_unless_pinned`], which handles spans that
+///    pin the blob while the sweep runs.
 ///
-/// Blob directories of projects without any live segment (e.g. all data
-/// expired) are swept too: nothing references their blobs.
+/// Objects whose age the backend cannot tell are never deleted. Blob
+/// directories of projects without any live segment are swept too.
 pub async fn gc_blobs(
     storage: Arc<dyn ObjectStorage>,
     manifest: &ManifestManager,
@@ -677,25 +698,15 @@ pub async fn gc_blobs(
         ..Default::default()
     };
 
-    // Blob directories to sweep, with the project names that map to them.
-    let entries: Vec<SegmentEntry> = manifest.current().await.segments().to_vec();
-    let mut dirs: BTreeSet<String> = BTreeSet::new();
-    let mut names: HashMap<String, BTreeSet<String>> = HashMap::new();
-    for entry in &entries {
-        for p in &entry.projects {
-            names
-                .entry(project_blob_prefix(p))
-                .or_default()
-                .insert(p.clone());
-        }
+    if !options.dry_run {
+        report.trash_purged = purge_gc_trash(&*storage, options).await?;
     }
+
+    // Blob directories to sweep.
+    let mut dirs: BTreeSet<String> = BTreeSet::new();
     match &options.project {
         Some(project) => {
             dirs.insert(project_blob_prefix(project));
-            names
-                .entry(project_blob_prefix(project))
-                .or_default()
-                .insert(project.clone());
         }
         None => {
             for prefix in [
@@ -711,8 +722,35 @@ pub async fn gc_blobs(
         }
     }
 
+    // Pins first, then the manifest (see above).
+    let mut pins: HashMap<String, HashSet<String>> = HashMap::new();
+    for dir in &dirs {
+        pins.insert(
+            dir.clone(),
+            crate::blobs::pinned_blobs(&*storage, dir).await?,
+        );
+    }
+    manifest.reload().await?;
+    let entries: Vec<SegmentEntry> = manifest.current().await.segments().to_vec();
+    let mut names: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for entry in &entries {
+        for p in &entry.projects {
+            names
+                .entry(project_blob_prefix(p))
+                .or_default()
+                .insert(p.clone());
+        }
+    }
+    if let Some(project) = &options.project {
+        names
+            .entry(project_blob_prefix(project))
+            .or_default()
+            .insert(project.clone());
+    }
+
     for dir in dirs {
         let projects = names.get(&dir).cloned().unwrap_or_default();
+        let pinned = pins.remove(&dir).unwrap_or_default();
         // Mark: references from every live segment of the project.
         let mut referenced: HashSet<String> = HashSet::new();
         for entry in entries
@@ -740,24 +778,39 @@ pub async fn gc_blobs(
         objects.sort();
         for key in objects {
             report.examined += 1;
-            let hot_key = key.strip_prefix(ARCHIVE_PREFIX).unwrap_or(&key);
-            if referenced.contains(hot_key) {
+            let hot_key = key.strip_prefix(ARCHIVE_PREFIX).unwrap_or(&key).to_string();
+            if referenced.contains(&hot_key) {
                 report.referenced += 1;
                 continue;
             }
-            let age = match storage.last_modified(&key).await {
-                Ok(Some(at)) => options.now - at,
-                Ok(None) => {
+            if pinned.contains(&hot_key) {
+                report.kept_pinned += 1;
+                continue;
+            }
+            let age = match blob_age(&*storage, &key, options.now).await? {
+                Some(age) if age >= options.grace => age,
+                Some(_) | None => {
                     report.kept_young += 1;
                     continue;
                 }
-                // Deleted meanwhile.
-                Err(Error::SegmentNotFound { .. }) => continue,
-                Err(e) => return Err(e),
             };
-            if age < options.grace {
-                report.kept_young += 1;
-                continue;
+            if !options.dry_run {
+                let min_age = Some((options.grace, options.now));
+                match delete_blob_unless_pinned(&*storage, &key, min_age).await? {
+                    BlobDeletion::Deleted => {}
+                    BlobDeletion::Pinned => {
+                        report.kept_pinned += 1;
+                        continue;
+                    }
+                    BlobDeletion::Young => {
+                        report.kept_young += 1;
+                        continue;
+                    }
+                    BlobDeletion::Restored => {
+                        report.restored += 1;
+                        continue;
+                    }
+                }
             }
             report.entries.push(RetentionAuditEntry {
                 action: RetentionAction::DeleteBlob,
@@ -766,17 +819,97 @@ pub async fn gc_blobs(
                 key: key.clone(),
                 dest_key: None,
                 reason: format!(
-                    "unreferenced by any live segment, age {}h >= grace {}h",
+                    "unreferenced by any live segment and not pinned, age {}h >= grace {}h",
                     age.num_hours(),
                     options.grace.num_hours()
                 ),
             });
-            if !options.dry_run {
-                delete_if_exists(&*storage, &key).await?;
-            }
         }
     }
     Ok(report)
+}
+
+/// Age of an object, `None` if unknown or gone.
+async fn blob_age(
+    storage: &dyn ObjectStorage,
+    key: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<chrono::Duration>> {
+    match storage.last_modified(key).await {
+        Ok(Some(at)) => Ok(Some(now - at)),
+        Ok(None) | Err(Error::SegmentNotFound { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Outcome of [`delete_blob_unless_pinned`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum BlobDeletion {
+    Deleted,
+    /// A span pins it: kept.
+    Pinned,
+    /// Rewritten (or of unknown age) since the sweep looked: kept.
+    Young,
+    /// A span pinned it while it was being deleted: put back.
+    Restored,
+}
+
+/// Delete one blob object unless a span pins it, safely against spans that
+/// pin it concurrently.
+///
+/// Uploads pin a blob *before* they check for or write it. So: check the
+/// pin and the age again, move the blob to [`GC_TRASH_PREFIX`], then check
+/// the pin once more. A pin that appeared after the first check may belong
+/// to an upload that found the blob present and skipped writing it; in that
+/// case the blob is put back from the trash. An upload that runs after the
+/// deletion finds the blob missing and writes it itself. The trash is purged
+/// after the grace period by later runs.
+///
+/// With `min_age = Some((grace, now))` the blob must also still be older
+/// than `grace` (it may have been rewritten since the caller looked).
+pub async fn delete_blob_unless_pinned(
+    storage: &dyn ObjectStorage,
+    key: &str,
+    min_age: Option<(chrono::Duration, DateTime<Utc>)>,
+) -> Result<BlobDeletion> {
+    let hot_key = key.strip_prefix(ARCHIVE_PREFIX).unwrap_or(key);
+    if crate::blobs::is_pinned(storage, hot_key).await? {
+        return Ok(BlobDeletion::Pinned);
+    }
+    if let Some((grace, now)) = min_age {
+        match blob_age(storage, key, Utc::now().max(now)).await? {
+            Some(age) if age >= grace => {}
+            _ => return Ok(BlobDeletion::Young),
+        }
+    }
+    let trash = format!("{}{}", GC_TRASH_PREFIX, key);
+    match storage.copy(key, &trash).await {
+        Ok(()) => {}
+        Err(Error::SegmentNotFound { .. }) => return Ok(BlobDeletion::Deleted),
+        Err(e) => return Err(e),
+    }
+    delete_if_exists(storage, key).await?;
+    if crate::blobs::is_pinned(storage, hot_key).await? {
+        let data = storage.get(&trash).await?;
+        storage.put_if_absent(key, data).await?;
+        delete_if_exists(storage, &trash).await?;
+        return Ok(BlobDeletion::Restored);
+    }
+    Ok(BlobDeletion::Deleted)
+}
+
+/// Drop GC trash entries older than the grace period. Returns the count.
+async fn purge_gc_trash(storage: &dyn ObjectStorage, options: &BlobGcOptions) -> Result<usize> {
+    let mut purged = 0;
+    for key in storage.list(GC_TRASH_PREFIX).await? {
+        if let Some(age) = blob_age(storage, &key, options.now).await? {
+            if age >= options.grace {
+                delete_if_exists(storage, &key).await?;
+                purged += 1;
+            }
+        }
+    }
+    Ok(purged)
 }
 
 #[cfg(test)]
@@ -1311,6 +1444,108 @@ mod gc_tests {
             .unwrap();
         assert_eq!(later.entries.len(), 1);
         assert!(!f.storage.exists(&f.unflushed).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn pinned_blob_is_kept_however_old() {
+        let f = fixture().await;
+        let span = span_with_blob("a", &f.old_orphan);
+        crate::blobs::pin_blob(&*f.storage, &f.old_orphan, &span)
+            .await
+            .unwrap();
+        let far_future = BlobGcOptions {
+            now: Utc::now() + Duration::days(365),
+            ..Default::default()
+        };
+        let report = gc_blobs(f.storage.clone(), &f.manifest, &far_future)
+            .await
+            .unwrap();
+        assert!(f.storage.exists(&f.old_orphan).await.unwrap());
+        assert!(report.entries.iter().all(|e| e.key != f.old_orphan));
+        assert!(report.kept_pinned >= 1);
+
+        // Released after its flush: collected by the next run.
+        crate::blobs::unpin_spans(&*f.storage, &[span])
+            .await
+            .unwrap();
+        gc_blobs(f.storage.clone(), &f.manifest, &far_future)
+            .await
+            .unwrap();
+        assert!(!f.storage.exists(&f.old_orphan).await.unwrap());
+    }
+
+    /// Storage that pins a blob for a new span the moment GC deletes it, as
+    /// an upload racing with the sweep would (pin written, blob found present
+    /// and not rewritten).
+    struct PinDuringDelete {
+        inner: Arc<MemoryBackend>,
+        blob: String,
+    }
+
+    #[async_trait::async_trait]
+    impl ObjectStorage for PinDuringDelete {
+        async fn put(&self, key: &str, data: Bytes) -> Result<()> {
+            self.inner.put(key, data).await
+        }
+        async fn put_if_absent(&self, key: &str, data: Bytes) -> Result<bool> {
+            self.inner.put_if_absent(key, data).await
+        }
+        async fn get(&self, key: &str) -> Result<Bytes> {
+            self.inner.get(key).await
+        }
+        async fn delete(&self, key: &str) -> Result<()> {
+            self.inner.delete(key).await?;
+            if key == self.blob {
+                let span = span_with_blob("a", &self.blob);
+                crate::blobs::pin_blob(&*self.inner, &self.blob, &span).await?;
+            }
+            Ok(())
+        }
+        async fn list(&self, prefix: &str) -> Result<Vec<String>> {
+            self.inner.list(prefix).await
+        }
+        async fn exists(&self, key: &str) -> Result<bool> {
+            self.inner.exists(key).await
+        }
+        async fn last_modified(&self, key: &str) -> Result<Option<DateTime<Utc>>> {
+            self.inner.last_modified(key).await
+        }
+    }
+
+    #[tokio::test]
+    async fn blob_pinned_during_deletion_is_restored() {
+        let f = fixture().await;
+        let racing: Arc<dyn ObjectStorage> = Arc::new(PinDuringDelete {
+            inner: f.memory.clone(),
+            blob: f.old_orphan.clone(),
+        });
+        let report = gc_blobs(racing.clone(), &f.manifest, &BlobGcOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(report.restored, 1);
+        assert!(report.entries.iter().all(|e| e.key != f.old_orphan));
+        assert_eq!(
+            f.storage.get(&f.old_orphan).await.unwrap(),
+            Bytes::from_static(b"orphan")
+        );
+        // Really deleted blobs wait in the trash; a run after the grace
+        // period purges them.
+        let trashed = f.storage.list(GC_TRASH_PREFIX).await.unwrap();
+        assert!(!trashed.is_empty());
+        let later = gc_blobs(
+            f.storage.clone(),
+            &f.manifest,
+            &BlobGcOptions {
+                now: Utc::now() + Duration::days(2),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(later.trash_purged, trashed.len());
+        for key in trashed {
+            assert!(!f.storage.exists(&key).await.unwrap());
+        }
     }
 
     #[tokio::test]
