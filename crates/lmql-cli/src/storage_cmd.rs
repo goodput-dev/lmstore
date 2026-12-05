@@ -1,16 +1,60 @@
 //! `lmql storage ...` maintenance commands: verify, migrate, retention, blob
-//! GC, index repair and project deletion. They operate on a local data directory (the layout the
-//! server uses with `LocalFsBackend`) and must run while the server is
-//! stopped: the persistent indexes under `{data_dir}/indexes` are sled
-//! databases that only one process can open.
+//! GC, index repair and backfill, compaction and project deletion.
+//!
+//! When a server is reachable (`--server`, `LMQL_SERVER`, default
+//! `http://localhost:8080`) the command runs inside it through its admin API
+//! (`POST /admin/storage/maintenance`), authenticated with `--api-key` /
+//! `LMQL_API_KEY`: the server holds the sled indexes the operations update.
+//! Otherwise the command opens the data directory directly, which works only
+//! if no server holds its indexes; if one does but cannot be reached, the
+//! command stops with an error instead of guessing. Mutating operations take
+//! the maintenance lease either way, so they never overlap with a server's
+//! scheduled maintenance or another CLI.
 
 use clap::{Args, Subcommand};
+use lmql_index::maintenance::{Maintenance, MaintenanceOp, MaintenanceOutcome};
 use lmql_index::IndexSet;
-use lmql_storage::lifecycle::{self, SegmentLifecycleHook};
-use lmql_storage::retention::{self, RetentionAction, RetentionConfig};
-use lmql_storage::{LocalFsBackend, ManifestManager, NoopHook, ObjectStorage, StorageTier};
+use lmql_storage::lifecycle;
+use lmql_storage::retention::{RetentionAction, RetentionConfig};
+use lmql_storage::{LocalFsBackend, ObjectStorage, StorageTier};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// How to reach a running server.
+#[derive(Args, Clone, Debug)]
+pub struct RemoteArgs {
+    /// Server whose admin API runs the command when it is reachable
+    #[arg(
+        long,
+        global = true,
+        env = "LMQL_SERVER",
+        default_value = "http://localhost:8080"
+    )]
+    pub server: String,
+
+    /// API key for the server's admin API
+    #[arg(long, global = true, env = "LMQL_API_KEY", hide_env_values = true)]
+    pub api_key: Option<String>,
+
+    /// Do not contact a server; open the data directory directly
+    #[arg(long, global = true)]
+    pub offline: bool,
+}
+
+#[derive(Args)]
+pub struct BackfillArgs {
+    /// Data directory
+    #[arg(long, short = 'd')]
+    pub data_dir: Option<PathBuf>,
+
+    /// Index at most this many segments
+    #[arg(long)]
+    pub max_segments: Option<usize>,
+
+    /// Only count the segments that need indexing
+    #[arg(long)]
+    pub dry_run: bool,
+}
 
 #[derive(Args)]
 pub struct RetentionArgs {
@@ -82,50 +126,147 @@ pub enum RetentionCommands {
     Apply(RetentionArgs),
 }
 
-async fn open_store(data_dir: &Path) -> anyhow::Result<(Arc<dyn ObjectStorage>, ManifestManager)> {
+/// Where a command runs.
+pub struct Target {
+    pub data_dir: PathBuf,
+    /// `--data-dir` was given (so a server must be using the same directory).
+    pub explicit_dir: bool,
+    pub remote: RemoteArgs,
+}
+
+enum Route {
+    Server(reqwest::Client),
+    Direct,
+}
+
+fn client(remote: &RemoteArgs) -> anyhow::Result<reqwest::Client> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Some(key) = &remote.api_key {
+        headers.insert(
+            reqwest::header::AUTHORIZATION,
+            format!("Bearer {}", key).parse()?,
+        );
+    }
+    Ok(reqwest::Client::builder()
+        .default_headers(headers)
+        .connect_timeout(std::time::Duration::from_secs(2))
+        .build()?)
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Decide whether the command goes through a running server.
+async fn route(target: &Target) -> anyhow::Result<Route> {
+    if target.remote.offline {
+        return Ok(Route::Direct);
+    }
+    let client = client(&target.remote)?;
+    let base = target.remote.server.trim_end_matches('/');
+    let reachable = client
+        .get(format!("{}/health", base))
+        .timeout(std::time::Duration::from_secs(3))
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success());
+    if !reachable {
+        return Ok(Route::Direct);
+    }
+    if target.explicit_dir {
+        // Only use the server if it serves the directory asked for.
+        let response = client.get(format!("{}/admin/config", base)).send().await?;
+        check_auth(&response, base)?;
+        let config: serde_json::Value = response.error_for_status()?.json().await?;
+        let served = config["storage"]["data_dir"].as_str().unwrap_or_default();
+        if !same_dir(Path::new(served), &target.data_dir) {
+            eprintln!(
+                "note: the server at {} uses {}, not {}; opening the directory directly",
+                base,
+                served,
+                target.data_dir.display()
+            );
+            return Ok(Route::Direct);
+        }
+    }
+    Ok(Route::Server(client))
+}
+
+fn check_auth(response: &reqwest::Response, base: &str) -> anyhow::Result<()> {
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        anyhow::bail!(
+            "the server at {} rejected the request: pass its API key with --api-key or LMQL_API_KEY",
+            base
+        );
+    }
+    Ok(())
+}
+
+/// Run `op` through the server if one is reachable, else directly.
+pub async fn execute(op: MaintenanceOp, target: &Target) -> anyhow::Result<MaintenanceOutcome> {
+    match route(target).await? {
+        Route::Server(client) => {
+            let base = target.remote.server.trim_end_matches('/');
+            eprintln!("(running through the server at {})", base);
+            let response = client
+                .post(format!("{}/admin/storage/maintenance", base))
+                .json(&op)
+                .send()
+                .await?;
+            check_auth(&response, base)?;
+            let status = response.status();
+            if !status.is_success() {
+                let body: serde_json::Value = response.json().await.unwrap_or_default();
+                let details = body["details"]
+                    .as_str()
+                    .or(body["error"].as_str())
+                    .unwrap_or("no details")
+                    .to_string();
+                anyhow::bail!("server refused the operation ({}): {}", status, details);
+            }
+            Ok(response.json().await?)
+        }
+        Route::Direct => execute_direct(op, &target.data_dir).await,
+    }
+}
+
+async fn execute_direct(op: MaintenanceOp, data_dir: &Path) -> anyhow::Result<MaintenanceOutcome> {
     if !data_dir.exists() {
         anyhow::bail!("Data directory not found: {}", data_dir.display());
     }
+    let indexes = match IndexSet::open_persistent(data_dir) {
+        Ok(set) => set,
+        // Read-only work does not need the indexes.
+        Err(_) if !op.mutates() => IndexSet::default(),
+        Err(e) => anyhow::bail!(
+            "a running server holds the indexes under {}/indexes ({}), but no server answered; \
+             make it reachable with --server/LMQL_SERVER (and --api-key), or stop it",
+            data_dir.display(),
+            e
+        ),
+    };
     let storage: Arc<dyn ObjectStorage> = Arc::new(LocalFsBackend::new(data_dir).await?);
-    let manifest = ManifestManager::new(storage.clone()).await?;
-    Ok((storage, manifest))
+    let holder = format!("cli:{}:{}", hostname_or_unknown(), std::process::id());
+    let mut maintenance = Maintenance::new(storage, indexes, holder);
+    // No server uses this directory (its indexes opened), so no journal can
+    // belong to an operation still in flight.
+    maintenance.journal_min_age = chrono::Duration::zero();
+    Ok(maintenance.run(op).await?)
 }
 
-/// Persistent indexes for a mutating command (none for a dry run).
-struct Indexes(Option<IndexSet>);
+fn hostname_or_unknown() -> String {
+    std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".into())
+}
 
-impl Indexes {
-    fn open(data_dir: &Path, dry_run: bool) -> anyhow::Result<Self> {
-        if dry_run {
-            return Ok(Indexes(None));
-        }
-        match IndexSet::open_persistent(data_dir) {
-            Ok(set) => Ok(Indexes(Some(set))),
-            Err(e) => anyhow::bail!(
-                "cannot open indexes under {}/indexes ({}). Stop the server first.",
-                data_dir.display(),
-                e
-            ),
-        }
-    }
-
-    fn hook(&self) -> &dyn SegmentLifecycleHook {
-        match &self.0 {
-            Some(set) => set,
-            None => &NoopHook,
-        }
-    }
-
-    fn flush(&self) -> anyhow::Result<()> {
-        if let Some(set) = &self.0 {
-            set.flush()?;
-        }
-        Ok(())
-    }
+fn unexpected(outcome: MaintenanceOutcome) -> anyhow::Error {
+    anyhow::anyhow!("unexpected response: {:?}", outcome)
 }
 
 /// `lmql storage verify`
-pub async fn verify(data_dir: &Path, segment: Option<&str>) -> anyhow::Result<()> {
+pub async fn verify(target: &Target, segment: Option<&str>) -> anyhow::Result<()> {
     // A path to a segment file is verified directly, without a manifest.
     if let Some(path) = segment.map(Path::new).filter(|p| p.is_file()) {
         let data = std::fs::read(path)?;
@@ -137,8 +278,13 @@ pub async fn verify(data_dir: &Path, segment: Option<&str>) -> anyhow::Result<()
         return Ok(());
     }
 
-    let (storage, manifest) = open_store(data_dir).await?;
-    let report = lifecycle::verify_segments(&*storage, &manifest, segment).await?;
+    let op = MaintenanceOp::Verify {
+        segment: segment.map(str::to_string),
+    };
+    let report = match execute(op, target).await? {
+        MaintenanceOutcome::Verify(r) => r,
+        other => return Err(unexpected(other)),
+    };
     if report.checked() == 0 {
         println!("No segments matched.");
         return Ok(());
@@ -176,12 +322,11 @@ fn print_check(check: &lifecycle::SegmentCheck) {
 }
 
 /// `lmql storage migrate`
-pub async fn migrate(data_dir: &Path, dry_run: bool) -> anyhow::Result<()> {
-    let (storage, manifest) = open_store(data_dir).await?;
-    let indexes = Indexes::open(data_dir, dry_run)?;
-    let report =
-        lifecycle::migrate_legacy_segments(storage, &manifest, dry_run, indexes.hook()).await?;
-    indexes.flush()?;
+pub async fn migrate(target: &Target, dry_run: bool) -> anyhow::Result<()> {
+    let report = match execute(MaintenanceOp::Migrate { dry_run }, target).await? {
+        MaintenanceOutcome::Migrate(r) => r,
+        other => return Err(unexpected(other)),
+    };
 
     if report.migrated.is_empty() && report.failed.is_empty() {
         println!("No legacy (v1) segments found; nothing to migrate.");
@@ -225,7 +370,7 @@ pub async fn migrate(data_dir: &Path, dry_run: bool) -> anyhow::Result<()> {
 }
 
 /// `lmql storage retention apply`
-pub async fn retention_apply(args: RetentionArgs, data_dir: &Path) -> anyhow::Result<()> {
+pub async fn retention_apply(args: RetentionArgs, target: &Target) -> anyhow::Result<()> {
     let mut config: RetentionConfig = match &args.policy {
         Some(path) => serde_json::from_slice(&std::fs::read(path)?)?,
         None => RetentionConfig::default(),
@@ -246,18 +391,14 @@ pub async fn retention_apply(args: RetentionArgs, data_dir: &Path) -> anyhow::Re
         config.blob_gc_grace_hours = args.blob_gc_grace_hours;
     }
 
-    let (storage, manifest) = open_store(data_dir).await?;
-    let indexes = Indexes::open(data_dir, args.dry_run)?;
-    let report = retention::apply_retention(
-        storage,
-        &manifest,
-        &config,
-        chrono::Utc::now(),
-        args.dry_run,
-        indexes.hook(),
-    )
-    .await?;
-    indexes.flush()?;
+    let op = MaintenanceOp::Retention {
+        config,
+        dry_run: args.dry_run,
+    };
+    let report = match execute(op, target).await? {
+        MaintenanceOutcome::Retention(r) => r,
+        other => return Err(unexpected(other)),
+    };
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -291,18 +432,17 @@ pub async fn retention_apply(args: RetentionArgs, data_dir: &Path) -> anyhow::Re
 }
 
 /// `lmql storage gc-blobs`
-pub async fn gc_blobs(args: GcBlobsArgs, data_dir: &Path) -> anyhow::Result<()> {
-    let (storage, manifest) = open_store(data_dir).await?;
-    let options = retention::BlobGcOptions {
-        grace: args
-            .grace_hours
-            .map(|h| chrono::Duration::hours(h as i64))
-            .unwrap_or(retention::DEFAULT_BLOB_GC_GRACE),
+pub async fn gc_blobs(args: GcBlobsArgs, target: &Target) -> anyhow::Result<()> {
+    let grace_hours = args.grace_hours.unwrap_or(24);
+    let op = MaintenanceOp::GcBlobs {
+        grace_hours: Some(grace_hours),
         project: args.project.clone(),
         dry_run: args.dry_run,
-        now: chrono::Utc::now(),
     };
-    let report = retention::gc_blobs(storage, &manifest, &options).await?;
+    let report = match execute(op, target).await? {
+        MaintenanceOutcome::GcBlobs(r) => r,
+        other => return Err(unexpected(other)),
+    };
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
@@ -316,36 +456,39 @@ pub async fn gc_blobs(args: GcBlobsArgs, data_dir: &Path) -> anyhow::Result<()> 
         );
     }
     println!(
-        "\n{}{} blob(s) examined: {} referenced, {} younger than {}h (kept), {} {}",
+        "\n{}{} blob(s) examined: {} referenced, {} pinned by unflushed spans, {} younger than {}h (kept), {} {}",
         if args.dry_run { "[dry run] " } else { "" },
         report.examined,
         report.referenced,
+        report.kept_pinned,
         report.kept_young,
-        options.grace.num_hours(),
+        grace_hours,
         report.entries.len(),
         if args.dry_run { "to delete" } else { "deleted" },
     );
+    if report.restored > 0 {
+        println!(
+            "{} blob(s) were pinned while being deleted and were put back",
+            report.restored
+        );
+    }
     Ok(())
 }
 
 /// `lmql storage repair-indexes`
-pub async fn repair_indexes(data_dir: &Path) -> anyhow::Result<()> {
-    let (storage, manifest) = open_store(data_dir).await?;
-    let indexes = Indexes::open(data_dir, false)?;
-    // The server is stopped (the indexes opened), so no journal is in flight.
-    let report = lifecycle::recover_index_journal(
-        storage.as_ref(),
-        &manifest,
-        indexes.hook(),
-        chrono::Duration::zero(),
-    )
-    .await?;
-    indexes.flush()?;
+pub async fn repair_indexes(target: &Target) -> anyhow::Result<()> {
+    let report = match execute(MaintenanceOp::RepairIndexes, target).await? {
+        MaintenanceOutcome::RepairIndexes(r) => r,
+        other => return Err(unexpected(other)),
+    };
     for id in &report.completed {
         println!("  completed interrupted operation {}", id);
     }
     for id in &report.rolled_back {
         println!("  rolled back interrupted operation {}", id);
+    }
+    for id in &report.in_flight {
+        println!("  left recent operation {} (may still be running)", id);
     }
     println!(
         "\n{} operation(s) completed, {} rolled back",
@@ -355,13 +498,63 @@ pub async fn repair_indexes(data_dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `lmql storage backfill-trace-index`
+pub async fn backfill_trace_index(args: BackfillArgs, target: &Target) -> anyhow::Result<()> {
+    let op = MaintenanceOp::BackfillTraceIndex {
+        max_segments: args.max_segments,
+        dry_run: args.dry_run,
+    };
+    let report = match execute(op, target).await? {
+        MaintenanceOutcome::BackfillTraceIndex(r) => r,
+        other => return Err(unexpected(other)),
+    };
+    for (key, err) in &report.failed {
+        println!("  FAIL  {}: {}", key, err);
+    }
+    if args.dry_run {
+        println!(
+            "[dry run] {} segment(s) not covered by the trace index, {} covered",
+            report.remaining, report.already_covered
+        );
+    } else {
+        println!(
+            "Indexed {} segment(s) ({} spans); {} already covered, {} left",
+            report.segments_indexed, report.spans_indexed, report.already_covered, report.remaining
+        );
+    }
+    if !report.failed.is_empty() {
+        anyhow::bail!("{} segment(s) could not be read", report.failed.len());
+    }
+    Ok(())
+}
+
+/// `lmql storage compact`
+pub async fn compact(target: &Target) -> anyhow::Result<()> {
+    let stats = match execute(MaintenanceOp::Compact, target).await? {
+        MaintenanceOutcome::Compact(s) => s,
+        other => return Err(unexpected(other)),
+    };
+    println!(
+        "Compaction: {} task(s), {} segment(s) merged into {}, {} spans, {} bytes freed",
+        stats.tasks_completed,
+        stats.segments_merged,
+        stats.segments_created,
+        stats.spans_processed,
+        stats.bytes_freed
+    );
+    Ok(())
+}
+
 /// `lmql storage delete-project`
-pub async fn delete_project(data_dir: &Path, project: &str, dry_run: bool) -> anyhow::Result<()> {
-    let (storage, manifest) = open_store(data_dir).await?;
-    let indexes = Indexes::open(data_dir, dry_run)?;
-    let report =
-        retention::delete_project(storage, &manifest, project, dry_run, indexes.hook()).await?;
-    indexes.flush()?;
+pub async fn delete_project(target: &Target, project: &str, dry_run: bool) -> anyhow::Result<()> {
+    let op = MaintenanceOp::DeleteProject {
+        project: project.to_string(),
+        dry_run,
+    };
+    let report = match execute(op, target).await? {
+        MaintenanceOutcome::DeleteProject(r) => r,
+        other => return Err(unexpected(other)),
+    };
 
     let prefix = if dry_run { "[dry run] would " } else { "" };
     for key in &report.objects_deleted {

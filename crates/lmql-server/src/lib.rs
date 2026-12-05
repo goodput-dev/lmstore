@@ -11,6 +11,7 @@
 
 pub mod api;
 pub mod drain;
+pub mod maintenance;
 pub mod middleware;
 pub mod scaling;
 pub mod state;
@@ -71,6 +72,9 @@ impl Server {
             }
         };
 
+        // Scheduled storage maintenance (lease-coordinated across replicas).
+        let maintenance_handle = self.start_maintenance(&state).await;
+
         // Recover from WAL if needed (only for local mode with ingest)
         if node_mode != NodeMode::QueryOnly {
             let state_guard = state.read().await;
@@ -111,12 +115,31 @@ impl Server {
         }
 
         // Cleanup
+        if let Some(handle) = maintenance_handle {
+            handle.abort();
+        }
         if let Some(handles) = grpc_handle {
             handles.0.abort();
             handles.1.abort();
         }
 
         Ok(())
+    }
+
+    /// Start the maintenance schedule, if enabled.
+    async fn start_maintenance(
+        &self,
+        state: &Arc<RwLock<ServerState>>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        if !self.config.maintenance.enabled {
+            info!("Scheduled storage maintenance disabled");
+            return None;
+        }
+        info!(
+            interval_secs = self.config.maintenance.interval.as_secs(),
+            "Scheduled storage maintenance enabled"
+        );
+        Some(state.read().await.maintenance.spawn_schedule())
     }
 
     /// Start the OTLP gRPC receiver and pipeline consumer
@@ -229,7 +252,11 @@ impl Server {
     /// Start the HTTP server
     async fn start_http_server(&self, state: &Arc<RwLock<ServerState>>) -> Result<()> {
         // Build HTTP router
-        let app = api::router(state.clone());
+        let app = api::router_with_config(
+            state.clone(),
+            middleware::RateLimitConfig::default(),
+            self.config.auth.clone(),
+        );
 
         // Parse HTTP address
         let http_addr: SocketAddr = self
@@ -304,6 +331,9 @@ impl Server {
             }
         };
 
+        // Scheduled storage maintenance (lease-coordinated across replicas).
+        let maintenance_handle = self.start_maintenance(&state).await;
+
         // Recover from WAL if needed (only for local mode with ingest)
         if node_mode != NodeMode::QueryOnly {
             let state_guard = state.read().await;
@@ -355,6 +385,10 @@ impl Server {
 
             // Graceful shutdown
             self.graceful_shutdown(&state).await;
+        }
+
+        if let Some(handle) = maintenance_handle {
+            handle.abort();
         }
 
         // Wait for background tasks to complete
@@ -485,7 +519,11 @@ impl Server {
         shutdown_tx: tokio::sync::broadcast::Sender<()>,
     ) -> Result<()> {
         // Build HTTP router
-        let app = api::router(state.clone());
+        let app = api::router_with_config(
+            state.clone(),
+            middleware::RateLimitConfig::default(),
+            self.config.auth.clone(),
+        );
 
         // Parse HTTP address
         let http_addr: SocketAddr = self

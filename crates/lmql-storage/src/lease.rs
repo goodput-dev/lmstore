@@ -231,7 +231,7 @@ impl Lease {
     }
 
     /// Give the lease up so others can take it at once.
-    pub async fn release(self) -> Result<()> {
+    pub async fn release(&self) -> Result<()> {
         let current = self.record();
         if current.released {
             return Ok(());
@@ -242,8 +242,21 @@ impl Lease {
             released: true,
             ..current
         };
-        // Losing this race means someone already took over: nothing to do.
-        write_generation(&*self.storage, &self.name, &next).await?;
+        self.state.lock().unwrap().released = true;
+        let mut next = next;
+        // A renewal still in flight may have taken the generation: release
+        // on top of it. Losing to another holder means nothing to release.
+        for _ in 0..4 {
+            if write_generation(&*self.storage, &self.name, &next).await? {
+                return Ok(());
+            }
+            match current_record(&*self.storage, &self.name).await? {
+                Some(r) if r.holder == self.holder && !r.released => {
+                    next.generation = r.generation + 1;
+                }
+                _ => return Ok(()),
+            }
+        }
         Ok(())
     }
 

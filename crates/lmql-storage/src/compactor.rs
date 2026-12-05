@@ -19,7 +19,7 @@ use crate::segment::{Segment, SegmentId};
 use crate::segment_merger::{MergeStats, SegmentMerger};
 
 /// Statistics from a compaction run
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CompactionStats {
     /// Number of compaction tasks identified
     pub tasks_identified: usize,
@@ -334,6 +334,18 @@ impl Compactor {
     /// Identifies tasks and executes them one by one.
     #[instrument(skip(self))]
     pub async fn run(&self) -> Result<CompactionStats> {
+        self.run_while(&|| true).await
+    }
+
+    /// Like [`Self::run`], but checks `keep_going` before each task (for
+    /// example that a maintenance lease is still held) and stops early when
+    /// it returns `false`.
+    pub async fn run_while(
+        &self,
+        keep_going: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<CompactionStats> {
+        // Plan against the newest manifest (other writers may have committed).
+        self.manifest.reload().await?;
         // Finish or undo operations of a compactor that crashed mid-commit.
         let recovered = recover_index_journal(
             self.storage.as_ref(),
@@ -366,6 +378,10 @@ impl Compactor {
         };
 
         for task in tasks {
+            if !keep_going() {
+                tracing::info!("compaction stopped early");
+                break;
+            }
             let source_size: usize = task.source_segments.iter().map(|s| s.size_bytes).sum();
             let source_count = task.source_segments.len();
 

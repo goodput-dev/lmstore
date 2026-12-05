@@ -56,9 +56,15 @@ enum Commands {
     },
 
     /// Storage operations
+    ///
+    /// Maintenance commands run through a running server's admin API when
+    /// one is reachable, otherwise directly on the data directory.
     Storage {
         #[command(subcommand)]
         command: StorageCommands,
+
+        #[command(flatten)]
+        remote: storage_cmd::RemoteArgs,
     },
 
     /// Index operations
@@ -123,8 +129,19 @@ enum StorageCommands {
     GcBlobs(storage_cmd::GcBlobsArgs),
 
     /// Finish or undo segment operations interrupted by a crash, so the
-    /// indexes match the manifest again (run with the server stopped)
+    /// indexes match the manifest again
     RepairIndexes {
+        /// Data directory
+        #[arg(long, short = 'd')]
+        data_dir: Option<PathBuf>,
+    },
+
+    /// Index segments the trace index does not cover yet (written before
+    /// coverage was tracked), so trace lookups can skip them
+    BackfillTraceIndex(storage_cmd::BackfillArgs),
+
+    /// Merge small segments (the compaction policy of the default config)
+    Compact {
         /// Data directory
         #[arg(long, short = 'd')]
         data_dir: Option<PathBuf>,
@@ -1634,42 +1651,52 @@ async fn main() -> anyhow::Result<()> {
             }
         }
 
-        Commands::Storage { command } => match command {
-            StorageCommands::List { data_dir } => {
-                let data_dir = data_dir.unwrap_or_else(default_data_dir);
-                list_segments(&data_dir).await?;
-            }
-            StorageCommands::Verify { segment, data_dir } => {
-                let data_dir = data_dir.unwrap_or_else(default_data_dir);
-                storage_cmd::verify(&data_dir, segment.as_deref()).await?;
-            }
-            StorageCommands::Migrate { dry_run, data_dir } => {
-                let data_dir = data_dir.unwrap_or_else(default_data_dir);
-                storage_cmd::migrate(&data_dir, dry_run).await?;
-            }
-            StorageCommands::Retention { command } => match command {
-                storage_cmd::RetentionCommands::Apply(args) => {
-                    let data_dir = args.data_dir.clone().unwrap_or_else(default_data_dir);
-                    storage_cmd::retention_apply(args, &data_dir).await?;
+        Commands::Storage { command, remote } => {
+            let target = |data_dir: Option<PathBuf>| storage_cmd::Target {
+                explicit_dir: data_dir.is_some(),
+                data_dir: data_dir.unwrap_or_else(default_data_dir),
+                remote: remote.clone(),
+            };
+            match command {
+                StorageCommands::List { data_dir } => {
+                    let data_dir = data_dir.unwrap_or_else(default_data_dir);
+                    list_segments(&data_dir).await?;
                 }
-            },
-            StorageCommands::GcBlobs(args) => {
-                let data_dir = args.data_dir.clone().unwrap_or_else(default_data_dir);
-                storage_cmd::gc_blobs(args, &data_dir).await?;
+                StorageCommands::Verify { segment, data_dir } => {
+                    storage_cmd::verify(&target(data_dir), segment.as_deref()).await?;
+                }
+                StorageCommands::Migrate { dry_run, data_dir } => {
+                    storage_cmd::migrate(&target(data_dir), dry_run).await?;
+                }
+                StorageCommands::Retention { command } => match command {
+                    storage_cmd::RetentionCommands::Apply(args) => {
+                        let t = target(args.data_dir.clone());
+                        storage_cmd::retention_apply(args, &t).await?;
+                    }
+                },
+                StorageCommands::GcBlobs(args) => {
+                    let t = target(args.data_dir.clone());
+                    storage_cmd::gc_blobs(args, &t).await?;
+                }
+                StorageCommands::RepairIndexes { data_dir } => {
+                    storage_cmd::repair_indexes(&target(data_dir)).await?;
+                }
+                StorageCommands::BackfillTraceIndex(args) => {
+                    let t = target(args.data_dir.clone());
+                    storage_cmd::backfill_trace_index(args, &t).await?;
+                }
+                StorageCommands::Compact { data_dir } => {
+                    storage_cmd::compact(&target(data_dir)).await?;
+                }
+                StorageCommands::DeleteProject {
+                    project,
+                    dry_run,
+                    data_dir,
+                } => {
+                    storage_cmd::delete_project(&target(data_dir), &project, dry_run).await?;
+                }
             }
-            StorageCommands::RepairIndexes { data_dir } => {
-                let data_dir = data_dir.unwrap_or_else(default_data_dir);
-                storage_cmd::repair_indexes(&data_dir).await?;
-            }
-            StorageCommands::DeleteProject {
-                project,
-                dry_run,
-                data_dir,
-            } => {
-                let data_dir = data_dir.unwrap_or_else(default_data_dir);
-                storage_cmd::delete_project(&data_dir, &project, dry_run).await?;
-            }
-        },
+        }
 
         Commands::Index { command } => match command {
             IndexCommands::Lookup { trace_id } => {

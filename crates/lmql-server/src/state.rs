@@ -1,6 +1,7 @@
 //! Server state management
 
 use crate::drain::DrainManager;
+use crate::maintenance::MaintenanceService;
 use lmql_core::{Config, Error, NodeMode, StorageBackend};
 use lmql_index::{PartitionIndex, TimeBucket, TraceIndex};
 use lmql_ingest::{
@@ -113,6 +114,8 @@ pub struct ServerState {
     pub start_time: Instant,
     /// Drain manager for graceful shutdown
     pub drain_manager: Arc<DrainManager>,
+    /// Storage maintenance (schedule and admin operations)
+    pub maintenance: Arc<MaintenanceService>,
 }
 
 impl ServerState {
@@ -172,8 +175,15 @@ impl ServerState {
 
         let executor = QueryExecutor::new(Arc::new(exec_ctx));
 
+        let maintenance = Arc::new(MaintenanceService::new(
+            config.clone(),
+            storage.clone(),
+            trace_index.clone(),
+            partition_index.clone(),
+        ));
         Ok(Self {
             config,
+            maintenance,
             storage,
             trace_index,
             partition_index,
@@ -214,8 +224,15 @@ impl ServerState {
         };
 
         // No executor needed for ingest-only mode
+        let maintenance = Arc::new(MaintenanceService::new(
+            config.clone(),
+            storage.clone(),
+            trace_index.clone(),
+            partition_index.clone(),
+        ));
         Ok(Self {
             config,
+            maintenance,
             storage,
             trace_index,
             partition_index,
@@ -267,8 +284,15 @@ impl ServerState {
 
         let executor = QueryExecutor::new(Arc::new(exec_ctx));
 
+        let maintenance = Arc::new(MaintenanceService::new(
+            config.clone(),
+            storage.clone(),
+            trace_index.clone(),
+            partition_index.clone(),
+        ));
         Ok(Self {
             config,
+            maintenance,
             storage,
             trace_index,
             partition_index,

@@ -18,6 +18,7 @@ async fn test_state() -> (Arc<RwLock<ServerState>>, TempDir) {
     let mut config = Config::default();
     config.storage.data_dir = temp.path().to_path_buf();
     config.ingest.max_batch_size = 2; // Small for testing
+    config.maintenance.lease_wait = std::time::Duration::from_millis(100);
 
     let state = ServerState::new(config).await.unwrap();
     (Arc::new(RwLock::new(state)), temp)
@@ -349,4 +350,166 @@ async fn test_query_with_limit() {
         .unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["rows"].as_array().unwrap().len(), 5);
+}
+
+// ============================================================================
+// Storage maintenance admin endpoints
+// ============================================================================
+
+async fn post_maintenance(
+    app: axum::Router,
+    body: serde_json::Value,
+    api_key: Option<&str>,
+) -> (StatusCode, serde_json::Value) {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/admin/storage/maintenance")
+        .header("content-type", "application/json");
+    if let Some(key) = api_key {
+        request = request.header("X-API-Key", key);
+    }
+    let response = app
+        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+#[tokio::test]
+async fn maintenance_endpoints_require_the_api_key() {
+    let (state, _temp) = test_state().await;
+    let auth = lmql_server::middleware::AuthConfig {
+        enabled: true,
+        api_keys: vec!["secret".into()],
+        ..Default::default()
+    };
+    let app = api::router_with_config(
+        state,
+        lmql_server::middleware::RateLimitConfig::default(),
+        auth,
+    );
+    let body = json!({"op": "verify"});
+    let (status, _) = post_maintenance(app.clone(), body.clone(), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = post_maintenance(app.clone(), body.clone(), Some("wrong")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, json) = post_maintenance(app, body, Some("secret")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["op"], "verify");
+}
+
+#[tokio::test]
+async fn maintenance_operations_run_in_the_server() {
+    let (state, _temp) = test_state().await;
+    ingest_test_spans(
+        &state,
+        (0..6)
+            .map(|i| Span::new(format!("op{}", i), "proj"))
+            .collect(),
+    )
+    .await;
+    let app = test_router(state.clone());
+
+    let (status, json) = post_maintenance(app.clone(), json!({"op": "verify"}), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let checks = json["report"]["checks"].as_array().unwrap();
+    assert!(!checks.is_empty());
+    assert!(checks.iter().all(|c| c["error"].is_null()));
+
+    // Segments flushed by the server are already covered by its trace index.
+    let (status, json) =
+        post_maintenance(app.clone(), json!({"op": "backfill-trace-index"}), None).await;
+    assert_eq!(status, StatusCode::OK, "{}", json);
+    assert_eq!(json["report"]["segments_indexed"], 0);
+    assert_eq!(
+        json["report"]["already_covered"].as_u64().unwrap() as usize,
+        checks.len()
+    );
+
+    let (status, json) = post_maintenance(
+        app.clone(),
+        json!({"op": "gc-blobs", "dry_run": true}),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", json);
+    assert_eq!(json["report"]["dry_run"], true);
+
+    // Another process holds the maintenance lease: mutating operations are
+    // refused with 409, the schedule skips its cycle.
+    let storage = state.read().await.storage.clone();
+    let _held = lmql_storage::lease::Lease::try_acquire(
+        storage,
+        lmql_storage::lease::MAINTENANCE_LEASE,
+        "other-replica",
+        chrono::Duration::minutes(5),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let (status, json) = post_maintenance(app.clone(), json!({"op": "repair-indexes"}), None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{}", json);
+    assert!(json["details"].as_str().unwrap().contains("other-replica"));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/storage/maintenance/cycle")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let cycle: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(cycle["skipped_lease_held_by"]
+        .as_str()
+        .unwrap()
+        .starts_with("other-replica"));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/admin/storage/maintenance")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let status: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status["lease"]["holder"], "other-replica");
+    assert!(status["last_cycle"].is_object());
+}
+
+#[tokio::test]
+async fn maintenance_schedule_runs_cycles() {
+    let (state, _temp) = test_state().await;
+    let service = state.read().await.maintenance.clone();
+    let handle = service.spawn_schedule();
+    let mut waited = 0;
+    while service.last_cycle().await.is_none() && waited < 50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    handle.abort();
+    let report = service.last_cycle().await.expect("a cycle ran");
+    assert!(report.skipped_lease_held_by.is_none());
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(report.journal.is_some());
+    assert!(report.blob_gc.is_some());
+    assert!(report.backfill.is_some());
 }

@@ -102,7 +102,7 @@ impl RetentionConfig {
 }
 
 /// What retention did (or would do) to one object.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RetentionAction {
     ArchiveSegment,
@@ -112,7 +112,7 @@ pub enum RetentionAction {
 }
 
 /// One audit record.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RetentionAuditEntry {
     pub action: RetentionAction,
     pub segment_id: Option<String>,
@@ -124,7 +124,7 @@ pub struct RetentionAuditEntry {
 }
 
 /// Result of [`apply_retention`].
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RetentionReport {
     pub dry_run: bool,
     pub now: Option<DateTime<Utc>>,
@@ -434,7 +434,7 @@ async fn delete_if_exists(storage: &dyn ObjectStorage, key: &str) -> Result<()> 
 type EncodedPart = (Segment, SegmentEntry, Vec<u8>);
 
 /// Result of [`delete_project`].
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ProjectDeletionReport {
     pub project: String,
     pub dry_run: bool,
@@ -630,7 +630,7 @@ impl Default for BlobGcOptions {
 }
 
 /// Result of [`gc_blobs`].
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct BlobGcReport {
     pub dry_run: bool,
     pub now: Option<DateTime<Utc>>,

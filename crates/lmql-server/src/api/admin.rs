@@ -36,6 +36,7 @@ pub fn admin_router() -> Router<Arc<RwLock<ServerState>>> {
         .route("/drain", post(drain_handler))
         .route("/scale-status", get(scale_status_handler))
         .route("/recommend", get(recommend_handler))
+        .nest("/storage", super::storage::storage_router())
 }
 
 // ============================================================================

@@ -48,7 +48,7 @@ impl SegmentLifecycleHook for NoopHook {}
 // ---------------------------------------------------------------------------
 
 /// Result of checking one segment.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SegmentCheck {
     pub storage_key: String,
     /// Detected on-disk format version (1 or 2), if the object was readable.
@@ -65,7 +65,7 @@ impl SegmentCheck {
 }
 
 /// Summary of [`verify_segments`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct VerifyReport {
     pub checks: Vec<SegmentCheck>,
 }
@@ -380,7 +380,7 @@ async fn undo_uncommitted(
 }
 
 /// What [`recover_index_journal`] did.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct JournalRecoveryReport {
     /// Journals whose commit had happened (finished).
     pub completed: Vec<String>,
@@ -403,6 +403,8 @@ pub async fn recover_index_journal(
 ) -> Result<JournalRecoveryReport> {
     let mut report = JournalRecoveryReport::default();
     let now = Utc::now();
+    // Judge journals against the newest manifest, not a cached one.
+    manifest.reload().await?;
     let mut keys = storage.list(INDEX_JOURNAL_PREFIX).await?;
     keys.sort();
     for key in keys {
@@ -436,7 +438,7 @@ pub async fn recover_index_journal(
 // ---------------------------------------------------------------------------
 
 /// One legacy segment rewritten (or, in a dry run, to be rewritten) as v2.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MigratedSegment {
     pub old_id: SegmentId,
     pub old_key: String,
@@ -448,7 +450,7 @@ pub struct MigratedSegment {
 }
 
 /// Summary of [`migrate_legacy_segments`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MigrationReport {
     pub dry_run: bool,
     pub migrated: Vec<MigratedSegment>,

@@ -2798,6 +2798,7 @@ name = "lmql-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum 0.7.9",
  "bytes",
  "chrono",
  "clap",
@@ -2806,6 +2807,7 @@ dependencies = [
  "lmql-core",
  "lmql-index",
  "lmql-query",
+ "lmql-server",
  "lmql-storage",
  "mimalloc",
  "reqwest 0.12.28",

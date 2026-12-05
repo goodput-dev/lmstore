@@ -8,6 +8,8 @@
 //! - Full-text search index (Tantivy-based)
 //! - Integration with bf-tree (future) or HashMap fallback
 
+pub mod backfill;
+pub mod maintenance;
 pub mod numeric_range_index;
 pub mod partition_index;
 pub mod segment_hooks;
@@ -15,6 +17,7 @@ pub mod text_index;
 pub mod time_bucket;
 pub mod trace_index;
 
+pub use backfill::{backfill_trace_index, BackfillOptions, BackfillReport};
 pub use numeric_range_index::{NumericIndexEntry, NumericRangeIndex};
 pub use partition_index::PartitionIndex;
 pub use segment_hooks::IndexSet;

@@ -85,6 +85,58 @@ pub struct Config {
 
     /// Authentication configuration
     pub auth: AuthConfig,
+
+    /// Scheduled storage maintenance (compaction, retention, blob GC, index
+    /// repair and backfill) run by the server
+    #[serde(default)]
+    pub maintenance: MaintenanceConfig,
+}
+
+/// Scheduled storage maintenance run by the server.
+///
+/// One cycle runs every `interval` on every server, but only the server that
+/// holds the maintenance lease in object storage does the work, so replicas
+/// never run it twice at once. Compaction follows `[compaction]` (its
+/// `enabled` flag and policy).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MaintenanceConfig {
+    /// Run the schedule at all
+    pub enabled: bool,
+    /// Time between cycles
+    #[serde(with = "humantime_serde")]
+    pub interval: Duration,
+    /// Lease duration; the holder renews it every third of this
+    #[serde(with = "humantime_serde")]
+    pub lease_ttl: Duration,
+    /// How long an admin request waits for the lease held elsewhere
+    #[serde(with = "humantime_serde")]
+    pub lease_wait: Duration,
+    /// JSON retention policy file (as for `lmql storage retention apply
+    /// --policy`); retention does not run when unset
+    pub retention_policy: Option<PathBuf>,
+    /// Collect orphan media blobs each cycle (retention, when configured,
+    /// already ends with a blob GC)
+    pub blob_gc: bool,
+    /// Blob GC grace period in hours
+    pub blob_gc_grace_hours: u64,
+    /// Segments backfilled into the trace index per cycle (0 disables)
+    pub trace_backfill_batch: usize,
+}
+
+impl Default for MaintenanceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval: Duration::from_secs(300),
+            lease_ttl: Duration::from_secs(120),
+            lease_wait: Duration::from_secs(30),
+            retention_policy: None,
+            blob_gc: true,
+            blob_gc_grace_hours: 24,
+            trace_backfill_batch: 200,
+        }
+    }
 }
 
 /// Server configuration
