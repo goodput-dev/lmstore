@@ -20,6 +20,7 @@ use crate::backend::ObjectStorage;
 use crate::columnar::{self, col, IdLayout};
 use crate::integrity::{ChecksumTable, RangeVerifier, CHECKSUMS_METADATA_KEY};
 use crate::manifest::{EntryStats, SegmentEntry};
+pub use crate::predicate::{AttrMatch, AttrPredicate, StringField, StringMatch, StringPattern};
 use crate::segment::{catch_decode_panic, Segment, SegmentFormat};
 use crate::vortex_io::{self, ObjectStorageReadAt};
 use arrow::record_batch::RecordBatch;
@@ -122,6 +123,17 @@ pub struct ScanFilter {
     pub trace_ids: Option<Vec<TraceId>>,
     /// [`crate::media::Modality`] as `u8`.
     pub modality: Option<u8>,
+    /// OTLP span kind IN (1 internal, 2 server, 3 client, 4 producer,
+    /// 5 consumer).
+    pub kinds: Option<Vec<u8>>,
+    /// String predicates (`contains`, `starts_with`, `ends_with`, regex) on
+    /// columns, AND-ed.
+    pub string_matches: Vec<StringMatch>,
+    /// Predicates on `span.attributes.<key>`, AND-ed.
+    pub attributes: Vec<AttrMatch>,
+    /// Disjunctions: each group holds alternatives, one of which must match
+    /// (groups are AND-ed with each other and the fields above).
+    pub any_of: Vec<Vec<ScanFilter>>,
 }
 
 const REQUEST_MODEL_KEY: &str = "gen_ai.request.model";
@@ -180,6 +192,19 @@ impl ScanFilter {
             || empty(self.request_models.as_ref().map(Vec::len))
             || empty(self.response_models.as_ref().map(Vec::len))
             || empty(self.trace_ids.as_ref().map(Vec::len))
+            || empty(self.kinds.as_ref().map(Vec::len))
+            || self
+                .string_matches
+                .iter()
+                .any(|m| m.pattern.never_matches())
+            || self
+                .attributes
+                .iter()
+                .any(|a| matches!(&a.predicate, AttrPredicate::Pattern(p) if p.never_matches()))
+            || self
+                .any_of
+                .iter()
+                .any(|group| group.iter().all(ScanFilter::is_unsatisfiable))
     }
 
     /// Evaluate the filter on a decoded span (reference semantics; the Vortex
@@ -223,7 +248,15 @@ impl ScanFilter {
                 return false;
             }
         }
-        true
+        if !in_set(&self.kinds, Some(&columnar::kind_to_u8(span.kind))) {
+            return false;
+        }
+        self.string_matches.iter().all(|m| m.matches(span))
+            && self.attributes.iter().all(|a| a.matches(span))
+            && self
+                .any_of
+                .iter()
+                .all(|group| group.iter().any(|alt| alt.matches(span)))
     }
 
     /// Whether a segment's time bounds can contain matching rows.
@@ -254,10 +287,21 @@ impl ScanFilter {
                 return false;
             }
         }
-        match &entry.stats {
-            Some(stats) => self.may_match_stats(stats),
-            None => true,
+        if self
+            .string_matches
+            .iter()
+            .any(|m| m.field == StringField::Project && !m.may_match_values(&entry.projects))
+        {
+            return false;
         }
+        if let Some(stats) = &entry.stats {
+            if !self.may_match_stats(stats) {
+                return false;
+            }
+        }
+        self.any_of
+            .iter()
+            .all(|group| group.iter().any(|alt| alt.may_match_entry(entry)))
     }
 
     fn may_match_stats(&self, stats: &EntryStats) -> bool {
@@ -283,6 +327,28 @@ impl ScanFilter {
         }
         if let (Some(codes), Some(mask)) = (&self.status_codes, stats.status_mask) {
             if !codes.iter().any(|c| *c < 8 && mask & (1 << c) != 0) {
+                return false;
+            }
+        }
+        if let (Some(kinds), Some(mask)) = (&self.kinds, stats.kind_mask) {
+            if !kinds.iter().any(|k| *k < 8 && mask & (1 << k) != 0) {
+                return false;
+            }
+        }
+        for m in &self.string_matches {
+            let values = match m.field {
+                StringField::Name => &stats.names,
+                StringField::Service => &stats.services,
+                StringField::RequestModel => &stats.request_models,
+                StringField::ResponseModel => &stats.response_models,
+                StringField::Project => continue,
+            };
+            if values.as_ref().is_some_and(|v| !m.may_match_values(v)) {
+                return false;
+            }
+        }
+        if let Some(keys) = &stats.attribute_keys {
+            if self.attributes.iter().any(|a| !keys.contains(&a.key)) {
                 return false;
             }
         }
@@ -387,6 +453,27 @@ impl ScanFilter {
         if let Some(m) = self.modality {
             parts.push(eq(vcol(col::MODALITY), lit(m)));
         }
+        if let Some(kinds) = &self.kinds {
+            parts.push(
+                or_collect(kinds.iter().map(|k| eq(vcol(col::KIND), lit(*k))))
+                    .unwrap_or_else(|| lit(false)),
+            );
+        }
+        parts.extend(
+            self.string_matches
+                .iter()
+                .filter_map(StringMatch::to_vortex_expr),
+        );
+        parts.extend(self.attributes.iter().filter_map(AttrMatch::to_vortex_expr));
+        for group in &self.any_of {
+            // An alternative without an expression keeps every row, and so
+            // does the whole group.
+            let alternatives: Option<Vec<Expression>> =
+                group.iter().map(|alt| alt.to_vortex_expr(layout)).collect();
+            if let Some(alternatives) = alternatives {
+                parts.push(or_collect(alternatives).unwrap_or_else(|| lit(false)));
+            }
+        }
         and_collect(parts)
     }
 
@@ -423,6 +510,16 @@ impl ScanFilter {
         set("trace_id", &self.trace_ids, &mut out);
         if let Some(m) = self.modality {
             out.push(format!("modality={}", m));
+        }
+        set("kind", &self.kinds, &mut out);
+        out.extend(self.string_matches.iter().map(StringMatch::describe));
+        out.extend(self.attributes.iter().map(AttrMatch::describe));
+        for group in &self.any_of {
+            let alts: Vec<String> = group
+                .iter()
+                .map(|alt| format!("({})", alt.describe().join(" and ")))
+                .collect();
+            out.push(format!("any{{{}}}", alts.join(" or ")));
         }
         out
     }
@@ -753,7 +850,15 @@ mod tests {
                         Resource::new().with_attribute("service.name", format!("svc{}", i % 3)),
                     )
                     .with_attribute("i", i)
-                    .with_attribute("payload", "x".repeat(200));
+                    .with_attribute("payload", "x".repeat(200))
+                    .with_attribute("tier", format!("t{}", i % 6))
+                    .with_attribute("ratio", i as f64 / 4.0)
+                    .with_attribute("flag", i % 3 == 0)
+                    .with_kind(match i % 3 {
+                        0 => lmql_core::SpanKind::Server,
+                        1 => lmql_core::SpanKind::Client,
+                        _ => lmql_core::SpanKind::Internal,
+                    });
                 if i % 7 == 0 {
                     s = s.with_error("e");
                 } else if i % 11 == 0 {
@@ -848,7 +953,209 @@ mod tests {
                 modality: Some(0),
                 ..Default::default()
             },
+            // Span kind.
+            ScanFilter {
+                kinds: Some(vec![2]),
+                ..Default::default()
+            },
+            ScanFilter {
+                kinds: Some(vec![1, 3]),
+                names: Some(vec!["op.2".into()]),
+                ..Default::default()
+            },
+            // String patterns on columns.
+            string(StringField::Name, StringPattern::Contains("p.3".into())),
+            string(
+                StringField::Service,
+                StringPattern::StartsWith("svc1".into()),
+            ),
+            string(StringField::Name, StringPattern::EndsWith(".4".into())),
+            string(StringField::Name, StringPattern::Regex("^op\\.1$".into())),
+            string(StringField::Name, StringPattern::Regex("^op\\.1.*$".into())),
+            string(
+                StringField::ResponseModel,
+                StringPattern::Contains("2024".into()),
+            ),
+            string(
+                StringField::RequestModel,
+                StringPattern::Regex("^gpt-4o$".into()),
+            ),
+            string(StringField::Project, StringPattern::StartsWith("p1".into())),
+            string(StringField::Name, StringPattern::Contains("%_".into())),
+            string(StringField::Name, StringPattern::Regex("(".into())),
+            // Attributes.
+            attr("tier", AttrPredicate::EqStr("t3".into())),
+            attr("i", AttrPredicate::EqInt(42)),
+            attr("i", AttrPredicate::EqFloat(42.0)),
+            attr("ratio", AttrPredicate::EqFloat(2.5)),
+            attr("ratio", AttrPredicate::EqInt(3)),
+            attr("flag", AttrPredicate::EqBool(true)),
+            attr(
+                "tier",
+                AttrPredicate::Pattern(StringPattern::StartsWith("t1".into())),
+            ),
+            attr("tier", AttrPredicate::EqInt(3)),
+            attr("gen_ai.usage.input_tokens", AttrPredicate::EqInt(100)),
+            attr("gen_ai.usage.input_tokens", AttrPredicate::EqFloat(250.5)),
+            attr(
+                "gen_ai.request.model",
+                AttrPredicate::EqStr("claude".into()),
+            ),
+            attr("missing", AttrPredicate::EqStr("t3".into())),
+            // Disjunctions.
+            ScanFilter {
+                any_of: vec![vec![
+                    ScanFilter {
+                        names: Some(vec!["op.1".into()]),
+                        ..Default::default()
+                    },
+                    ScanFilter {
+                        service_names: Some(vec!["svc2".into()]),
+                        kinds: Some(vec![3]),
+                        ..Default::default()
+                    },
+                ]],
+                project: Some("p0".into()),
+                ..Default::default()
+            },
+            ScanFilter {
+                any_of: vec![
+                    vec![
+                        attr("tier", AttrPredicate::EqStr("t1".into())),
+                        string(StringField::Name, StringPattern::EndsWith(".0".into())),
+                    ],
+                    vec![
+                        ScanFilter {
+                            status_codes: Some(vec![2]),
+                            ..Default::default()
+                        },
+                        ScanFilter {
+                            duration: range(Some(2_000_000), None),
+                            ..Default::default()
+                        },
+                    ],
+                ],
+                ..Default::default()
+            },
+            // An alternative without constraints keeps every row.
+            ScanFilter {
+                any_of: vec![vec![
+                    ScanFilter::default(),
+                    ScanFilter {
+                        names: Some(vec!["op.1".into()]),
+                        ..Default::default()
+                    },
+                ]],
+                ..Default::default()
+            },
+            ScanFilter {
+                any_of: vec![vec![ScanFilter {
+                    names: Some(vec![]),
+                    ..Default::default()
+                }]],
+                ..Default::default()
+            },
         ]
+    }
+
+    fn string(field: StringField, pattern: StringPattern) -> ScanFilter {
+        ScanFilter {
+            string_matches: vec![StringMatch::new(field, pattern)],
+            ..Default::default()
+        }
+    }
+
+    fn attr(key: &str, predicate: AttrPredicate) -> ScanFilter {
+        ScanFilter {
+            attributes: vec![AttrMatch::new(key, predicate)],
+            ..Default::default()
+        }
+    }
+
+    /// A regex without an exact `LIKE` form: the scan keeps a superset of
+    /// the matching rows, never fewer.
+    #[tokio::test]
+    async fn inexact_regex_pushdown_keeps_every_match() {
+        let segment = Segment::new(spans());
+        let v2 = Bytes::from(segment.serialize().unwrap());
+        for filter in [
+            string(
+                StringField::Name,
+                StringPattern::Regex("^op\\.[12]$".into()),
+            ),
+            attr(
+                "tier",
+                AttrPredicate::Pattern(StringPattern::Regex("t[0-9]".into())),
+            ),
+            attr(
+                "tier",
+                AttrPredicate::Pattern(StringPattern::Regex("^t[12]$".into())),
+            ),
+            string(StringField::Name, StringPattern::Regex("^op.3".into())),
+        ] {
+            let expected: Vec<Span> = segment
+                .spans
+                .iter()
+                .filter(|s| filter.matches(s))
+                .cloned()
+                .collect();
+            assert!(!expected.is_empty());
+            let got = SegmentReader::scan_spans(SegmentSource::Bytes(v2.clone()), None, &filter)
+                .await
+                .unwrap();
+            assert!(got.len() >= expected.len(), "{:?}", filter);
+            let kept: Vec<Span> = got.into_iter().filter(|s| filter.matches(s)).collect();
+            assert_eq!(kept, expected, "{:?}", filter);
+        }
+    }
+
+    /// Manifest statistics prune segments for the new predicates, and only
+    /// when no row can match.
+    #[test]
+    fn entry_stats_prune_kind_string_and_attribute_predicates() {
+        let segment = Segment::new(spans());
+        let entry = SegmentEntry::for_segment(&segment, "k", 1);
+        for filter in filters(&segment.spans) {
+            let any = segment.spans.iter().any(|s| filter.matches(s));
+            if any {
+                assert!(filter.may_match_entry(&entry), "{:?}", filter);
+            }
+        }
+        for (filter, expected) in [
+            (
+                ScanFilter {
+                    kinds: Some(vec![4]),
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                string(StringField::Name, StringPattern::Regex("^zzz".into())),
+                false,
+            ),
+            (
+                string(StringField::Service, StringPattern::Contains("vc2".into())),
+                true,
+            ),
+            (
+                string(StringField::Project, StringPattern::EndsWith("9".into())),
+                false,
+            ),
+            (attr("nope", AttrPredicate::EqInt(1)), false),
+            (attr("tier", AttrPredicate::EqInt(1)), true),
+            (
+                ScanFilter {
+                    any_of: vec![vec![
+                        attr("nope", AttrPredicate::EqInt(1)),
+                        string(StringField::Name, StringPattern::StartsWith("x".into())),
+                    ]],
+                    ..Default::default()
+                },
+                false,
+            ),
+        ] {
+            assert_eq!(filter.may_match_entry(&entry), expected, "{:?}", filter);
+        }
     }
 
     #[tokio::test]

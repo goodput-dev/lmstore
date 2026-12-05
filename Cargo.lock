@@ -2961,6 +2961,7 @@ dependencies = [
  "object_store",
  "parquet",
  "rayon",
+ "regex",
  "rkyv",
  "serde",
  "serde_json",

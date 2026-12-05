@@ -35,6 +35,9 @@ fn make_spans(project: &str, n: i64, offset_min: i64) -> Vec<Span> {
                     Resource::new().with_attribute("service.name", format!("svc-{}", i % 3))
                 })
                 .with_attribute("http.status_code", 200 + (i % 3) * 100)
+                .with_attribute("tier", format!("t{}", i % 4))
+                .with_attribute("cached", i % 3 == 0)
+                .with_attribute("temperature", (i % 5) as f64 / 10.0)
                 .with_attribute(
                     "gen_ai.request.model",
                     if i % 2 == 0 { "gpt-4o" } else { "claude" },
@@ -218,6 +221,41 @@ const PUSHED_QUERIES: &[&str] = &[
     "from spans() | where span.trace_id in (\"{t1}\", \"{t2}\", \"{t3}\") | select span.span_id",
     // Combined.
     "from spans(project = \"checkout\") | where span.status = \"ok\" and span.duration_ms < 300 and span.start_time < ago(10m) | summarize count(*) by span.name",
+    // Span kind.
+    "from spans() | where span.kind = \"server\" | select span.span_id, span.kind",
+    "from spans() | where span.kind != \"client\" | select span.span_id",
+    "from spans() | where span.kind in (\"client\", \"producer\") | select span.span_id",
+    "from spans() | where span.kind not in (\"server\") | select span.span_id",
+    "from spans() | where not (span.kind = \"server\") | select span.span_id",
+    // Disjunctions.
+    "from spans() | where span.name = \"op.1\" or span.name = \"op.3\" | select span.span_id",
+    "from spans() | where span.status = \"ok\" or span.duration_ms > 300 | select span.span_id",
+    "from spans() | where (span.service = \"svc-1\" and span.kind = \"server\") or span.attributes.gen_ai.request.model = \"claude\" | select span.span_id",
+    "from spans() | where span.start_time > ago(20m) or span.start_time < ago(300m) | select span.span_id",
+    "from spans() | where span.project = \"support\" and (span.name = \"op.0\" or span.attributes.tier = \"t1\" or span.kind = \"client\") | select span.span_id",
+    "from spans() | where span.trace_id = \"{t1}\" or span.trace_id = \"{t2}\" | select span.span_id",
+    "from spans() | where (span.name = \"op.1\" or span.name = \"op.2\") and (span.status = \"ok\" or span.kind = \"server\") | select span.span_id",
+    // String functions and regexes.
+    "from spans() | where contains(span.name, \"p.2\") | select span.span_id",
+    "from spans() | where starts_with(span.service, \"svc-\") | select span.span_id",
+    "from spans() | where ends_with(span.project, \"port\") | select span.span_id",
+    "from spans() | where span.name matches \"^op.[13]$\" | select span.span_id",
+    "from spans() | where span.name matches \"2\" | select span.span_id",
+    "from spans() | where regex_match(span.attributes.gen_ai.response.model, \"2024\") | select span.span_id",
+    "from spans() | where contains(span.attributes.gen_ai.request.model, \"gpt\") | select span.span_id",
+    "from spans() | where starts_with(span.resource.service.name, \"svc-2\") | select span.span_id",
+    // Attributes.
+    "from spans() | where span.attributes.http.status_code = 300 | select span.span_id",
+    "from spans() | where span.attributes.http.status_code = 300.0 | select span.span_id",
+    "from spans() | where span.attributes.http.status_code in (200, 400) | select span.span_id",
+    "from spans() | where span.attributes.tier = \"t2\" | select span.span_id",
+    "from spans() | where span.attributes.tier in (\"t0\", \"t3\") | select span.span_id",
+    "from spans() | where starts_with(span.attributes.tier, \"t1\") | select span.span_id",
+    "from spans() | where span.attributes.tier matches \"^t[12]\" | select span.span_id",
+    "from spans() | where span.attributes.cached = true | select span.span_id",
+    "from spans() | where span.attributes.temperature = 0.3 | select span.span_id",
+    "from spans() | where span.attributes.temperature = 0 | select span.span_id",
+    "from spans() | where span.attributes.gen_ai.usage.input_tokens = 512.5 | select span.span_id",
 ];
 
 /// Queries that legitimately return no rows.
@@ -225,6 +263,12 @@ const EMPTY_OK: &[&str] = &[
     "from spans() | where span.status = \"error\"",
     "from spans() | where span.trace_id = \"NOT-A-TRACE-ID\"",
     "from spans() | where span.name = \"op.1\" and span.name = \"op.2\"",
+    "from spans() | where span.kind = \"SERVER\"",
+    "from spans() | where contains(span.name, \"zzz\")",
+    "from spans() | where span.attributes.nope = 1",
+    "from spans() | where span.attributes.tier = 2",
+    "from spans() | where span.name matches \"(\"",
+    "from spans() | where span.kind = \"producer\" or starts_with(span.name, \"x\")",
 ];
 
 fn expand(q: &str, store: &Store) -> String {
@@ -363,6 +407,47 @@ async fn manifest_stats_prune_segments() {
         .unwrap();
     assert!(!result.rows.is_empty());
     assert_eq!(result.stats.segments_scanned, 2, "{:?}", result.stats);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manifest_stats_prune_kind_string_attribute_and_or_predicates() {
+    let store = store().await;
+    let exec = QueryExecutor::new(Arc::new(ExecutionContext::new(store.storage.clone())));
+    for q in [
+        "from spans() | where span.kind = \"producer\"",
+        "from spans() | where starts_with(span.name, \"zz\")",
+        "from spans() | where span.name matches \"^x\"",
+        "from spans() | where span.attributes.nope = 1",
+        "from spans() | where span.kind = \"consumer\" or contains(span.service, \"nope\")",
+    ] {
+        let result = exec.execute(q).await.unwrap();
+        assert!(result.rows.is_empty(), "{}", q);
+        assert_eq!(
+            result.stats.segments_scanned, 0,
+            "{}: {:?}",
+            q, result.stats
+        );
+    }
+    // Only the support segments match the project pattern (1 v2 hot, 1
+    // legacy-binary hot).
+    let result = exec
+        .execute("from spans() | where starts_with(span.project, \"supp\")")
+        .await
+        .unwrap();
+    assert!(!result.rows.is_empty());
+    assert_eq!(result.stats.segments_scanned, 2, "{:?}", result.stats);
+}
+
+#[test]
+fn or_pushdown_needs_every_alternative() {
+    let explain = |q: &str| {
+        lmql_query::plan::Planner::plan(&lmql_query::parser::Parser::parse(q).unwrap()).explain()
+    };
+    let e = explain("from spans() | where span.name = \"a\" or span.kind = \"server\"");
+    assert!(e.contains("any{(name in (a)) or (kind in (2))}"), "{}", e);
+    // One alternative cannot be pushed: nothing is.
+    let e = explain("from spans() | where span.name = \"a\" or span.parent_id = \"x\"");
+    assert!(!e.contains("any{"), "{}", e);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

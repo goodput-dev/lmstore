@@ -17,6 +17,7 @@ pub mod lease;
 pub mod lifecycle;
 pub mod manifest;
 pub mod media;
+pub mod predicate;
 pub mod retention;
 pub mod s3;
 pub mod segment;

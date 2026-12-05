@@ -1,7 +1,10 @@
 //! Logical query plan
 
 use chrono::{DateTime, Duration, Utc};
-use lmql_storage::segment_reader::{intersect_set, I64Range, ScanFilter};
+use lmql_storage::segment_reader::{
+    intersect_set, AttrMatch, AttrPredicate, I64Range, ScanFilter, StringField, StringMatch,
+    StringPattern,
+};
 use serde::{Deserialize, Serialize};
 
 use std::collections::{HashMap, HashSet};
@@ -455,6 +458,18 @@ pub struct ScanPushdown {
     /// `span.trace_id` IN (lowercase hex; an empty list matches nothing)
     #[serde(default)]
     pub trace_ids: Option<Vec<String>>,
+    /// `span.kind` IN, as OTLP numbers (1 internal .. 5 consumer)
+    #[serde(default)]
+    pub kinds: Option<Vec<u8>>,
+    /// `contains` / `starts_with` / `ends_with` / regex on string columns
+    #[serde(default)]
+    pub string_matches: Vec<StringMatch>,
+    /// Predicates on `span.attributes.<key>`
+    #[serde(default)]
+    pub attributes: Vec<AttrMatch>,
+    /// `or` groups: one alternative of each group must hold
+    #[serde(default)]
+    pub any_of: Vec<Vec<ScanPushdown>>,
     /// Only the core span columns are needed (no attribute lists, events,
     /// links or media): the query projects or aggregates, and never reads
     /// attributes, resource attributes, events, links or whole spans.
@@ -488,6 +503,14 @@ impl ScanPushdown {
                 .as_ref()
                 .map(|ids| ids.iter().filter_map(|h| parse_trace_id_hex(h)).collect()),
             modality: None,
+            kinds: self.kinds.clone(),
+            string_matches: self.string_matches.clone(),
+            attributes: self.attributes.clone(),
+            any_of: self
+                .any_of
+                .iter()
+                .map(|group| group.iter().map(ScanPushdown::to_scan_filter).collect())
+                .collect(),
         }
     }
 
@@ -538,6 +561,19 @@ impl ScanPushdown {
         set("request_model", &self.request_models, &mut parts);
         set("response_model", &self.response_models, &mut parts);
         set("trace_id", &self.trace_ids, &mut parts);
+        if let Some(k) = &self.kinds {
+            let k: Vec<String> = k.iter().map(|k| k.to_string()).collect();
+            parts.push(format!("kind in ({})", k.join(", ")));
+        }
+        parts.extend(self.string_matches.iter().map(StringMatch::describe));
+        parts.extend(self.attributes.iter().map(AttrMatch::describe));
+        for group in &self.any_of {
+            let alts: Vec<String> = group
+                .iter()
+                .map(|alt| format!("({})", alt.describe().replace(", ", " and ")))
+                .collect();
+            parts.push(format!("any{{{}}}", alts.join(" or ")));
+        }
         if self.core_columns_only {
             parts.push("columns=core".to_string());
         }
@@ -578,6 +614,7 @@ enum PushField {
     ResponseModel,
     InputTokens,
     OutputTokens,
+    Kind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1395,6 +1432,7 @@ impl Planner {
             | ["resource", "service_name"]
             | ["resource", "service", "name"] => PushField::Service,
             ["status"] => PushField::Status,
+            ["kind"] => PushField::Kind,
             ["trace_id"] => PushField::TraceId,
             ["attributes", "gen_ai", "request", "model"] => PushField::RequestModel,
             ["attributes", "gen_ai", "response", "model"] => PushField::ResponseModel,
@@ -1506,7 +1544,29 @@ impl Planner {
                         &mut pd.output_tokens
                     };
                     Self::push_range(range, op, v);
+                } else if let (BinaryOp::Eq, Some(predicate)) = (op, Self::attribute_eq(value)) {
+                    // A float (or other) literal: test the attribute list
+                    // and the integer column like any attribute.
+                    let key = if field == PushField::InputTokens {
+                        "gen_ai.usage.input_tokens"
+                    } else {
+                        "gen_ai.usage.output_tokens"
+                    };
+                    pd.attributes.push(AttrMatch::new(key, predicate));
                 }
+            }
+            PushField::Kind => {
+                let Some(lit) = Self::string_literal(value) else {
+                    return;
+                };
+                let kinds: Vec<u8> = match op {
+                    BinaryOp::Eq => Self::kind_number(lit).into_iter().collect(),
+                    BinaryOp::Neq => (1..=5)
+                        .filter(|k| Self::kind_number(lit) != Some(*k))
+                        .collect(),
+                    _ => return,
+                };
+                intersect_set(&mut pd.kinds, &kinds);
             }
             PushField::Status => {
                 let Some(lit) = Self::string_literal(value) else {
@@ -1562,12 +1622,120 @@ impl Planner {
                 }
                 intersect_set(&mut pd.status_codes, &codes);
             }
+            PushField::Kind => {
+                let kinds: Vec<u8> = values.iter().filter_map(|v| Self::kind_number(v)).collect();
+                intersect_set(&mut pd.kinds, &kinds);
+            }
             _ => {}
         }
     }
 
+    /// OTLP number of a rendered span kind (`span.kind` renders lowercase).
+    fn kind_number(rendered: &str) -> Option<u8> {
+        Some(match rendered {
+            "internal" => 1,
+            "server" => 2,
+            "client" => 3,
+            "producer" => 4,
+            "consumer" => 5,
+            _ => return None,
+        })
+    }
+
+    /// The string column a span field path refers to.
+    fn string_field(field: &[&str]) -> Option<StringField> {
+        Some(match Self::pushdown_field(field)? {
+            PushField::Name => StringField::Name,
+            PushField::Project => StringField::Project,
+            PushField::Service => StringField::Service,
+            PushField::RequestModel => StringField::RequestModel,
+            PushField::ResponseModel => StringField::ResponseModel,
+            _ => return None,
+        })
+    }
+
+    /// `span.attributes.<key>` without a dedicated pushdown field.
+    fn attribute_key(field: &[&str]) -> Option<String> {
+        match field {
+            ["attributes", rest @ ..]
+                if !rest.is_empty() && Self::pushdown_field(field).is_none() =>
+            {
+                Some(rest.join("."))
+            }
+            _ => None,
+        }
+    }
+
+    /// `= literal` on an attribute.
+    fn attribute_eq(value: &Expr) -> Option<AttrPredicate> {
+        if let Some(v) = Self::int_literal(value) {
+            return Some(AttrPredicate::EqInt(v));
+        }
+        match value {
+            Expr::Literal(lit) => match &lit.kind {
+                LiteralKind::String(s) => Some(AttrPredicate::EqStr(s.clone())),
+                LiteralKind::Float(f) if f.is_finite() => Some(AttrPredicate::EqFloat(*f)),
+                LiteralKind::Bool(b) => Some(AttrPredicate::EqBool(*b)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Push a string predicate (`contains`, `starts_with`, `ends_with`,
+    /// regex) on a span field.
+    fn push_string_pattern(target: &Expr, pattern: StringPattern, pd: &mut ScanPushdown) {
+        let Some(field) = Self::span_field(target) else {
+            return;
+        };
+        if let Some(f) = Self::string_field(&field) {
+            pd.string_matches.push(StringMatch::new(f, pattern));
+        } else if let Some(key) = Self::attribute_key(&field) {
+            pd.attributes
+                .push(AttrMatch::new(key, AttrPredicate::Pattern(pattern)));
+        }
+    }
+
+    fn collect_disjuncts<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+        match expr {
+            Expr::Binary(bin) if bin.op == BinaryOp::Or => {
+                Self::collect_disjuncts(&bin.left, out);
+                Self::collect_disjuncts(&bin.right, out);
+            }
+            other => out.push(other),
+        }
+    }
+
+    /// Push an `or` as a group of alternatives. Every alternative must push
+    /// something; otherwise the disjunction constrains nothing the scan can
+    /// use.
+    fn push_disjunction(expr: &Expr, pd: &mut ScanPushdown) {
+        let mut disjuncts = Vec::new();
+        Self::collect_disjuncts(expr, &mut disjuncts);
+        let mut alternatives = Vec::with_capacity(disjuncts.len());
+        for d in disjuncts {
+            let mut alt = ScanPushdown::default();
+            let mut conjuncts = Vec::new();
+            Self::collect_conjuncts(d, &mut conjuncts);
+            for c in conjuncts {
+                Self::apply_pushdown_conjunct(c, &mut alt);
+            }
+            if !alt.has_row_filter() {
+                return;
+            }
+            alternatives.push(alt);
+        }
+        pd.any_of.push(alternatives);
+    }
+
     fn apply_pushdown_conjunct(expr: &Expr, pd: &mut ScanPushdown) {
         match expr {
+            Expr::Binary(bin) if bin.op == BinaryOp::Or => Self::push_disjunction(expr, pd),
+            Expr::Binary(bin) if bin.op == BinaryOp::Matches => {
+                if let Some(re) = Self::string_literal(&bin.right) {
+                    Self::push_string_pattern(&bin.left, StringPattern::Regex(re.to_string()), pd);
+                }
+            }
             Expr::Binary(bin) => {
                 // Normalise to (field, op, value) with the field on the left.
                 let (field, op, value) =
@@ -1587,12 +1755,35 @@ impl Planner {
                     };
                 if let Some(field) = Self::pushdown_field(&field) {
                     Self::push_comparison(field, op, value, pd);
+                } else if let (Some(key), BinaryOp::Eq) = (Self::attribute_key(&field), op) {
+                    if let Some(predicate) = Self::attribute_eq(value) {
+                        pd.attributes.push(AttrMatch::new(key, predicate));
+                    }
                 }
             }
             Expr::In(in_expr) => {
-                let Some(field) =
-                    Self::span_field(&in_expr.expr).and_then(|f| Self::pushdown_field(&f))
-                else {
+                let span_field = Self::span_field(&in_expr.expr);
+                if let (Some(key), false) = (
+                    span_field.as_deref().and_then(Self::attribute_key),
+                    in_expr.negated,
+                ) {
+                    // attributes.k IN (a, b): one alternative per value.
+                    let alternatives: Option<Vec<ScanPushdown>> = in_expr
+                        .values
+                        .iter()
+                        .map(|v| {
+                            Self::attribute_eq(v).map(|p| ScanPushdown {
+                                attributes: vec![AttrMatch::new(key.clone(), p)],
+                                ..Default::default()
+                            })
+                        })
+                        .collect();
+                    if let Some(alternatives) = alternatives.filter(|a| !a.is_empty()) {
+                        pd.any_of.push(alternatives);
+                    }
+                    return;
+                }
+                let Some(field) = span_field.and_then(|f| Self::pushdown_field(&f)) else {
                     return;
                 };
                 let values: Option<Vec<&str>> =
@@ -1602,6 +1793,11 @@ impl Planner {
                 };
                 if !in_expr.negated {
                     Self::push_in(field, &values, pd);
+                } else if field == PushField::Kind {
+                    let kinds: Vec<u8> = (1..=5)
+                        .filter(|k| !values.iter().any(|v| Self::kind_number(v) == Some(*k)))
+                        .collect();
+                    intersect_set(&mut pd.kinds, &kinds);
                 } else if field == PushField::Status {
                     // NOT IN removes a code only when every rendering of
                     // it is listed (`unset`, `ok`); errors always remain.
@@ -1635,8 +1831,10 @@ impl Planner {
                                 (None, Some(f)) => (f, &bin.left),
                                 _ => return,
                             };
-                        if Self::pushdown_field(&f) == Some(PushField::Status) {
-                            Self::push_comparison(PushField::Status, BinaryOp::Neq, v, pd);
+                        if let Some(f @ (PushField::Status | PushField::Kind)) =
+                            Self::pushdown_field(&f)
+                        {
+                            Self::push_comparison(f, BinaryOp::Neq, v, pd);
                         }
                     }
                 }
@@ -1663,7 +1861,27 @@ impl Planner {
                         }
                     });
                     intersect_set(&mut pd.status_codes, &codes);
+                } else if let Some(prefix) = Self::string_literal(&call.args[1]) {
+                    Self::push_string_pattern(
+                        &call.args[0],
+                        StringPattern::StartsWith(prefix.to_string()),
+                        pd,
+                    );
                 }
+            }
+            Expr::Call(call)
+                if call.args.len() == 2
+                    && matches!(call.name.as_str(), "contains" | "ends_with" | "regex_match") =>
+            {
+                let Some(arg) = Self::string_literal(&call.args[1]) else {
+                    return;
+                };
+                let pattern = match call.name.as_str() {
+                    "contains" => StringPattern::Contains(arg.to_string()),
+                    "ends_with" => StringPattern::EndsWith(arg.to_string()),
+                    _ => StringPattern::Regex(arg.to_string()),
+                };
+                Self::push_string_pattern(&call.args[0], pattern, pd);
             }
             _ => {}
         }

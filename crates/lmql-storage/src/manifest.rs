@@ -72,6 +72,14 @@ pub struct EntryStats {
     /// known to have none).
     #[serde(default)]
     pub has_blob_refs: Option<bool>,
+    /// Bit `k` is set when some span has OTLP span kind `k` (1 internal ..
+    /// 5 consumer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind_mask: Option<u8>,
+    /// Distinct span attribute keys (`None` when more than
+    /// [`ENTRY_STATS_MAX_VALUES`] or unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribute_keys: Option<Vec<String>>,
 }
 
 impl EntryStats {
@@ -93,8 +101,10 @@ impl EntryStats {
         let mut stats = EntryStats {
             status_mask: Some(0),
             has_blob_refs: Some(false),
+            kind_mask: Some(0),
             ..Default::default()
         };
+        let mut attribute_keys = BTreeSet::new();
         let (mut services, mut names, mut req, mut resp) = (
             BTreeSet::new(),
             BTreeSet::new(),
@@ -127,6 +137,11 @@ impl EntryStats {
             }
             let code = crate::columnar::status_code(&span.status);
             stats.status_mask = stats.status_mask.map(|m| m | (1 << code));
+            let kind = crate::columnar::kind_to_u8(span.kind);
+            stats.kind_mask = stats.kind_mask.map(|m| m | (1 << kind));
+            if attribute_keys.len() <= ENTRY_STATS_MAX_VALUES {
+                attribute_keys.extend(span.attributes.keys().cloned());
+            }
             if stats.has_blob_refs == Some(false)
                 && crate::media::span_media(span)
                     .iter()
@@ -137,6 +152,7 @@ impl EntryStats {
         }
         stats.services = capped(services);
         stats.names = capped(names);
+        stats.attribute_keys = capped(attribute_keys);
         stats.request_models = capped(req);
         stats.response_models = capped(resp);
         stats
