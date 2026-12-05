@@ -37,6 +37,10 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
+# goodput_load example: two servers over HTTP
+lmql-server = { workspace = true }
+axum = { workspace = true }
+reqwest = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 mimalloc = { workspace = true }
 

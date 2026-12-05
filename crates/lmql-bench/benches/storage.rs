@@ -418,6 +418,9 @@ fn segment_format_benchmark(c: &mut Criterion) {
 
     let v1 = Bytes::from(segment.serialize_v1().unwrap());
     let v2 = Bytes::from(segment.serialize().unwrap());
+    // The same file without range checksums (and so without a footer
+    // checksum): isolates the cost of integrity checking.
+    let v2_plain = Bytes::from(segment.serialize_without_checksums().unwrap());
     let pq = Bytes::from(formats::parquet_encode(&segment.spans));
 
     // Results must agree before timing anything.
@@ -455,6 +458,45 @@ fn segment_format_benchmark(c: &mut Criterion) {
     assert_eq!(ranged_hits, expected);
     let (requests, fetched) = counting.counts();
 
+    // As queries open files: size and footer checksum from the manifest.
+    use lmql_storage::segment_reader::SegmentSource;
+    use lmql_storage::SegmentEntry;
+    rt.block_on(counting.put("bench/plain.vortex", v2_plain.clone()))
+        .unwrap();
+    let entry = SegmentEntry::for_segment(&segment, "bench/seg.vortex", &v2);
+    let plain_entry = SegmentEntry::for_segment(&segment, "bench/plain.vortex", &v2_plain);
+    assert!(entry.footer_checksum.is_some() && plain_entry.footer_checksum.is_none());
+    counting.reset();
+    assert_eq!(
+        rt.block_on(formats::segment_scan(
+            SegmentSource::for_entry(store.clone(), &entry),
+            &filter
+        )),
+        expected
+    );
+    let (manifest_requests, manifest_fetched) = counting.counts();
+    counting.reset();
+    assert_eq!(
+        rt.block_on(formats::segment_scan(
+            SegmentSource::for_entry(store.clone(), &plain_entry),
+            &filter
+        )),
+        expected
+    );
+    let (plain_requests, plain_fetched) = counting.counts();
+
+    // The same scans against MinIO, when reachable.
+    let minio: Option<Arc<dyn ObjectStorage>> = lmql_bench::MinioConfig::from_env()
+        .create_backend()
+        .ok()
+        .map(|b| Arc::new(b) as Arc<dyn ObjectStorage>)
+        .filter(|b| {
+            rt.block_on(async {
+                b.put("bench/seg.vortex", v2.clone()).await.is_ok()
+                    && b.put("bench/plain.vortex", v2_plain.clone()).await.is_ok()
+            })
+        });
+
     eprintln!(
         "\nsegment_format_sizes ({} spans): v1_rkyv={} B, v2_vortex={} B, parquet_zstd={} B; \
          filtered scan matches {} rows; v2 ranged scan fetched {} B in {} requests ({:.1}% of file)",
@@ -467,11 +509,30 @@ fn segment_format_benchmark(c: &mut Criterion) {
         requests,
         100.0 * fetched as f64 / v2.len() as f64
     );
+    eprintln!(
+        "v2 without checksums: {} B ({} B of checksum table and footer \
+         difference); manifest-driven ranged scan fetched {} B in {} requests \
+         ({} B in {} requests without checksums); MinIO: {}",
+        v2_plain.len(),
+        v2.len() as i64 - v2_plain.len() as i64,
+        manifest_fetched,
+        manifest_requests,
+        plain_fetched,
+        plain_requests,
+        if minio.is_some() {
+            "available"
+        } else {
+            "not reachable"
+        }
+    );
 
     let mut group = c.benchmark_group("segment_encode");
     group.throughput(Throughput::Elements(formats::SPANS as u64));
     group.bench_function("v1_rkyv", |b| b.iter(|| segment.serialize_v1().unwrap()));
     group.bench_function("v2_vortex", |b| b.iter(|| segment.serialize().unwrap()));
+    group.bench_function("v2_vortex_no_checksums", |b| {
+        b.iter(|| segment.serialize_without_checksums().unwrap())
+    });
     group.bench_function("parquet_zstd", |b| {
         b.iter(|| formats::parquet_encode(&segment.spans))
     });
@@ -482,6 +543,9 @@ fn segment_format_benchmark(c: &mut Criterion) {
     group.bench_function("v1_rkyv", |b| b.iter(|| Segment::deserialize(&v1).unwrap()));
     group.bench_function("v2_vortex", |b| {
         b.iter(|| Segment::deserialize(&v2).unwrap())
+    });
+    group.bench_function("v2_vortex_no_checksums", |b| {
+        b.iter(|| Segment::deserialize(&v2_plain).unwrap())
     });
     group.bench_function("parquet_zstd", |b| b.iter(|| formats::parquet_decode(&pq)));
     group.finish();
@@ -515,6 +579,48 @@ fn segment_format_benchmark(c: &mut Criterion) {
             ))
         })
     });
+    group.bench_function("v2_vortex_no_checksums", |b| {
+        b.iter(|| {
+            rt.block_on(formats::segment_scan(
+                SegmentSource::Bytes(v2_plain.clone()),
+                &filter,
+            ))
+        })
+    });
+    group.bench_function("v2_vortex_ranged_manifest", |b| {
+        b.iter(|| {
+            rt.block_on(formats::segment_scan(
+                SegmentSource::for_entry(store.clone(), &entry),
+                &filter,
+            ))
+        })
+    });
+    group.bench_function("v2_vortex_ranged_manifest_no_checksums", |b| {
+        b.iter(|| {
+            rt.block_on(formats::segment_scan(
+                SegmentSource::for_entry(store.clone(), &plain_entry),
+                &filter,
+            ))
+        })
+    });
+    if let Some(minio) = &minio {
+        group.bench_function("v2_vortex_ranged_minio", |b| {
+            b.iter(|| {
+                rt.block_on(formats::segment_scan(
+                    SegmentSource::for_entry(minio.clone(), &entry),
+                    &filter,
+                ))
+            })
+        });
+        group.bench_function("v2_vortex_ranged_minio_no_checksums", |b| {
+            b.iter(|| {
+                rt.block_on(formats::segment_scan(
+                    SegmentSource::for_entry(minio.clone(), &plain_entry),
+                    &filter,
+                ))
+            })
+        });
+    }
     group.bench_function("parquet_zstd", |b| {
         b.iter(|| formats::parquet_scan(&pq, &filter))
     });
