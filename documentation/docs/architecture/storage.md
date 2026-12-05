@@ -111,6 +111,10 @@ bucket/
 ├── archive/                          # retention: archived segments and blobs
 │   ├── segments/{project_hash}/...
 │   └── blobs/{project_hash}/...
+├── _pins/{blob_key}/{trace}{span}    # blobs of spans not yet in a segment
+├── _leases/maintenance/{generation}  # who runs maintenance right now
+├── _gc/trash/                        # blobs being collected (restored if pinned)
+├── _journal/index/{id}.json          # index journal of in-flight lifecycle commits
 └── wal/                              # distributed hot WAL (if enabled)
 ```
 
@@ -122,7 +126,7 @@ The manifest records a tier per segment: `hot` (queried by default) or `archive`
 
 A retention policy has `hot_days`, `archive_days` and `delete_after_days`, with a default and per-project overrides. `lmql storage retention apply [--dry-run]` archives and deletes segments accordingly, and moves or deletes the media blobs those segments referenced. Blobs still referenced by a remaining segment are kept. Every action is listed in an audit report.
 
-Each run also garbage-collects media blobs: any blob under a project's blob prefix (hot or archived) that no live segment references and that is older than a grace period (24 hours by default, so blobs of spans not flushed yet survive) is deleted. `lmql storage gc-blobs [--dry-run] [--grace-hours N] [--project P]` runs this on its own.
+Each run also garbage-collects media blobs: any blob under a project's blob prefix (hot or archived) that no live segment references, that no pin protects, and that is older than a grace period (24 hours by default) is deleted. Ingest pins a blob before uploading it for a span and removes the pin once the span's segment is committed, so a blob referenced only by a span still in a WAL, on any replica and however long ago, is never collected; a pin that appears while a blob is being deleted makes GC restore it. `lmql storage gc-blobs [--dry-run] [--grace-hours N] [--project P]` runs this on its own.
 
 `lmql storage delete-project <project> [--dry-run]` removes a project's segments (both tiers), manifest entries, blobs and index entries.
 
@@ -132,8 +136,19 @@ Compaction, migration, retention and project deletion keep the trace, partition,
 
 1. Segment files are immutable once written
 2. Metadata commits are snapshot-based (new manifest per commit)
-3. Readers consume a stable snapshot for query lifetime
-4. Garbage collection only removes unreachable files
+3. A commit creates the next version with a conditional put; a writer that loses the race reloads and reapplies its change, so several writers (replicas, the CLI, maintenance) can commit safely
+4. Readers consume a stable snapshot for query lifetime
+5. Garbage collection only removes unreachable files
+
+### Integrity
+
+Every segment file carries a CRC32 per written byte range. Full decodes check the whole file; projected and filtered scans check each range they fetch. A mismatch fails the read with a segment-corruption error naming the file, the same as a failed full decode.
+
+### Maintenance
+
+The server runs maintenance on a schedule (`[maintenance]` in the config, every 5 minutes by default): compaction (keeping the indexes in step), index-journal recovery, retention (when `retention_policy` points to a policy file), blob garbage collection and trace-index backfill (indexing segments the trace index does not cover yet). A lease object in storage makes sure only one process in a deployment runs maintenance at a time, however many replicas share the bucket.
+
+The `lmql storage` commands (`verify`, `migrate`, `retention apply`, `delete-project`, `gc-blobs`, `repair-indexes`, `backfill-trace-index`, `compact`) go through the running server's admin API (`--server`, default `http://localhost:8080`, or `LMQL_SERVER`; `--api-key`/`LMQL_API_KEY` when the API requires one). With no server reachable they open the data directory directly; if another process holds it, mutating commands stop with an error instead of racing it. `--offline` skips the server.
 
 ## Index Structure
 
@@ -208,7 +223,7 @@ Background compaction maintains optimal segment sizes:
 
 - Segment count per partition exceeds threshold
 - Average segment size below target
-- Scheduled maintenance window
+- The server's maintenance schedule, or `lmql storage compact`
 
 ## Capacity Planning
 

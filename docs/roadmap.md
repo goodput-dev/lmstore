@@ -43,16 +43,18 @@ Implementation roadmap for LMQL: MVP-first approach with dev focus initially, op
   - v1: rkyv-encoded records (legacy, read-only)
   - v2: Vortex columnar files, one project per segment ([segment-format-v2.md](segment-format-v2.md))
   - Per-column statistics (Vortex zone maps + segment metadata)
-  - Integrity checksums (semantic + content checksum)
+  - Integrity checksums (semantic + content checksum, CRC32 per byte range checked on every read)
 - [x] Object storage abstraction (S3/GCS/MinIO/local)
   - Ranged reads (`get_range`, `size`), `copy`, storage class on put/copy
 - [x] Manifest/snapshot protocol
-  - Atomic commits
+  - Atomic commits (conditional puts; safe with several writers)
   - Garbage collection
+  - Storage leases (one maintenance runner per deployment)
   - Manifest v2: per-segment tier (hot/archive); v1 manifests still readable
-- [x] Scan pushdown (projection + time/project/name/service/status filters) with an equivalence test against full decode
+- [x] Scan pushdown (projection + time/project/name/service/status/kind/attribute filters, string patterns and regexes, `or`) with an equivalence test against full decode
 - [x] Retention (hot -> archive -> delete), project deletion, content-addressed media blobs
-- [x] `lmql storage verify | migrate | retention apply | delete-project | gc-blobs | repair-indexes`
+- [x] `lmql storage verify | migrate | retention apply | delete-project | gc-blobs | repair-indexes | backfill-trace-index | compact` (through the server's admin API when it runs)
+- [x] Scheduled maintenance in the server (compaction, index repair, retention, blob GC, trace-index backfill)
 
 #### 0.3 Ingest Pipeline
 - [x] OTLP/gRPC receiver

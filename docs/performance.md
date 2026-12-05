@@ -83,24 +83,36 @@ Cost estimation SHOULD include:
 
 ### 4.7 Segment format measurements
 
-`cargo bench -p lmql-bench --bench storage` (criterion, warm-up 1 s, measurement 5 s), 10,000 datagen spans in one project (3-10 attributes each, events, half with GenAI model/token attributes). Run on an Intel i9-12950HX, rustc 1.97.1, with release profile overrides `CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` (the workspace default is fat LTO with 1 codegen unit). Data held in memory; no network.
+`cargo bench -p lmql-bench --bench storage` (criterion, warm-up 1 s, measurement 5 s), 10,000 datagen spans in one project (3-10 attributes each, events, half with GenAI model/token attributes). Run on an Intel i9-12950HX (24 threads), rustc 1.97.1, with release profile overrides `CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` (the workspace default is fat LTO with 1 codegen unit). Data held in memory; no network.
 
 | | v1 (rkyv) | v2 (Vortex) | Parquet (zstd, reference) |
 |---|---|---|---|
-| Size | 6,161,376 B | 1,221,727 B (5.0x smaller than v1) | 894,505 B |
-| Encode (median) | 26.8 ms | 162.3 ms | 63.8 ms |
-| Full decode to spans (median) | 27.3 ms | 57.0 ms | 42.0 ms |
-| Filtered, projected scan (median) | 33.9 ms | 2.39 ms (in memory), 2.09 ms (ranged reads from object storage) | 5.49 ms |
+| Size | 6,161,376 B | 829,391 B (7.4x smaller than v1, 9% smaller than Parquet) | 913,230 B |
+| Encode (median) | 24.1 ms | 143.4 ms | 64.2 ms |
+| Full decode to spans (median) | 31.6 ms | 54.0 ms | 37.6 ms |
+| Filtered, projected scan (median) | 30.8 ms | 2.40 ms (in memory), 2.30 ms (ranged reads from object storage) | 5.21 ms |
 
-These numbers are for v2 with integer id columns (`trace_id_hi/lo`, `span_id`, `parent_span_id` as UInt64, format minor 1). The previous run, with ids stored as Binary, measured 1,185,226 B, 205.5 ms encode, 52.2 ms decode and 2.70/2.92 ms scans; the dataset generator is not seeded (the Parquet reference also moved, 903,516 -> 894,505 B), so small differences between runs are partly data, and the size change is within that noise.
+This run (December 2026) was made on a shared machine under a load average of about 40 on 24 hardware threads, so absolute times are noisier and somewhat higher than an idle run; compare formats within the run. The previous run (idle machine, before range checksums and payload compression) measured 1,221,727 B for v2 against 894,505 B for Parquet, 162.3 ms encode, 57.0 ms decode, and 2.39 ms / 2.09 ms scans.
 
-Filtered scan: `name = <frequent name> AND start_time >= median`, projected to the core columns, 94 matching rows; all three formats return the same rows. The v2 ranged scan fetched 388,339 B in 2 requests (31.8% of the file, most of it the minimum ~64 KiB tail read plus the projected columns); the object size comes from a `size` call here, while query scans take it from the manifest and skip that request. The v1 path must fetch and decode the whole object. The Parquet path uses projection only (no row-group pruning or row filter), decoding projected rows and filtering them.
+v2 files now carry range checksums (verified on every read, including the ranged scan) and use the compact BtrBlocks profile (zstd strings) for the payload columns `attributes`, `resource_attributes`, `events`, `links` and `media` (`segment::SEGMENT_COMPRESSION`). Profiling by column (`cargo run --release -p lmql-bench --example segment_profile`) showed the attribute lists at 809,688 B of the 1.22 MB file (Parquet: 508,382 B for the same column) and the JSON events at 42,512 B (Parquet: 14,734 B); with the compact profile the attribute column is about 438,000 B. Writer variants measured on the same data:
+
+| Variant | File size | Filtered scan (same-run A/B, loaded machine) |
+|---|---|---|
+| Default profile, sorted by `(project, start_time)` (before) | 1,226,591 B | 2.52-3.04 ms in memory, 2.25-2.64 ms ranged |
+| Compact profile on every column | 748,759 B | 3.39-3.73 ms in memory, 3.51-3.65 ms ranged (rejected: the filtered columns then need zstd decoding) |
+| **Compact profile on payload columns only (chosen)** | 829,671 B | 2.32-2.57 ms in memory, 2.53-2.93 ms ranged |
+| Compact everywhere, sorted by `(project, trace_id, start_time)` | 711,012 B | not timed (rejected: weakens start-time pruning inside files) |
+| Compact everywhere, 16,384-row blocks | 735,336 B | not timed (0.7% smaller; coarser zone maps) |
+
+The chosen variant fetches the same bytes for the scan as the default profile (390,639 vs 390,403 B in 3 requests; the share of the file is higher only because the file is smaller). Its scan times overlap the default profile's under this load; the ranged scan's median over the A/B runs was about 8% higher and the in-memory one about 10% lower, which is within the run-to-run spread here. Encode got faster (143 ms vs 162 ms) and decode stayed level.
+
+Filtered scan: `name = <frequent name> AND start_time >= median`, projected to the core columns, 94 matching rows; all three formats return the same rows. The object size comes from a `size` call here, while query scans take it from the manifest and skip that request. The v1 path must fetch and decode the whole object. The Parquet path uses projection only (no row-group pruning or row filter), decoding projected rows and filtering them.
 
 Reading the numbers:
-- v2 encode is about 6x slower than v1 and 2.5x slower than Parquet. It includes Vortex's sampling compressor, the content checksum and the Arrow conversion. Encoding runs once per segment in background flush/compaction, off the query path.
-- Full decode includes both checksum verifications for v2 (semantic + content checksum over every field) and the integer-to-binary id conversion; the v1 and Parquet decodes verify less (v1 semantic checksum only, Parquet none).
-- The scan is the query path: v2 is about 14x faster than v1 and about 2.3x faster than the projection-only Parquet reference here, and reads under a third of the bytes.
-- Parquet+zstd files are about 27% smaller than v2 on this data, the opposite of Vortex's published ~3% advantage ([vortex.dev](https://vortex.dev/)). Integer ids did not close the gap: random 64-bit ids are incompressible either way, so storing them as integers mainly saves Binary offsets and enables id filters rather than shrinking the file. The JSON events column and the attribute lists are the likely remaining contributors; this has not been tuned.
+- v2 encode is about 6x slower than v1 and 2.2x slower than Parquet. It includes Vortex's sampling compressor, the content checksum, the range checksums and the Arrow conversion. Encoding runs once per segment in background flush/compaction, off the query path.
+- Full decode includes both checksum verifications for v2 (semantic + content checksum over every field) plus the range checksums and the integer-to-binary id conversion; the v1 and Parquet decodes verify less (v1 semantic checksum only, Parquet none).
+- The scan is the query path: v2 is about 13x faster than v1 and about 2.2x faster than the projection-only Parquet reference here, and reads under half of the bytes.
+- The earlier size gap (Parquet 27% smaller) came from the attribute lists and the JSON columns, which the default BtrBlocks profile does not zstd-compress. Random 64-bit ids remain incompressible in both formats.
 - Segment pruning by manifest stats and the trace index is not in this single-segment benchmark; its effect is checked for correctness in `pushdown_equivalence.rs` but not timed.
 
 Not measured: S3/MinIO latency (the MinIO backend benches skip when `LMQL_MINIO_*` is not reachable; none was available), cold-cache runs, and multi-segment end-to-end query latency.
