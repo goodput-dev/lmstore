@@ -131,6 +131,17 @@ impl S3Backend {
         Self { store }
     }
 
+    /// Keep every key under `prefix` (several stores, or test runs, in
+    /// one bucket).
+    pub fn with_prefix(self, prefix: &str) -> Self {
+        Self {
+            store: Arc::new(object_store::prefix::PrefixStore::new(
+                self.store,
+                prefix.to_string(),
+            )),
+        }
+    }
+
     /// Create from environment variables
     pub fn from_env() -> Result<Self> {
         Self::new(S3Config::from_env())

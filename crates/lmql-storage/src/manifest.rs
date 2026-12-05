@@ -330,7 +330,18 @@ pub struct Manifest {
     /// Secondary index: min_timestamp_ms -> segment indices
     /// Uses BTreeMap for efficient range queries
     time_index: BTreeMap<i64, Vec<usize>>,
+
+    /// Project deletions (project -> deletion time, ms). See
+    /// [`Manifest::delete_project_spans_before`].
+    deleted_projects: Arc<BTreeMap<String, i64>>,
+
+    /// WAL files whose spans are committed (file identity hash -> commit
+    /// time, ms). See [`Manifest::record_wal_files`].
+    wal_files: Arc<BTreeMap<u64, i64>>,
 }
+
+/// How long [`Manifest::record_wal_files`] remembers a committed WAL file.
+pub const WAL_FILE_MEMORY: chrono::Duration = chrono::Duration::hours(24);
 
 impl Default for Manifest {
     fn default() -> Self {
@@ -348,7 +359,56 @@ impl Manifest {
             segments: Arc::new(Vec::new()),
             project_index: HashMap::new(),
             time_index: BTreeMap::new(),
+            deleted_projects: Arc::new(BTreeMap::new()),
+            wal_files: Arc::new(BTreeMap::new()),
         }
+    }
+
+    /// Record WAL files (by identity hash) as committed in this version, and
+    /// forget those committed more than [`WAL_FILE_MEMORY`] ago.
+    ///
+    /// The WAL compactor commits a file's spans once: segment ids derived
+    /// from the file stop a second commit while those segments exist, and
+    /// this record stops it after storage compaction merged them away (a
+    /// slow compaction on another server that read the file before it was
+    /// unregistered).
+    pub fn record_wal_files(&mut self, files: &[u64], now: DateTime<Utc>) {
+        let now_ms = now.timestamp_millis();
+        let cutoff = now_ms - WAL_FILE_MEMORY.num_milliseconds();
+        let map = Arc::make_mut(&mut self.wal_files);
+        map.retain(|_, at| *at >= cutoff);
+        for file in files {
+            map.insert(*file, now_ms);
+        }
+    }
+
+    /// Whether the spans of a WAL file (identity hash) are committed.
+    pub fn wal_file_committed(&self, file: u64) -> bool {
+        self.wal_files.contains_key(&file)
+    }
+
+    /// Record that `project` was deleted at `at`: spans of it written before
+    /// then that are still in flight (a WAL file not yet compacted) must not
+    /// be committed or shown. Spans written later (the project name used
+    /// again) are kept. Recorded in the same commit that removes the
+    /// project's segments, so a writer committing in-flight spans sees it
+    /// atomically ([`Self::is_deleted_before`]).
+    pub fn delete_project_spans_before(&mut self, project: &str, at: DateTime<Utc>) {
+        Arc::make_mut(&mut self.deleted_projects)
+            .insert(project.to_string(), at.timestamp_millis());
+    }
+
+    /// Whether spans of `project` written at `written_at_ms` belong to a
+    /// deletion of the project (were written before it).
+    pub fn is_deleted_before(&self, project: &str, written_at_ms: i64) -> bool {
+        self.deleted_projects
+            .get(project)
+            .is_some_and(|deleted| written_at_ms <= *deleted)
+    }
+
+    /// Project deletions (project, deletion time in ms).
+    pub fn deleted_projects(&self) -> &BTreeMap<String, i64> {
+        &self.deleted_projects
     }
 
     /// Get immutable reference to segments
@@ -533,6 +593,22 @@ impl Manifest {
                         .unwrap_or_default(),
                 })
                 .collect(),
+            deleted_projects: self
+                .deleted_projects
+                .iter()
+                .map(|(project, at)| crate::wire::WireProjectDeletion {
+                    project: project.clone(),
+                    deleted_at_ms: *at,
+                })
+                .collect(),
+            wal_files: self
+                .wal_files
+                .iter()
+                .map(|(file, at)| crate::wire::WireWalFileRecord {
+                    file: *file,
+                    committed_at_ms: *at,
+                })
+                .collect(),
         };
         wire.to_bytes().map_err(Error::Serialization)
     }
@@ -672,12 +748,25 @@ impl Manifest {
                         }
                     })
                     .collect();
-                return Ok(Self::from_parts(
+                let mut manifest = Self::from_parts(
                     wire.format_version,
                     wire.version,
                     ms(wire.created_at_ms),
                     segments,
-                ));
+                );
+                manifest.deleted_projects = Arc::new(
+                    wire.deleted_projects
+                        .into_iter()
+                        .map(|d| (d.project, d.deleted_at_ms))
+                        .collect(),
+                );
+                manifest.wal_files = Arc::new(
+                    wire.wal_files
+                        .into_iter()
+                        .map(|w| (w.file, w.committed_at_ms))
+                        .collect(),
+                );
+                return Ok(manifest);
             }
         }
 
@@ -801,6 +890,8 @@ impl Manifest {
             segments: Arc::new(segments),
             project_index: HashMap::new(),
             time_index: BTreeMap::new(),
+            deleted_projects: Arc::new(BTreeMap::new()),
+            wal_files: Arc::new(BTreeMap::new()),
         };
         // Rebuild secondary indexes after deserialization
         manifest.rebuild_indexes();
@@ -1137,6 +1228,36 @@ mod tests {
         assert_eq!(v2.format_version, MANIFEST_FORMAT_VERSION_V2);
         assert_eq!(v2.segments()[0].stats, None);
         assert_eq!(v2.segments()[0].storage_key, "segments/x.vortex");
+    }
+
+    #[test]
+    fn test_manifest_reads_from_unaligned_bytes() {
+        // Object storage responses are byte slices at arbitrary addresses.
+        let mut m = Manifest::new();
+        let segment = crate::segment::Segment::new(vec![lmql_core::Span::new("op", "p")]);
+        let data = segment.serialize().unwrap();
+        m.add_segment(SegmentEntry::for_segment(
+            &segment,
+            "segments/x.vortex",
+            &data,
+        ));
+        let at = Utc.timestamp_millis_opt(1_700_000_000_000).unwrap();
+        m.delete_project_spans_before("gone", at);
+        let back = Manifest::deserialize(&m.serialize().unwrap()).unwrap();
+        assert!(back.is_deleted_before("gone", at.timestamp_millis()));
+        assert!(!back.is_deleted_before("gone", at.timestamp_millis() + 1));
+        assert!(!back.is_deleted_before("p", 0));
+        m.record_wal_files(&[7], Utc::now() - chrono::Duration::hours(25));
+        m.record_wal_files(&[9], Utc::now());
+        let back = Manifest::deserialize(&m.serialize().unwrap()).unwrap();
+        assert!(back.wal_file_committed(9));
+        assert!(!back.wal_file_committed(7), "forgotten after a day");
+        for bytes in [m.serialize().unwrap(), m.serialize_v3().unwrap()] {
+            let mut shifted = vec![0u8; bytes.len() + 1];
+            shifted[1..].copy_from_slice(&bytes);
+            let back = Manifest::deserialize(&shifted[1..]).unwrap();
+            assert_eq!(back.segment_count(), 1);
+        }
     }
 
     #[test]

@@ -573,11 +573,16 @@ pub async fn delete_project(
         journal.aborted().await?;
         return Err(e);
     }
+    // Spans of the project still in flight (a WAL file not compacted yet)
+    // were written before now; the tombstone keeps them from being
+    // committed later or shown meanwhile.
+    let deleted_at = Utc::now();
     let commit = manifest
         .commit_edit(|m| {
             let entries = m.entries_mut();
             entries.retain(|e| !removed.contains(&e.id));
             entries.extend(new_entries.iter().cloned());
+            m.delete_project_spans_before(project, deleted_at);
         })
         .await;
     if let Err(e) = commit {

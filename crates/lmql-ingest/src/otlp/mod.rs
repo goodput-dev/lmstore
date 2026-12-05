@@ -5,17 +5,20 @@
 //!
 //! # Example
 //!
-//! ```ignore
+//! ```no_run
 //! use lmql_ingest::otlp::OtlpReceiver;
 //! use lmql_ingest::SpanReceiver;
 //!
-//! let (rx, tx) = SpanReceiver::new(1000);
+//! # async fn run() -> Result<(), tonic::transport::Error> {
+//! let (_rx, tx) = SpanReceiver::new(1000);
 //! let receiver = OtlpReceiver::new(tx, "default-project");
 //!
-//! // Create gRPC server
-//! let server = tonic::transport::Server::builder()
+//! // Serve OTLP/gRPC.
+//! tonic::transport::Server::builder()
 //!     .add_service(receiver.into_service())
-//!     .serve("0.0.0.0:4317".parse().unwrap());
+//!     .serve("0.0.0.0:4317".parse().unwrap())
+//!     .await
+//! # }
 //! ```
 
 pub mod convert;

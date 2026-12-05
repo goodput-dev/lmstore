@@ -12,6 +12,37 @@ use lmql_core::{
 };
 use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 
+/// Validate and deserialize an rkyv archive.
+///
+/// rkyv needs the archive aligned in memory. Bytes read from object storage
+/// can start at any address (an S3 response body is a slice of a larger
+/// buffer), so unaligned input is first copied into an aligned buffer.
+pub fn decode_rkyv<T>(data: &[u8]) -> Result<T, String>
+where
+    T: Archive,
+    T::Archived: for<'a> rkyv::bytecheck::CheckBytes<rkyv::validation::validators::DefaultValidator<'a>>
+        + RkyvDeserialize<T, rkyv::Infallible>,
+{
+    fn decode<T>(data: &[u8]) -> Result<T, String>
+    where
+        T: Archive,
+        T::Archived: for<'a> rkyv::bytecheck::CheckBytes<rkyv::validation::validators::DefaultValidator<'a>>
+            + RkyvDeserialize<T, rkyv::Infallible>,
+    {
+        let archived = rkyv::check_archived_root::<T>(data).map_err(|e| e.to_string())?;
+        archived
+            .deserialize(&mut rkyv::Infallible)
+            .map_err(|e: std::convert::Infallible| match e {})
+    }
+    if (data.as_ptr() as usize).is_multiple_of(16) {
+        decode(data)
+    } else {
+        let mut aligned = rkyv::AlignedVec::with_capacity(data.len());
+        aligned.extend_from_slice(data);
+        decode(&aligned)
+    }
+}
+
 /// Key-value pair for attributes (rkyv-serializable)
 #[derive(Clone, Debug, Archive, RkyvSerialize, RkyvDeserialize)]
 #[archive(check_bytes)]
@@ -252,12 +283,7 @@ impl WireSegmentFile {
 
     /// Deserialize from bytes using rkyv (with validation)
     pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
-        let archived =
-            rkyv::check_archived_root::<WireSegmentFile>(data).map_err(|e| e.to_string())?;
-
-        // Deserialize to owned type
-        rkyv::Deserialize::deserialize(archived, &mut rkyv::Infallible)
-            .map_err(|e: std::convert::Infallible| match e {})
+        decode_rkyv::<WireSegmentFile>(data)
     }
 
     /// Zero-copy access to archived data
@@ -348,10 +374,7 @@ impl WireManifestV3 {
     }
 
     pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
-        let archived =
-            rkyv::check_archived_root::<WireManifestV3>(data).map_err(|e| e.to_string())?;
-        rkyv::Deserialize::deserialize(archived, &mut rkyv::Infallible)
-            .map_err(|e: std::convert::Infallible| match e {})
+        decode_rkyv::<WireManifestV3>(data)
     }
 }
 
@@ -416,6 +439,28 @@ pub struct WireManifestV4 {
     pub version: u64,
     pub created_at_ms: i64,
     pub segments: Vec<WireSegmentEntryV4>,
+    /// Deleted projects and when (ms): spans of the project written before
+    /// then (still in a WAL when it was deleted) are never committed.
+    pub deleted_projects: Vec<WireProjectDeletion>,
+    /// WAL files whose spans are committed (hash of the file's identity,
+    /// commit time in ms), kept for a day.
+    pub wal_files: Vec<WireWalFileRecord>,
+}
+
+/// A committed WAL file in manifest v4.
+#[derive(Clone, Debug, Archive, RkyvSerialize, RkyvDeserialize)]
+#[archive(check_bytes)]
+pub struct WireWalFileRecord {
+    pub file: u64,
+    pub committed_at_ms: i64,
+}
+
+/// A deleted project in manifest v4.
+#[derive(Clone, Debug, Archive, RkyvSerialize, RkyvDeserialize)]
+#[archive(check_bytes)]
+pub struct WireProjectDeletion {
+    pub project: String,
+    pub deleted_at_ms: i64,
 }
 
 impl WireManifestV4 {
@@ -426,10 +471,7 @@ impl WireManifestV4 {
     }
 
     pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
-        let archived =
-            rkyv::check_archived_root::<WireManifestV4>(data).map_err(|e| e.to_string())?;
-        rkyv::Deserialize::deserialize(archived, &mut rkyv::Infallible)
-            .map_err(|e: std::convert::Infallible| match e {})
+        decode_rkyv::<WireManifestV4>(data)
     }
 }
 
@@ -451,10 +493,7 @@ impl WireManifestV2 {
     }
 
     pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
-        let archived =
-            rkyv::check_archived_root::<WireManifestV2>(data).map_err(|e| e.to_string())?;
-        rkyv::Deserialize::deserialize(archived, &mut rkyv::Infallible)
-            .map_err(|e: std::convert::Infallible| match e {})
+        decode_rkyv::<WireManifestV2>(data)
     }
 }
 
@@ -482,12 +521,7 @@ impl WireManifest {
 
     /// Deserialize from bytes using rkyv (with validation)
     pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
-        let archived =
-            rkyv::check_archived_root::<WireManifest>(data).map_err(|e| e.to_string())?;
-
-        // Deserialize to owned type
-        rkyv::Deserialize::deserialize(archived, &mut rkyv::Infallible)
-            .map_err(|e: std::convert::Infallible| match e {})
+        decode_rkyv::<WireManifest>(data)
     }
 }
 
@@ -520,11 +554,7 @@ impl WireTraceLocations {
 
     /// Deserialize from bytes using rkyv (with validation)
     pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
-        let archived =
-            rkyv::check_archived_root::<WireTraceLocations>(data).map_err(|e| e.to_string())?;
-
-        rkyv::Deserialize::deserialize(archived, &mut rkyv::Infallible)
-            .map_err(|e: std::convert::Infallible| match e {})
+        decode_rkyv::<WireTraceLocations>(data)
     }
 }
 
@@ -559,11 +589,7 @@ impl WirePartitionEntries {
 
     /// Deserialize from bytes using rkyv (with validation)
     pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
-        let archived =
-            rkyv::check_archived_root::<WirePartitionEntries>(data).map_err(|e| e.to_string())?;
-
-        rkyv::Deserialize::deserialize(archived, &mut rkyv::Infallible)
-            .map_err(|e: std::convert::Infallible| match e {})
+        decode_rkyv::<WirePartitionEntries>(data)
     }
 }
 
