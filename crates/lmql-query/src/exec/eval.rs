@@ -1403,6 +1403,9 @@ impl Evaluator {
             }
             (Value::String(l), Value::String(r)) => Value::Bool(l == r),
             (Value::Duration(l), Value::Duration(r)) => Value::Bool(l == r),
+            // Without this, `<=` (`<` or `=`) excluded equal timestamps and
+            // `>` (`not <=`) included them.
+            (Value::Timestamp(l), Value::Timestamp(r)) => Value::Bool(l == r),
             (Value::Duration(l), Value::Int(r)) | (Value::Int(r), Value::Duration(l)) => {
                 Value::Bool(l == r)
             }
