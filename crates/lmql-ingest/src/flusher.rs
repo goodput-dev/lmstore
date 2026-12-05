@@ -96,7 +96,38 @@ impl SegmentFlusher {
     /// I/O uploads to storage. The manifest commit is atomic after all uploads succeed.
     #[instrument(skip(self, segments), fields(count = segments.len()))]
     pub async fn flush_batch(&self, segments: Vec<Segment>) -> Result<FlushStats> {
-        if segments.is_empty() {
+        self.flush_batch_inner(segments, None).await
+    }
+
+    /// Like [`Self::flush_batch`], but idempotent per segment id: segments
+    /// whose id the manifest already holds are not added again (their
+    /// uploaded copies are deleted), and every upload goes to a key of its
+    /// own so that two writers of the same id never overwrite each other's
+    /// committed file. With ids derived from the source (see the WAL
+    /// compactor) a source flushed twice, by a retry or by two servers at
+    /// once, is committed once. `admit` is checked against the manifest in
+    /// the same atomic commit (e.g. that the segment's project was not
+    /// deleted since its spans were written); a segment it rejects is not
+    /// added either. `also` makes further edits in the same commit (e.g.
+    /// recording the sources as committed); it runs even when no segment
+    /// is added.
+    #[instrument(skip(self, segments, admit, also), fields(count = segments.len()))]
+    pub async fn flush_batch_once(
+        &self,
+        segments: Vec<Segment>,
+        admit: impl Fn(&lmql_storage::manifest::Manifest, &SegmentEntry) -> bool + Send + Sync,
+        also: impl Fn(&mut lmql_storage::manifest::Manifest) + Send + Sync,
+    ) -> Result<FlushStats> {
+        self.flush_batch_inner(segments, Some((&admit, &also)))
+            .await
+    }
+
+    async fn flush_batch_inner(
+        &self,
+        segments: Vec<Segment>,
+        once: Option<(&Admit<'_>, &Also<'_>)>,
+    ) -> Result<FlushStats> {
+        if segments.is_empty() && once.is_none() {
             return Ok(FlushStats::default());
         }
 
@@ -121,7 +152,11 @@ impl SegmentFlusher {
             .map(|segment| {
                 let data = segment.serialize()?;
                 let size_bytes = data.len();
-                let storage_key = segment.metadata.storage_key();
+                let storage_key = if once.is_some() {
+                    attempt_key(&segment.metadata.storage_key())
+                } else {
+                    segment.metadata.storage_key()
+                };
                 let stats = lmql_storage::manifest::EntryStats::from_spans(&segment.spans);
                 let footer_checksum = lmql_storage::segment::footer_checksum(&data);
                 Ok(SerializedSegment {
@@ -183,8 +218,37 @@ impl SegmentFlusher {
         }
 
         // Phase 3: Atomic manifest commit
-        let segment_count = entries.len();
-        let manifest_version = self.manifest.commit_segments(entries).await?;
+        let (segment_count, manifest_version) = if let Some((admit, also)) = once {
+            let mut added = std::collections::HashSet::new();
+            let version = self
+                .manifest
+                .commit_edit(|m| {
+                    added.clear();
+                    // Judged against the manifest before this commit's edits.
+                    let admitted: Vec<SegmentEntry> = entries
+                        .iter()
+                        .filter(|e| m.find_segment(e.id).is_none() && admit(m, e))
+                        .cloned()
+                        .collect();
+                    for entry in admitted {
+                        added.insert(entry.id);
+                        m.add_segment(entry);
+                    }
+                    also(m);
+                })
+                .await?;
+            for entry in entries.iter().filter(|e| !added.contains(&e.id)) {
+                total_spans -= entry.span_count;
+                total_bytes -= entry.size_bytes;
+                if let Err(e) = self.storage.delete(&entry.storage_key).await {
+                    tracing::warn!(key = %entry.storage_key, error = %e, "failed to delete duplicate segment upload");
+                }
+            }
+            (added.len(), version)
+        } else {
+            let count = entries.len();
+            (count, self.manifest.commit_segments(entries).await?)
+        };
         self.unpin(&pinned).await;
 
         tracing::info!(
@@ -223,6 +287,23 @@ impl SegmentFlusher {
     /// Get the total number of segments in the manifest
     pub async fn segment_count(&self) -> usize {
         self.manifest.current().await.segment_count()
+    }
+}
+
+/// Whether a segment may be committed, judged against the manifest it would
+/// be committed to.
+type Admit<'a> =
+    dyn Fn(&lmql_storage::manifest::Manifest, &SegmentEntry) -> bool + Send + Sync + 'a;
+/// Further edits made in the same commit.
+type Also<'a> = dyn Fn(&mut lmql_storage::manifest::Manifest) + Send + Sync + 'a;
+
+/// `segments/.../{id}.vortex` -> `segments/.../{id}.{attempt}.vortex`: a key
+/// no other upload uses.
+fn attempt_key(key: &str) -> String {
+    let attempt = &uuid::Uuid::new_v4().simple().to_string()[..12];
+    match key.rsplit_once('.') {
+        Some((stem, ext)) => format!("{}.{}.{}", stem, attempt, ext),
+        None => format!("{}.{}", key, attempt),
     }
 }
 

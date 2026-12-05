@@ -35,6 +35,7 @@ thiserror = { workspace = true }
 # Utilities
 chrono = { workspace = true }
 uuid = { workspace = true }
+sha2 = { workspace = true }
 hostname = { workspace = true }
 
 # Observability

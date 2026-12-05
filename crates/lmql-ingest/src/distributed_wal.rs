@@ -66,7 +66,8 @@ pub struct WireWalFile {
     /// Node that wrote this file
     pub node_id: String,
 
-    /// Timestamp when file was created
+    /// When the oldest span in the file was accepted (ms): every span in it
+    /// was accepted at or after this time, and before the file was written.
     pub created_at_ms: i64,
 
     /// Sequence number within node
@@ -126,6 +127,12 @@ pub struct DistributedHotWal {
     /// Local buffer of spans not yet flushed to S3
     local_buffer: RwLock<Vec<Span>>,
 
+    /// When the oldest span in `local_buffer` was accepted (ms; 0 when
+    /// empty). A WAL file records this as its time, so that every span in it
+    /// was accepted at or after it: a project deletion compares against it
+    /// (see `Manifest::is_deleted_before`).
+    buffer_since_ms: std::sync::atomic::AtomicI64,
+
     /// Current sequence number for this node
     sequence: RwLock<u64>,
 
@@ -168,6 +175,7 @@ impl DistributedHotWal {
         Ok(Self {
             node_id,
             local_buffer: RwLock::new(Vec::with_capacity(config.max_buffer_size)),
+            buffer_since_ms: std::sync::atomic::AtomicI64::new(0),
             sequence: RwLock::new(sequence),
             storage,
             coordinator,
@@ -203,6 +211,7 @@ impl DistributedHotWal {
         Ok(Self {
             node_id,
             local_buffer: RwLock::new(Vec::new()),
+            buffer_since_ms: std::sync::atomic::AtomicI64::new(0),
             sequence: RwLock::new(0),
             storage,
             coordinator,
@@ -231,6 +240,12 @@ impl DistributedHotWal {
 
         // Add to local buffer
         let mut buffer = self.local_buffer.write().await;
+        if buffer.is_empty() {
+            self.buffer_since_ms.store(
+                Utc::now().timestamp_millis(),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+        }
         buffer.extend(spans);
 
         // Check if we need to force flush
@@ -245,12 +260,15 @@ impl DistributedHotWal {
     /// Flush the local buffer to S3
     #[instrument(skip(self))]
     pub async fn flush_to_s3(&self) -> Result<Option<WalFileMeta>> {
-        let spans = {
+        let (spans, since_ms) = {
             let mut buffer = self.local_buffer.write().await;
             if buffer.is_empty() {
                 return Ok(None);
             }
-            std::mem::take(&mut *buffer)
+            let since = self
+                .buffer_since_ms
+                .swap(0, std::sync::atomic::Ordering::SeqCst);
+            (std::mem::take(&mut *buffer), since)
         };
 
         let span_count = spans.len();
@@ -263,7 +281,12 @@ impl DistributedHotWal {
         };
 
         // Create WAL file
-        let wal_file = WireWalFile::new(self.node_id.clone(), seq, spans);
+        // Its time is when the oldest of its spans was accepted, not now:
+        // a project deleted while they waited here then covers them all.
+        let mut wal_file = WireWalFile::new(self.node_id.clone(), seq, spans);
+        if since_ms > 0 {
+            wal_file.created_at_ms = since_ms;
+        }
 
         // Serialize with rkyv
         let data = rkyv::to_bytes::<_, 4096>(&wal_file)
@@ -316,6 +339,15 @@ impl DistributedHotWal {
         &self,
         predicate: impl Fn(&Span) -> bool + Send + Sync + 'static,
     ) -> Result<Vec<Span>> {
+        self.query_all_written(move |_, span| predicate(span)).await
+    }
+
+    /// Like [`Self::query_all`]; the predicate also gets the time the span's
+    /// WAL file was written (ms, from the file's header).
+    pub async fn query_all_written(
+        &self,
+        predicate: impl Fn(i64, &Span) -> bool + Send + Sync + 'static,
+    ) -> Result<Vec<Span>> {
         // Get list of all WAL files from coordinator
         let wal_files = self.coordinator.list_wal_files().await?;
 
@@ -353,21 +385,20 @@ impl DistributedHotWal {
     async fn read_and_filter(
         storage: Arc<dyn ObjectStorage>,
         meta: WalFileMeta,
-        predicate: Arc<impl Fn(&Span) -> bool>,
+        predicate: Arc<impl Fn(i64, &Span) -> bool>,
     ) -> Result<Vec<Span>> {
         let data = storage.get(&meta.key).await?;
 
-        let archived = rkyv::check_archived_root::<WireWalFile>(&data)
-            .map_err(|e| Error::Serialization(e.to_string()))?;
-
-        // Deserialize (infallible)
+        // Validated and copied to an aligned buffer if needed (object
+        // storage bodies can start at any address).
         let wal_file: WireWalFile =
-            rkyv::Deserialize::deserialize(archived, &mut rkyv::Infallible).unwrap();
+            lmql_storage::wire::decode_rkyv(&data).map_err(Error::Serialization)?;
 
+        let written_at_ms = wal_file.created_at_ms;
         let spans: Vec<Span> = wal_file
             .into_spans()
             .into_iter()
-            .filter(|s| predicate(s))
+            .filter(|s| predicate(written_at_ms, s))
             .collect();
 
         Ok(spans)
@@ -398,8 +429,17 @@ impl DistributedHotWal {
         })
     }
 
-    /// Start background cleanup task (removes old WAL files)
-    pub fn start_background_cleanup(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
+    /// Start background cleanup task: expires the in-memory hot index and,
+    /// with `delete_files`, removes WAL files older than the hot window.
+    ///
+    /// With compaction running, pass `false`: the compactor deletes each
+    /// WAL file once its spans are committed to segments, and deleting by
+    /// age would lose the spans of any file compaction has not reached yet
+    /// (a slow or failing cycle).
+    pub fn start_background_cleanup(
+        self: Arc<Self>,
+        delete_files: bool,
+    ) -> tokio::task::JoinHandle<()> {
         let hot_window = self.config.hot_window;
         let cleanup_interval = hot_window / 2;
 
@@ -407,8 +447,10 @@ impl DistributedHotWal {
             let mut ticker = tokio::time::interval(cleanup_interval);
             loop {
                 ticker.tick().await;
-                if let Err(e) = self.cleanup_old_files().await {
-                    warn!(error = %e, "Background WAL cleanup failed");
+                if delete_files {
+                    if let Err(e) = self.cleanup_old_files().await {
+                        warn!(error = %e, "Background WAL cleanup failed");
+                    }
                 }
                 self.hot_index.cleanup_expired().await;
             }

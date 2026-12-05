@@ -182,7 +182,12 @@ impl DistributedIngestPipeline {
         self.background_tasks.push(flush_handle);
 
         // Start hot WAL cleanup
-        let cleanup_handle = self.hot_wal.clone().start_background_cleanup();
+        // Compaction deletes WAL files once committed; without it they
+        // expire after the hot window.
+        let cleanup_handle = self
+            .hot_wal
+            .clone()
+            .start_background_cleanup(self.compactor.is_none());
         self.background_tasks.push(cleanup_handle);
 
         // Start compaction if enabled
