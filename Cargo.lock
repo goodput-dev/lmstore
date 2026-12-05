@@ -2955,6 +2955,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "crc32fast",
  "futures",
  "lmql-core",
  "object_store",

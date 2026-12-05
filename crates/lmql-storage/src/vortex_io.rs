@@ -107,6 +107,7 @@ pub struct ObjectStorageReadAt {
     size: Option<u64>,
     coalesce: CoalesceConfig,
     stats: Arc<ReadStats>,
+    verifier: Option<Arc<crate::integrity::RangeVerifier>>,
 }
 
 impl ObjectStorageReadAt {
@@ -117,7 +118,15 @@ impl ObjectStorageReadAt {
             size: None,
             coalesce: CoalesceConfig::object_storage(),
             stats: Arc::new(ReadStats::default()),
+            verifier: None,
         }
+    }
+
+    /// Verify every range read against the file's checksum table (see
+    /// [`crate::integrity`]): reads are widened to whole checksummed ranges.
+    pub fn with_verifier(mut self, verifier: Arc<crate::integrity::RangeVerifier>) -> Self {
+        self.verifier = Some(verifier);
+        self
     }
 
     /// Provide the object size up front (saves a `HEAD`).
@@ -169,24 +178,43 @@ impl VortexReadAt for ObjectStorageReadAt {
         let storage = self.storage.clone();
         let key = self.key.clone();
         let stats = self.stats.clone();
+        let verifier = self.verifier.clone();
         async move {
+            let wanted = offset..offset + length as u64;
+            // With a checksum table, fetch whole checksummed ranges.
+            let fetch = match verifier.as_ref().and_then(|v| v.table()) {
+                Some(Some(table)) => table.widen(wanted.clone()),
+                _ => wanted.clone(),
+            };
             let bytes = storage
-                .get_range(&key, offset..offset + length as u64)
+                .get_range(&key, fetch.clone())
                 .await
                 .map_err(to_vortex_err)?;
-            if bytes.len() != length {
+            if bytes.len() as u64 != fetch.end - fetch.start {
                 return Err(vortex_err!(
                     "short read from {}: wanted {} bytes at {}, got {}",
                     key,
-                    length,
-                    offset,
+                    fetch.end - fetch.start,
+                    fetch.start,
                     bytes.len()
                 ));
             }
             stats.requests.fetch_add(1, Ordering::Relaxed);
-            stats.bytes.fetch_add(length as u64, Ordering::Relaxed);
+            stats.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            if let Some(verifier) = &verifier {
+                match verifier.table() {
+                    Some(Some(table)) => {
+                        table
+                            .verify_within(fetch.start, &bytes)
+                            .map_err(|e| vortex_err!("{}: {}", key, e))?;
+                    }
+                    Some(None) => {}
+                    None => verifier.record_early(fetch.start, bytes.clone()),
+                }
+            }
+            let start = (wanted.start - fetch.start) as usize;
             let mut buf = ByteBufferMut::with_capacity_aligned(length, alignment);
-            buf.extend_from_slice(&bytes);
+            buf.extend_from_slice(&bytes[start..start + length]);
             Ok(BufferHandle::new_host(buf.freeze()))
         }
         .boxed()

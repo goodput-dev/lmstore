@@ -36,6 +36,7 @@ thiserror = { workspace = true }
 # Utilities
 chrono = { workspace = true }
 uuid = { workspace = true }
+crc32fast = "1.5"
 
 # Observability
 tracing = { workspace = true }

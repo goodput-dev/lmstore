@@ -489,30 +489,13 @@ impl Segment {
     }
 
     fn serialize_with_metadata(&self, meta: &SegmentFileMetadata) -> Result<Vec<u8>> {
-        use vortex::file::WriteOptionsSessionExt;
-
         let batch = columnar::spans_to_record_batch(&self.spans)?;
         let batch = match columnar::IdLayout::for_minor(meta.format_minor) {
             columnar::IdLayout::Integer => columnar::to_storage_batch(&batch)?,
             columnar::IdLayout::LegacyBinary => columnar::to_legacy_storage_batch(&batch)?,
         };
-        let array = vortex::arrow::convert::from_arrow_batch(&batch, false)
-            .map_err(|e| vortex_io::from_vortex_err("arrow -> vortex", e))?;
         let meta = serde_json::to_vec(meta).map_err(|e| Error::Serialization(e.to_string()))?;
-
-        let session = vortex_io::blocking_session();
-        let mut out: Vec<u8> = Vec::new();
-        vortex_io::block_on(
-            session
-                .write_options()
-                .with_metadata_segment(
-                    SEGMENT_METADATA_KEY,
-                    vortex::buffer::ByteBuffer::copy_from(meta),
-                )
-                .write(&mut out, array.to_array_stream()),
-        )
-        .map_err(|e| vortex_io::from_vortex_err("writing vortex segment", e))?;
-        Ok(out)
+        write_vortex(&batch, Some(meta))
     }
 
     /// Serialize in the legacy v1 format (tests, benches and fixtures only).
@@ -573,6 +556,7 @@ impl Segment {
             .open_buffer(vortex::buffer::ByteBuffer::copy_from(data))
             .map_err(|e| corrupted("unknown", format!("invalid vortex file: {}", e)))?;
         let meta = parse_file_metadata(file.metadata_segment(SEGMENT_METADATA_KEY))?;
+        verify_range_checksums(&file, data, &meta.segment_id)?;
         let layout = vortex_io::id_layout(file.dtype());
         let schema = match layout {
             columnar::IdLayout::Integer => columnar::storage_schema(),
@@ -729,6 +713,43 @@ pub(crate) mod hex {
         }
         result
     }
+}
+
+/// Write a storage-schema batch as a Vortex file the way segments are
+/// written, with an optional `lmql.segment` metadata segment.
+fn write_vortex(batch: &arrow::array::RecordBatch, meta: Option<Vec<u8>>) -> Result<Vec<u8>> {
+    use vortex::file::WriteOptionsSessionExt;
+
+    let array = vortex::arrow::convert::from_arrow_batch(batch, false)
+        .map_err(|e| vortex_io::from_vortex_err("arrow -> vortex", e))?;
+    let session = vortex_io::blocking_session();
+    let mut options = session.write_options();
+    if let Some(meta) = meta {
+        options = options.with_metadata_segment(
+            SEGMENT_METADATA_KEY,
+            vortex::buffer::ByteBuffer::copy_from(meta),
+        );
+    }
+    // Every buffer up to the footer is checksummed (see `integrity`).
+    let mut sink = crate::integrity::ChecksummingWrite::new(options.deferred_metadata());
+    vortex_io::block_on(options.write(&mut sink, array.to_array_stream()))
+        .map_err(|e| vortex_io::from_vortex_err("writing vortex segment", e))?;
+    Ok(sink.out)
+}
+
+/// Verify a whole v2 file in memory against its checksum table (files
+/// written before range checksums have none and pass).
+pub(crate) fn verify_range_checksums(
+    file: &vortex::file::VortexFile,
+    data: &[u8],
+    id: &str,
+) -> Result<()> {
+    if let Some(table) = file.metadata_segment(crate::integrity::CHECKSUMS_METADATA_KEY) {
+        let table = crate::integrity::ChecksumTable::decode(table.as_slice())
+            .map_err(|e| corrupted(id, e.to_string()))?;
+        table.verify_file(data).map_err(|e| corrupted(id, e))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

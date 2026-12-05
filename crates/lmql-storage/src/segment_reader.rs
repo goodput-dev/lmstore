@@ -18,6 +18,7 @@
 
 use crate::backend::ObjectStorage;
 use crate::columnar::{self, col, IdLayout};
+use crate::integrity::{ChecksumTable, RangeVerifier, CHECKSUMS_METADATA_KEY};
 use crate::manifest::{EntryStats, SegmentEntry};
 use crate::segment::{catch_decode_panic, Segment, SegmentFormat};
 use crate::vortex_io::{self, ObjectStorageReadAt};
@@ -552,8 +553,10 @@ impl SegmentReader {
             SegmentSource::Bytes(b) => {
                 let file = session
                     .open_options()
+                    .include_metadata()
                     .open_buffer(vortex::buffer::ByteBuffer::copy_from(b.as_ref()))
                     .map_err(|e| open_err("unknown", e))?;
+                crate::segment::verify_range_checksums(&file, b, "unknown")?;
                 Ok((file, "unknown".into()))
             }
             SegmentSource::Object {
@@ -563,18 +566,25 @@ impl SegmentReader {
                 expected_rows,
             } => {
                 let open = |size: Option<u64>| {
-                    let mut read_at = ObjectStorageReadAt::new(storage.clone(), key.clone());
+                    let verifier = RangeVerifier::new();
+                    let mut read_at = ObjectStorageReadAt::new(storage.clone(), key.clone())
+                        .with_verifier(verifier.clone());
                     if let Some(size) = size {
                         read_at = read_at.with_size(size);
                     }
-                    session.open_options().open(Arc::new(read_at))
+                    let opening = session
+                        .open_options()
+                        .include_metadata()
+                        .open(Arc::new(read_at));
+                    async move { opening.await.map(|file| (file, verifier)) }
                 };
-                let file = match open(*size).await {
-                    Ok(file) => file,
+                let (file, verifier) = match open(*size).await {
+                    Ok(opened) => opened,
                     // A stale or wrong recorded size: ask the store instead.
                     Err(_) if size.is_some() => open(None).await.map_err(|e| open_err(key, e))?,
                     Err(e) => return Err(open_err(key, e)),
                 };
+                Self::install_checksums(&file, &verifier, storage, key).await?;
                 if let Some(expected) = expected_rows {
                     if file.row_count() != *expected {
                         return Err(corrupted(
@@ -590,6 +600,33 @@ impl SegmentReader {
                 Ok((file, key.clone()))
             }
         }
+    }
+
+    /// Install the file's checksum table in the reader and verify what was
+    /// read while opening (whole checksummed ranges only partly read then
+    /// are fetched and checked now).
+    async fn install_checksums(
+        file: &vortex::file::VortexFile,
+        verifier: &RangeVerifier,
+        storage: &Arc<dyn ObjectStorage>,
+        key: &str,
+    ) -> Result<()> {
+        let table = match file.metadata_segment(CHECKSUMS_METADATA_KEY) {
+            Some(raw) => Some(
+                ChecksumTable::decode(raw.as_slice()).map_err(|e| corrupted(key, e.to_string()))?,
+            ),
+            None => None,
+        };
+        let partial = verifier.install(table).map_err(|e| corrupted(key, e))?;
+        if let Some(Some(table)) = verifier.table() {
+            for range in partial {
+                let data = storage.get_range(key, range.clone()).await?;
+                table
+                    .verify_within(range.start, &data)
+                    .map_err(|e| corrupted(key, e))?;
+            }
+        }
+        Ok(())
     }
 
     async fn scan_v2(
@@ -934,6 +971,95 @@ mod tests {
         if let Ok(spans) = result {
             assert_eq!(spans.len(), segment.spans.len());
         }
+    }
+
+    /// Corrupt each checksummed range of a file in turn and run a projected,
+    /// filtered scan through ranged reads: it must either fail with a
+    /// corruption error or (when it did not read that range) return exactly
+    /// the original rows. Some corruptions must be caught by the projected
+    /// scan and some must not affect it at all.
+    #[tokio::test]
+    async fn projected_scans_verify_the_ranges_they_read() {
+        use crate::integrity::{ChecksumTable, CHECKSUMS_METADATA_KEY};
+        use vortex::file::OpenOptionsSessionExt;
+
+        let segment = Segment::new(spans());
+        let bytes = segment.serialize().unwrap();
+        let file = vortex_io::blocking_session()
+            .open_options()
+            .include_metadata()
+            .open_buffer(vortex::buffer::ByteBuffer::copy_from(bytes.as_slice()))
+            .unwrap();
+        let table = ChecksumTable::decode(
+            file.metadata_segment(CHECKSUMS_METADATA_KEY)
+                .unwrap()
+                .as_slice(),
+        )
+        .unwrap();
+        assert!(table.entries.len() > 10, "{} ranges", table.entries.len());
+        table.verify_file(&bytes).unwrap();
+
+        let storage: Arc<dyn ObjectStorage> = Arc::new(MemoryBackend::new());
+        let key = "segments/x/corrupt.vortex";
+        let projection: &[&str] = &[col::NAME, col::START_TIME_NS];
+        let filter = ScanFilter {
+            names: Some(vec!["op.1".into()]),
+            ..Default::default()
+        };
+        let scan = |data: Vec<u8>| {
+            let storage = storage.clone();
+            let filter = filter.clone();
+            async move {
+                storage.put(key, Bytes::from(data)).await.unwrap();
+                SegmentReader::scan_spans(
+                    SegmentSource::object(storage.clone(), key),
+                    Some(projection),
+                    &filter,
+                )
+                .await
+            }
+        };
+        let expected: Vec<(String, i64)> = scan(bytes.clone())
+            .await
+            .unwrap()
+            .iter()
+            .map(|s| (s.name.clone(), s.start_time.timestamp_nanos_opt().unwrap()))
+            .collect();
+        assert_eq!(expected.len(), 600);
+
+        let (mut detected, mut unaffected) = (0, 0);
+        for entry in &table.entries {
+            let mut corrupt = bytes.clone();
+            corrupt[(entry.offset + entry.len as u64 / 2) as usize] ^= 0x5A;
+            match scan(corrupt).await {
+                Err(Error::SegmentCorrupted { reason, .. }) => {
+                    assert!(
+                        reason.contains("checksum mismatch") || reason.contains("invalid vortex"),
+                        "{}",
+                        reason
+                    );
+                    detected += 1;
+                }
+                Err(e) => panic!("corruption surfaced as a non-corruption error: {}", e),
+                Ok(spans) => {
+                    let got: Vec<(String, i64)> = spans
+                        .iter()
+                        .map(|s| (s.name.clone(), s.start_time.timestamp_nanos_opt().unwrap()))
+                        .collect();
+                    assert_eq!(
+                        got, expected,
+                        "silently wrong rows after corrupting {:?}",
+                        entry
+                    );
+                    unaffected += 1;
+                }
+            }
+        }
+        assert!(detected > 0, "no corruption detected");
+        assert!(
+            unaffected > 0,
+            "every range was read: the scan was not partial"
+        );
     }
 
     #[tokio::test]
