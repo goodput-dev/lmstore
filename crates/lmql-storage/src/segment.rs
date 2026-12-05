@@ -723,7 +723,10 @@ fn write_vortex(batch: &arrow::array::RecordBatch, meta: Option<Vec<u8>>) -> Res
     let array = vortex::arrow::convert::from_arrow_batch(batch, false)
         .map_err(|e| vortex_io::from_vortex_err("arrow -> vortex", e))?;
     let session = vortex_io::blocking_session();
-    let mut options = session.write_options();
+    let mut options =
+        session
+            .write_options()
+            .with_strategy(write_strategy(&session, SEGMENT_COMPRESSION, None));
     if let Some(meta) = meta {
         options = options.with_metadata_segment(
             SEGMENT_METADATA_KEY,
@@ -735,6 +738,75 @@ fn write_vortex(batch: &arrow::array::RecordBatch, meta: Option<Vec<u8>>) -> Res
     vortex_io::block_on(options.write(&mut sink, array.to_array_stream()))
         .map_err(|e| vortex_io::from_vortex_err("writing vortex segment", e))?;
     Ok(sink.out)
+}
+
+/// How segment columns are compressed.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompressionProfile {
+    /// BtrBlocks defaults for every column.
+    Default,
+    /// BtrBlocks' compact profile (zstd for strings, denser numeric
+    /// encodings) for every column.
+    Compact,
+    /// Compact for the payload columns that queries rarely filter on
+    /// ([`COMPACT_COLUMNS`]), defaults for the rest.
+    CompactPayload,
+}
+
+/// Columns written with the compact profile under
+/// [`CompressionProfile::CompactPayload`]: the bulk of a segment's bytes
+/// (attribute lists, JSON events/links, media lists), read by full decodes
+/// and attribute predicates but not by core-column scans.
+pub const COMPACT_COLUMNS: &[&str] = &[
+    columnar::col::ATTRIBUTES,
+    columnar::col::RESOURCE_ATTRIBUTES,
+    columnar::col::EVENTS,
+    columnar::col::LINKS,
+    columnar::col::MEDIA,
+];
+
+/// The profile segment files are written with.
+///
+/// On the benchmark corpus (docs/performance.md §4.7) `CompactPayload` cuts
+/// files from about 1.23 MB to 0.83 MB (Parquet+zstd: 0.90 MB) and leaves
+/// core-column scans as fast as before; `Compact` gets to 0.75 MB but makes
+/// those scans about 40% slower, because the filtered columns then need
+/// zstd decoding.
+pub const SEGMENT_COMPRESSION: CompressionProfile = CompressionProfile::CompactPayload;
+
+/// The Vortex layout/compression strategy for segment files.
+fn write_strategy(
+    session: &vortex::session::VortexSession,
+    profile: CompressionProfile,
+    row_block_size: Option<usize>,
+) -> std::sync::Arc<dyn vortex::layout::LayoutStrategy> {
+    let builder = |compact: bool| {
+        let mut compressor = vortex::compressor::BtrBlocksCompressorBuilder::from_session(session);
+        if compact {
+            compressor = compressor.with_compact();
+        }
+        let mut strategy = vortex::file::WriteStrategyBuilder::from_session(session)
+            .with_btrblocks_builder(compressor);
+        if let Some(rows) = row_block_size {
+            strategy = strategy.with_row_block_size(rows);
+        }
+        strategy
+    };
+    match profile {
+        CompressionProfile::Default => builder(false).build(),
+        CompressionProfile::Compact => builder(true).build(),
+        CompressionProfile::CompactPayload => {
+            let mut strategy = builder(false);
+            for column in COMPACT_COLUMNS {
+                strategy = strategy.with_field_writer(
+                    vortex::dtype::FieldPath::from(vortex::dtype::Field::from(*column)),
+                    builder(true).build(),
+                );
+            }
+            strategy.build()
+        }
+    }
 }
 
 /// Verify a whole v2 file in memory against its checksum table (files
@@ -750,6 +822,34 @@ pub(crate) fn verify_range_checksums(
         table.verify_file(data).map_err(|e| corrupted(id, e))?;
     }
     Ok(())
+}
+
+/// Size of a batch written as a segment-style Vortex file (profiling).
+#[doc(hidden)]
+pub fn vortex_size_of_batch(batch: &arrow::array::RecordBatch) -> Result<usize> {
+    Ok(write_vortex(batch, None)?.len())
+}
+
+/// Size of a batch written with experimental writer settings (profiling).
+#[doc(hidden)]
+pub fn vortex_size_with(
+    batch: &arrow::array::RecordBatch,
+    profile: CompressionProfile,
+    row_block_size: Option<usize>,
+) -> Result<usize> {
+    use vortex::file::WriteOptionsSessionExt;
+    let array = vortex::arrow::convert::from_arrow_batch(batch, false)
+        .map_err(|e| vortex_io::from_vortex_err("arrow -> vortex", e))?;
+    let session = vortex_io::blocking_session();
+    let mut out: Vec<u8> = Vec::new();
+    vortex_io::block_on(
+        session
+            .write_options()
+            .with_strategy(write_strategy(&session, profile, row_block_size))
+            .write(&mut out, array.to_array_stream()),
+    )
+    .map_err(|e| vortex_io::from_vortex_err("writing vortex segment", e))?;
+    Ok(out.len())
 }
 
 #[cfg(test)]
