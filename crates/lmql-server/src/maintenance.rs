@@ -49,6 +49,9 @@ impl MaintenanceService {
             .unwrap_or_else(|_| chrono::Duration::minutes(2));
         runner.lease_wait = config.maintenance.lease_wait;
         runner.journal_min_age = runner.lease_ttl;
+        runner.replaced_object_grace =
+            chrono::Duration::from_std(config.maintenance.replaced_segment_grace)
+                .unwrap_or_else(|_| chrono::Duration::minutes(10));
         Self {
             runner,
             config,
@@ -84,6 +87,15 @@ impl MaintenanceService {
                 .blob_gc
                 .then(|| chrono::Duration::hours(m.blob_gc_grace_hours as i64)),
             backfill_batch: (m.trace_backfill_batch > 0).then_some(m.trace_backfill_batch),
+            // No longer than a requested operation waits for the lease
+            // (`lease_wait`) or half the interval, and at least 10 s; the
+            // rest continues next cycle. Raise `lease_wait` if compaction
+            // falls behind.
+            compaction_budget: Some(
+                (m.interval / 2)
+                    .min(m.lease_wait)
+                    .max(std::time::Duration::from_secs(10)),
+            ),
         })
     }
 

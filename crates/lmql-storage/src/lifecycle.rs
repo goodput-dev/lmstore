@@ -36,6 +36,20 @@ pub trait SegmentLifecycleHook: Send + Sync {
     fn flush(&self) -> Result<()> {
         Ok(())
     }
+
+    /// How long objects replaced by a journaled commit (old segment files,
+    /// a deleted project's objects) stay in storage after the commit.
+    ///
+    /// A query reads the manifest once and opens its segments one after
+    /// another, so a segment it planned with can be replaced while the
+    /// query runs (by compaction here or on another server). With a grace
+    /// period the replaced files stay readable until it passes, and the
+    /// next maintenance run after that deletes them ([`recover_index_journal`]).
+    /// Zero (the default) deletes at once, for tools working on a store
+    /// no server reads.
+    fn replaced_object_grace(&self) -> chrono::Duration {
+        chrono::Duration::zero()
+    }
 }
 
 /// A hook that does nothing.
@@ -298,6 +312,11 @@ pub struct IndexJournal {
     pub removed: Vec<SegmentId>,
     /// Objects to delete once the commit is durable (replaced segment files).
     pub delete_after_commit: Vec<String>,
+    /// Set once the commit is durable when deletion waits for a grace
+    /// period ([`SegmentLifecycleHook::replaced_object_grace`]): the
+    /// operation is committed and is finished from this time on.
+    #[serde(default)]
+    pub finish_after: Option<DateTime<Utc>>,
 }
 
 impl IndexJournal {
@@ -345,6 +364,7 @@ impl<'a> JournaledCommit<'a> {
             added,
             removed,
             delete_after_commit,
+            finish_after: None,
         };
         let body = serde_json::to_vec(&journal).map_err(|e| Error::Serialization(e.to_string()))?;
         storage
@@ -367,8 +387,22 @@ impl<'a> JournaledCommit<'a> {
 
     /// The manifest commit succeeded: drop the replaced segments from the
     /// indexes, delete their objects and the journal record.
+    ///
+    /// With a [grace period](SegmentLifecycleHook::replaced_object_grace)
+    /// the journal record is kept, marked committed, and a later
+    /// [`recover_index_journal`] finishes it once the period has passed;
+    /// until then readers holding an older manifest still find every file.
     pub async fn committed(self) -> Result<()> {
-        finish_committed(self.storage, self.hook, &self.journal).await
+        let grace = self.hook.replaced_object_grace();
+        if grace <= chrono::Duration::zero() {
+            return finish_committed(self.storage, self.hook, &self.journal).await;
+        }
+        let mut journal = self.journal;
+        journal.finish_after = Some(Utc::now() + grace);
+        let body = serde_json::to_vec(&journal).map_err(|e| Error::Serialization(e.to_string()))?;
+        self.storage
+            .put(&journal.key(), bytes::Bytes::from(body))
+            .await
     }
 
     /// The operation failed before the manifest commit: undo the index
@@ -449,6 +483,13 @@ pub struct JournalRecoveryReport {
     pub rolled_back: Vec<String>,
     /// Journals younger than `min_age` (left alone: may be in flight).
     pub in_flight: Vec<String>,
+    /// Committed operations whose replaced objects were deleted now that
+    /// their grace period has passed (normal operation, not a repair).
+    #[serde(default)]
+    pub finished_after_grace: Vec<String>,
+    /// Committed operations still inside their grace period.
+    #[serde(default)]
+    pub awaiting_grace: Vec<String>,
 }
 
 /// Repair indexes and storage after a crash during a journaled operation.
@@ -478,6 +519,16 @@ pub async fn recover_index_journal(
                 continue;
             }
         };
+        if let Some(finish_after) = journal.finish_after {
+            // Committed; its replaced objects wait out the grace period.
+            if now < finish_after {
+                report.awaiting_grace.push(journal.id);
+            } else {
+                finish_committed(storage, hook, &journal).await?;
+                report.finished_after_grace.push(journal.id);
+            }
+            continue;
+        }
         if now - journal.created_at < min_age {
             report.in_flight.push(journal.id);
             continue;

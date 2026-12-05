@@ -898,13 +898,28 @@ impl SegmentReader {
                         .open(Arc::new(read_at));
                     async move { opening.await.map(|file| (file, verifier)) }
                 };
+                // A file that is gone was replaced after the reader took its
+                // manifest (and its grace period has passed): report that,
+                // not corruption.
+                let fail = |e| async move {
+                    match storage.exists(key).await {
+                        Ok(false) => Error::SegmentNotFound {
+                            segment_id: format!(
+                                "{} (replaced since the query read the manifest; retry it)",
+                                key
+                            ),
+                        },
+                        _ => open_err(key, e),
+                    }
+                };
                 let (file, verifier) = match open(*size).await {
                     Ok(opened) => opened,
                     // A stale or wrong recorded size: ask the store instead.
-                    Err(_) if size.is_some() && footer.is_none() => {
-                        open(None).await.map_err(|e| open_err(key, e))?
-                    }
-                    Err(e) => return Err(open_err(key, e)),
+                    Err(_) if size.is_some() && footer.is_none() => match open(None).await {
+                        Ok(opened) => opened,
+                        Err(e) => return Err(fail(e).await),
+                    },
+                    Err(e) => return Err(fail(e).await),
                 };
                 Self::install_checksums(&file, &verifier, storage, key).await?;
                 if let Some(expected) = expected_rows {

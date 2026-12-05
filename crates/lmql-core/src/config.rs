@@ -122,6 +122,17 @@ pub struct MaintenanceConfig {
     pub blob_gc_grace_hours: u64,
     /// Segments backfilled into the trace index per cycle (0 disables)
     pub trace_backfill_batch: usize,
+    /// How long files replaced by compaction, migration, retention or
+    /// project deletion stay in storage, so that queries which planned
+    /// with an older manifest (on this or another server) can still read
+    /// them. Longer than the longest query; deletion happens at the first
+    /// cycle after it passes.
+    #[serde(default = "default_replaced_segment_grace", with = "humantime_serde")]
+    pub replaced_segment_grace: Duration,
+}
+
+fn default_replaced_segment_grace() -> Duration {
+    Duration::from_secs(600)
 }
 
 impl Default for MaintenanceConfig {
@@ -135,6 +146,7 @@ impl Default for MaintenanceConfig {
             blob_gc: true,
             blob_gc_grace_hours: 24,
             trace_backfill_batch: 200,
+            replaced_segment_grace: default_replaced_segment_grace(),
         }
     }
 }

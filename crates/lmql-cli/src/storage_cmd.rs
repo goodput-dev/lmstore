@@ -522,6 +522,18 @@ pub async fn repair_indexes(target: &Target) -> anyhow::Result<()> {
     for id in &report.in_flight {
         println!("  left recent operation {} (may still be running)", id);
     }
+    for id in &report.finished_after_grace {
+        println!(
+            "  deleted the files operation {} replaced (grace period over)",
+            id
+        );
+    }
+    for id in &report.awaiting_grace {
+        println!(
+            "  kept the files operation {} replaced (still in its grace period for running queries)",
+            id
+        );
+    }
     println!(
         "\n{} operation(s) completed, {} rolled back",
         report.completed.len(),

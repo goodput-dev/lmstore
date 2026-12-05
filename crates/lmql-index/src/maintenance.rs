@@ -15,7 +15,9 @@ use chrono::{DateTime, Utc};
 use lmql_core::{Error, Result};
 use lmql_storage::compactor::{CompactionPolicy, CompactionStats, Compactor};
 use lmql_storage::lease::{Lease, MAINTENANCE_LEASE};
-use lmql_storage::lifecycle::{self, JournalRecoveryReport, MigrationReport, VerifyReport};
+use lmql_storage::lifecycle::{
+    self, JournalRecoveryReport, MigrationReport, SegmentLifecycleHook, VerifyReport,
+};
 use lmql_storage::retention::{
     self, BlobGcOptions, BlobGcReport, ProjectDeletionReport, RetentionConfig, RetentionReport,
 };
@@ -108,6 +110,10 @@ pub struct CycleConfig {
     pub blob_gc_grace: Option<chrono::Duration>,
     /// Segments to backfill into the trace index per cycle; `None` skips it.
     pub backfill_batch: Option<usize>,
+    /// Compaction starts no new merge after this much time in the cycle
+    /// (the rest waits for the next cycle), so the lease is free again for
+    /// requested operations such as a project deletion. `None`: no limit.
+    pub compaction_budget: Option<std::time::Duration>,
 }
 
 /// Result of a scheduled cycle.
@@ -141,6 +147,37 @@ pub struct Maintenance {
     /// belong to a previous lease holder still finishing a commit). Defaults
     /// to the lease ttl; a CLI working on a store no server uses can pass 0.
     pub journal_min_age: chrono::Duration,
+    /// How long files replaced by compaction, migration, retention or
+    /// project deletion stay readable for queries already running
+    /// ([`SegmentLifecycleHook::replaced_object_grace`]). Zero deletes them
+    /// at once (for a CLI on a store no server reads).
+    pub replaced_object_grace: chrono::Duration,
+}
+
+/// The index set as lifecycle hook, with the maintenance grace period for
+/// replaced files.
+#[derive(Clone)]
+struct MaintenanceHook {
+    indexes: IndexSet,
+    grace: chrono::Duration,
+}
+
+impl SegmentLifecycleHook for MaintenanceHook {
+    fn segment_removed(&self, id: &lmql_storage::SegmentId) -> Result<()> {
+        self.indexes.segment_removed(id)
+    }
+
+    fn segment_written(&self, segment: &lmql_storage::Segment) -> Result<()> {
+        self.indexes.segment_written(segment)
+    }
+
+    fn flush(&self) -> Result<()> {
+        self.indexes.flush()
+    }
+
+    fn replaced_object_grace(&self) -> chrono::Duration {
+        self.grace
+    }
 }
 
 impl Maintenance {
@@ -156,6 +193,14 @@ impl Maintenance {
             lease_ttl: chrono::Duration::minutes(2),
             lease_wait: std::time::Duration::from_secs(30),
             journal_min_age: chrono::Duration::minutes(2),
+            replaced_object_grace: chrono::Duration::zero(),
+        }
+    }
+
+    fn hook(&self) -> MaintenanceHook {
+        MaintenanceHook {
+            indexes: self.indexes.clone(),
+            grace: self.replaced_object_grace,
         }
     }
 
@@ -213,7 +258,7 @@ impl Maintenance {
     async fn run_op(&self, op: MaintenanceOp, lease: Option<&Lease>) -> Result<MaintenanceOutcome> {
         let storage = self.storage.clone();
         let manifest = ManifestManager::new(storage.clone()).await?;
-        let hook = &self.indexes;
+        let hook = &self.hook();
         Ok(match op {
             MaintenanceOp::Verify { segment } => MaintenanceOutcome::Verify(
                 lifecycle::verify_segments(&*storage, &manifest, segment.as_deref()).await?,
@@ -269,7 +314,7 @@ impl Maintenance {
                 let keep_going = lease_check(lease);
                 MaintenanceOutcome::Compact(
                     Compactor::new(storage, Arc::new(manifest))
-                        .with_hook(Arc::new(self.indexes.clone()))
+                        .with_hook(Arc::new(self.hook()))
                         .run_while(&keep_going)
                         .await?,
                 )
@@ -285,7 +330,7 @@ impl Maintenance {
         lifecycle::recover_index_journal(
             &*self.storage,
             manifest,
-            &self.indexes,
+            &self.hook(),
             self.journal_min_age,
         )
         .await
@@ -315,10 +360,10 @@ impl Maintenance {
         .await
     }
 
-    /// One scheduled maintenance cycle: journal recovery, compaction,
-    /// retention (which ends with blob GC), blob GC (without retention) and
-    /// trace-index backfill, all under one lease. Does nothing if another
-    /// process holds the lease. A failing step is recorded and the next one
+    /// One scheduled maintenance cycle: journal recovery, retention (which
+    /// ends with blob GC) or blob GC alone, compaction and trace-index
+    /// backfill, all under one lease. If another process holds
+    /// the lease only the backfill of this process's own trace index runs. A failing step is recorded and the next one
     /// still runs; a lost lease stops the cycle.
     pub async fn run_cycle(&self, config: &CycleConfig) -> Result<CycleReport> {
         let mut report = CycleReport {
@@ -329,6 +374,20 @@ impl Maintenance {
             Ok(lease) => lease,
             Err(holder) => {
                 report.skipped_lease_held_by = Some(holder);
+                // The trace index is this process's own: it must cover the
+                // segments other servers write and compact too, or lookups
+                // here scan every segment it lacks. Backfilling only reads
+                // shared storage, so it needs no lease.
+                if let (Some(batch), Some(_)) = (config.backfill_batch, &self.indexes.trace) {
+                    let manifest = ManifestManager::new(self.storage.clone()).await?;
+                    match self.backfill(&manifest, Some(batch), false, None).await {
+                        Ok(r) => report.backfill = Some(r),
+                        Err(e) => report.errors.push(("backfill".into(), e.to_string())),
+                    }
+                    if let Err(e) = self.indexes.flush() {
+                        report.errors.push(("flush_indexes".into(), e.to_string()));
+                    }
+                }
                 return Ok(report);
             }
         };
@@ -352,17 +411,9 @@ impl Maintenance {
         }
 
         step!("journal", journal, self.recover_journals(&manifest).await);
-        if let Some(policy) = &config.compaction {
-            let keep_going = lease_check(Some(&lease));
-            step!(
-                "compaction",
-                compaction,
-                Compactor::with_policy(self.storage.clone(), manifest.clone(), policy.clone())
-                    .with_hook(Arc::new(self.indexes.clone()))
-                    .run_while(&keep_going)
-                    .await
-            );
-        }
+        // Retention first: deleting expired data is the obligation, and it
+        // must not wait behind a long compaction (which would then also
+        // merge data about to be deleted).
         if let Some(retention_config) = &config.retention {
             step!(
                 "retention",
@@ -373,7 +424,7 @@ impl Maintenance {
                     retention_config,
                     Utc::now(),
                     false,
-                    &self.indexes,
+                    &self.hook(),
                 )
                 .await
             );
@@ -392,6 +443,22 @@ impl Maintenance {
                     },
                 )
                 .await
+            );
+        }
+        if let Some(policy) = &config.compaction {
+            let deadline = config
+                .compaction_budget
+                .map(|budget| std::time::Instant::now() + budget);
+            let lease_ok = lease_check(Some(&lease));
+            let keep_going =
+                move || lease_ok() && deadline.is_none_or(|d| std::time::Instant::now() < d);
+            step!(
+                "compaction",
+                compaction,
+                Compactor::with_policy(self.storage.clone(), manifest.clone(), policy.clone())
+                    .with_hook(Arc::new(self.hook()))
+                    .run_while(&keep_going)
+                    .await
             );
         }
         if let Some(batch) = config.backfill_batch {
@@ -482,6 +549,7 @@ mod tests {
             retention: None,
             blob_gc_grace: Some(chrono::Duration::hours(24)),
             backfill_batch: Some(100),
+            compaction_budget: None,
         };
         let skipped = a.run_cycle(&config).await.unwrap();
         assert_eq!(
@@ -492,6 +560,8 @@ mod tests {
             Some(true)
         );
         assert!(skipped.compaction.is_none());
+        // Its own trace index is still backfilled (no lease needed).
+        assert_eq!(skipped.backfill.map(|b| b.segments_indexed), Some(6));
         // ...and a requested mutating op fails clearly, a read-only one runs.
         let err = a.run(MaintenanceOp::Compact).await.unwrap_err();
         assert!(err.to_string().contains("running on b"), "{}", err);
@@ -515,6 +585,80 @@ mod tests {
         assert!(report.blob_gc.is_some());
         // The lease was released: b can run now.
         assert!(b.run(MaintenanceOp::RepairIndexes).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn replaced_files_stay_readable_for_the_grace_period() {
+        let (storage, _) = store_with_segments(4).await;
+        let mut m = maintenance(storage.clone(), "a");
+        m.replaced_object_grace = chrono::Duration::milliseconds(1500);
+        // A query planned against this manifest...
+        let before = ManifestManager::new(storage.clone()).await.unwrap();
+        let planned = before.current().await.segments().to_vec();
+        assert_eq!(planned.len(), 4);
+
+        // ...while compaction replaces every one of its segments.
+        let config = CycleConfig {
+            compaction: Some(CompactionPolicy {
+                age_threshold: std::time::Duration::ZERO,
+                min_segments_to_merge: 2,
+                ..Default::default()
+            }),
+            retention: None,
+            blob_gc_grace: None,
+            backfill_batch: None,
+            compaction_budget: None,
+        };
+        let report = m.run_cycle(&config).await.unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.compaction.unwrap().segments_merged, 4);
+        let after = ManifestManager::new(storage.clone()).await.unwrap();
+        assert_eq!(after.current().await.segment_count(), 1);
+        for entry in &planned {
+            assert!(storage.exists(&entry.storage_key).await.unwrap());
+            let spans = lmql_storage::segment_reader::SegmentReader::scan_spans(
+                lmql_storage::segment_reader::SegmentSource::for_entry(storage.clone(), entry),
+                None,
+                &lmql_storage::segment_reader::ScanFilter::all(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(spans.len(), entry.span_count);
+        }
+        let waiting = match m.run(MaintenanceOp::RepairIndexes).await.unwrap() {
+            MaintenanceOutcome::RepairIndexes(r) => r,
+            other => panic!("unexpected {:?}", other),
+        };
+        assert_eq!(waiting.awaiting_grace.len(), 1);
+        assert!(waiting.completed.is_empty() && waiting.rolled_back.is_empty());
+
+        // After the grace period the next run deletes them.
+        tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+        let done = match m.run(MaintenanceOp::RepairIndexes).await.unwrap() {
+            MaintenanceOutcome::RepairIndexes(r) => r,
+            other => panic!("unexpected {:?}", other),
+        };
+        assert_eq!(done.finished_after_grace, waiting.awaiting_grace);
+        for entry in &planned {
+            assert!(!storage.exists(&entry.storage_key).await.unwrap());
+            let err = lmql_storage::segment_reader::SegmentReader::scan_spans(
+                lmql_storage::segment_reader::SegmentSource::for_entry(storage.clone(), entry),
+                None,
+                &lmql_storage::segment_reader::ScanFilter::all(),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(err, Error::SegmentNotFound { .. }),
+                "a replaced file reads as not found, not corrupted: {}",
+                err
+            );
+        }
+        assert!(storage
+            .list(lmql_storage::lifecycle::INDEX_JOURNAL_PREFIX)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
