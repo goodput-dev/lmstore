@@ -13,7 +13,7 @@ Code: `crates/lmql-storage/src/{columnar,segment,segment_reader,vortex_io,segmen
 | Projects per segment | any | exactly one (`_mixed/` only for legacy data) |
 | Timestamps | milliseconds | nanoseconds |
 | Reads | whole object, full decode | file tail + byte ranges of the projected columns/chunks |
-| Pushdown | none | projection + filters (time, project, name, service, status; modality in the reader API) |
+| Pushdown | none | projection + filters (time, duration, project, name, service, status, GenAI models, token counts, trace id; modality in the reader API), segment pruning from manifest stats, trace index |
 | Integrity | semantic checksum | semantic checksum + content checksum over every field |
 | Media | n/a | references only; bytes in `blobs/{project_hash}/{sha256}` |
 
@@ -27,9 +27,9 @@ The logical schema is Arrow (`columnar::span_schema()`); it is written to Vortex
 
 | Column | Arrow type | Notes |
 |---|---|---|
-| `trace_id` | FixedSizeBinary(16) | stored as Binary, see §7 |
-| `span_id` | FixedSizeBinary(8) | stored as Binary |
-| `parent_span_id` | FixedSizeBinary(8), nullable | stored as Binary |
+| `trace_id_hi`, `trace_id_lo` | UInt64 | big-endian halves of the 16-byte trace id: `hi` = bytes 0..8, `lo` = bytes 8..16 |
+| `span_id` | UInt64 | the 8-byte span id read big-endian |
+| `parent_span_id` | UInt64, nullable | null for root spans |
 | `trace_flags` | UInt8 | |
 | `trace_state` | Utf8 | |
 | `project` | Utf8 | constant per v2 file |
@@ -48,28 +48,57 @@ The logical schema is Arrow (`columnar::span_schema()`); it is written to Vortex
 | `modality` | UInt8 | 0 text, 1 image, 2 audio, 3 video, 4 document, 5 mixed (derived from `lmql.media`) |
 | `media` | List<Struct{direction, modality, mime, size_bytes, sha256 FSB(32), blob_key, width, height, duration_ms}> | derived from `lmql.media` |
 
+Id columns are stored as integers (`columnar::{trace_id_to_u64s, span_id_to_u64}` and back), which is lossless for every 16/8-byte id (all-zero and all-0xff ids included) and lets Vortex bit-pack them and evaluate equality and `IN` filters on them. The Arrow schema seen by readers of the storage batch (`columnar::storage_schema()`) has these integer columns; `from_storage_batch` turns them back into the logical `FixedSizeBinary` ids, and the `vortex(...)`/file-table sources present them as hex strings.
+
+**Id layout and older files.** Files written before integer ids store `trace_id` (Binary, 16 bytes), `span_id` and `parent_span_id` (Binary, 8 bytes). The layout is detected from the file's schema (`IdLayout::detect`: a `trace_id` column means `LegacyBinary`, otherwise `Integer`), so no metadata read is needed to decide. The file metadata also records it: `format_minor` is `1` for integer ids and absent (read as `0`) in older files. Both layouts decode to the same spans and checksums; the reader projects and filters each file in its own layout. Legacy files are rewritten with integer ids when compaction merges them; `migrate` only converts v1.
+
 Dedicated columns are *moved* out of the attribute lists (only when the value has the column's type), never copied, so nothing is stored twice and decoding puts them back. The mapping is lossless: `record_batch_to_spans(spans_to_record_batch(x)) == x`, tested for every attribute variant, events, links, unicode, empty segments and nanosecond timestamps.
 
 ### File metadata
 
-A Vortex metadata segment under the key `lmql.segment` holds JSON (`SegmentFileMetadata`): `format_version` (2), `segment_id`, `created_at`, `span_count`, `min/max_timestamp`, `projects`, `checksum` (semantic: trace id, span id, name, project, millisecond timestamps; identical definition in v1 and v2 so manifests stay valid across migration), `content_checksum` (sha256 over a canonical encoding of every field), and column stats (span-name counts, service names, error count, duration range). It can be read without decoding span data (`Segment::read_file_metadata`).
+A Vortex metadata segment under the key `lmql.segment` holds JSON (`SegmentFileMetadata`): `format_version` (2), `format_minor` (1 = integer ids), `segment_id`, `created_at`, `span_count`, `min/max_timestamp`, `projects`, `checksum` (semantic: trace id, span id, name, project, millisecond timestamps; identical definition in v1 and v2 so manifests stay valid across migration), `content_checksum` (sha256 over a canonical encoding of every field), and column stats (span-name counts, service names, error count, duration range). It can be read without decoding span data (`Segment::read_file_metadata`).
 
 ## 3. Reads and pushdown
 
 `SegmentReader::scan(source, projection, filter)` returns a stream of Arrow record batches.
 
-- **v2**: opens the file through `ObjectStorageReadAt` (a `VortexReadAt` over any `ObjectStorage` using `get_range`), so only the tail (footer, at least ~64 KiB) and the needed column chunks are fetched. The projection becomes a Vortex `select`, the `ScanFilter` a Vortex filter expression, which Vortex evaluates against its zone maps and the data.
+- **v2**: opens the file through `ObjectStorageReadAt` (a `VortexReadAt` over any `ObjectStorage` using `get_range`), so only the tail (footer, at least ~64 KiB) and the needed column chunks are fetched. The projection becomes a Vortex `select`, the `ScanFilter` a Vortex filter expression (built for the file's id layout), which Vortex evaluates against its zone maps and the data. `SegmentSource::for_entry` uses the manifest's `size_bytes` as the object size, so no `HEAD` is sent; if the open fails with that size (a writer that recorded a different length) it retries once with the size from storage, and it checks the file's row count against the manifest's span count.
 - **v1**: fetches and decodes the whole object, filters rows, then projects, producing the same batches.
+- **Decoder panics**: some corrupt inputs make Vortex decoders panic. Opening and every batch of a streaming scan run inside `catch_unwind`; a panic becomes a corruption error naming the segment, so a bad file fails one query instead of a worker thread.
 
-The query engine (`SpanScanOperator`) derives a `ScanPushdown` from the query (`Planner::extract_scan_pushdown`, shown by `EXPLAIN` as `pushdown=[...]`). The pushed filter only ever *narrows to a superset* of the result: the query's own `where` still runs. `crates/lmql-query/tests/pushdown_equivalence.rs` checks 20 queries over v2, v1 and archived segments with pushdown on and off and requires identical rows.
+### Pushed predicates
 
-Rules (deliberately conservative):
+The query engine (`SpanScanOperator`) derives a `ScanPushdown` from the leading `where` stages (`Planner::extract_scan_pushdown`) and shows it in `EXPLAIN` as `pushdown=[...]`, e.g. `pushdown=[start_time>=2026-12-01T00:00:00Z, start_time<=2026-12-02T00:00:00Z, service in (checkout), status_code in (2), columns=core]`. The pushed filter only narrows to a *superset* of the result: the query's own `where` still runs, so a predicate that cannot be pushed exactly is pushed in a weaker form or not at all.
 
-- only the leading `where` stages before any reshaping stage are used, and joins disable pushdown;
-- time bounds: only *lower* bounds on `start_time`/`end_time` are pushed (`ago()`/`now()` are evaluated again later and only move forward);
-- `span.status`: only `"ok"` and `"unset"` are pushed (`span.status` renders errors as `"error: <msg>"`, so equality on errors is not a code filter);
-- service: only the `span.resource.service.name` form;
-- column projection to the core columns (no attributes/events/links/media) only when the query has a `select` or `summarize`, uses only `where/select/limit/sort/summarize/having`, has no CTEs, `let`, joins or set operations, and references only core `span.*` fields (`*` or bare `span` disable it).
+| Predicate | Pushed as |
+|---|---|
+| `span.start_time`, `span.end_time` with `>`, `>=`, `<`, `<=`, `==`, `between` (timestamps, `ago()`, `now()`) | inclusive nanosecond range; strict bounds become `±1 ns` |
+| `span.duration` with the same operators (durations or integers) | `duration_ns` range |
+| `span.status` `==`/`!=`/`in`/`not in` with `"ok"`, `"unset"`, `"error"`; `starts_with(span.status, "error")` | set of status codes (`!=` becomes the complement; an error with a message renders as `"error: <msg>"`, so equality with a specific error text pushes only `error`) |
+| service: `span.service`, `span.service_name`, `span.resource.service.name`, `span.resource.service_name`, `span.resource.attributes["service.name"]` with `==`/`in` | `service_name` set |
+| `span.name`, `span.attributes["gen_ai.request.model"]`/`["gen_ai.response.model"]` (and the dotted/`gen_ai_*` spellings) with `==`/`in` | string sets |
+| token counts `gen_ai.usage.input_tokens`/`output_tokens` with comparisons or `between` | range, passing rows where the column is null (the value may then be a non-integer attribute the `where` still sees) |
+| `span.trace_id == "<32 hex>"` / `in (...)` | `(trace_id_hi, trace_id_lo)` pairs; invalid hex pushes nothing |
+| `and` | intersection; `or` and other forms are not pushed |
+
+Upper time bounds such as `start_time < now()` are exact because a query evaluates `now()` once: the planner pins it (`LogicalPlan.now`) and execution reuses it.
+
+### Segment pruning
+
+Before opening any file the scan drops segments that cannot match:
+
+1. **Manifest stats.** Manifest format v3 stores per-entry stats (`EntryStats`): start-time max, end-time min, duration range, status codes present, and up to 64 distinct services, names and request/response models (a full set is dropped when it would exceed 64, meaning "unknown"). `ScanFilter::may_match_entry` checks them together with the segment's time bounds and project. Entries written before v3 have no stats and are only pruned by time and project.
+2. **Trace index.** For trace-id predicates the scan asks the trace index for the segments holding those traces. The index records which segments it covers (`indexed_segments`); segments it does not cover (written before indexing, or by a writer without an index hook) are always kept, so a partial index never hides rows.
+
+`EXPLAIN ANALYZE` reports both (`segments pruned: N by stats, M by trace index`).
+
+### Equivalence tests
+
+`crates/lmql-query/tests/pushdown_equivalence.rs` runs 20 general queries and 34 queries aimed at each pushed predicate (time bounds of every kind, status including negation, every service spelling, names, models, token ranges, trace ids) over a store with v2 integer-id, v2 legacy-binary-id, v1 and archived segments, with pushdown on and off, and requires identical rows. Further tests there check that stats and the trace index actually prune segments, that `EXPLAIN` shows the pushed predicates, and that trace lookups stay correct after compaction and migration.
+
+### Projection
+
+Column projection to the core columns (no attributes/events/links/media) is used only when the query has a `select` or `summarize`, uses only `where/select/limit/sort/summarize/having`, has no CTEs, `let`, joins or set operations, and references only core `span.*` fields (`*` or bare `span` disable it). Only the leading `where` stages before any reshaping stage are pushed, and joins disable pushdown.
 
 The `vortex('path')` source (`from vortex('file.vortex')`, also in SQL mode) reads any Vortex file, including segment files, as a table.
 
@@ -89,7 +118,8 @@ Vortex fits best: object-storage ranged reads and filter/projection pushdown com
 - **Writing**: ingest, compaction (which groups by time bucket, project and tier) and migration always write v2.
 - **Migration**: `lmql storage migrate [--dry-run]` decodes and verifies each v1 segment, splits it by project, writes v2, re-reads the result and checks the semantic checksum, swaps the manifest entries in one atomic commit (`ManifestManager::commit_edit`), and deletes the v1 object last. A single-project segment keeps its id; split parts get new ids and the trace/partition indexes are updated. Archived v1 segments stay archived.
 - **Verification**: `lmql storage verify [--segment <path|key|id>]` checks both formats (structure, both checksums, and consistency with the manifest entry).
-- **Manifest**: format v2 adds a tier per segment and nanosecond bounds. v1 manifests are still read (every segment hot, max bound widened by 999,999 ns) and are rewritten as v2 on the next commit.
+- **Manifest**: format v2 adds a tier per segment and nanosecond bounds; format v3 adds per-entry stats (§3). v1 and v2 manifests are still read (v1: every segment hot, max bound widened by 999,999 ns; v1/v2: no stats) and are rewritten as v3 on the next commit.
+- **Indexes and lifecycle commits**: compaction, migration, retention and project deletion change the manifest through an index journal (`lifecycle::JournaledCommit`). Before the manifest commit a journal object `_journal/index/{id}.json` lists the segments being added and removed, and the trace, partition, duration and text indexes are updated for the added segments; after the commit the removed segments are dropped from the indexes, the indexes are flushed and the journal is deleted. The indexes therefore always cover at least the manifest (a stale index entry costs one extra segment open, a missing one would hide rows). After a crash, `recover_index_journal` compares each leftover journal with the manifest: if the commit happened it finishes the index cleanup, otherwise it removes the index entries of the segments that were never committed. The storage compactor runs recovery at the start of each run (journals younger than 15 minutes are left to a possibly running writer); `lmql storage repair-indexes` runs it on demand.
 - **Out of scope**: WAL records, manifests and sled index entries stay rkyv.
 
 ## 6. Dependencies and MSRV
@@ -103,15 +133,17 @@ Vortex fits best: object-storage ranged reads and filter/projection pushdown com
 
 Media conventions (`media.rs`): a span declares media with the string attribute `lmql.media`, a JSON array of `{direction, modality?, mime, size_bytes?, sha256?, blob_key?, width?, height?, duration_ms?, data_base64?}`. Ingest (local and distributed pipelines) moves inline `data_base64` payloads above 64 KiB (configurable) into the blob store (`blobs.rs`: `put_blob` is content addressed and idempotent per project; `get_blob` verifies the hash and falls back to the archive location) and rewrites the entry with `blob_key`, `sha256` and `size_bytes`. Segments never contain media bytes above the threshold.
 
-Retention (`retention.rs`): `RetentionPolicy {hot_days, archive_days, delete_after_days}` with a default and per-project overrides (`lmql storage retention apply [--dry-run] [--policy file.json] [--hot-days N] ...`). Expired hot segments are copied to `archive/<key>` (optionally with a storage class such as `GLACIER_IR`), marked `tier = archive` in one manifest commit, then the hot copy is deleted. Expired segments are deleted. Blobs referenced by those segments follow: deleted when no remaining segment of the project references them, archived when only archived segments do. Scans skip archived segments unless the execution context sets `include_archive`. `lmql storage delete-project <p> [--dry-run]` removes the project's segments in both tiers, manifest entries, everything under its segment and blob prefixes, and its trace/partition/duration/text index entries; legacy segments shared with other projects are rewritten without it.
+Retention (`retention.rs`): `RetentionPolicy {hot_days, archive_days, delete_after_days}` with a default and per-project overrides (`lmql storage retention apply [--dry-run] [--policy file.json] [--hot-days N] ...`). Expired hot segments are copied to `archive/<key>` (optionally with a storage class such as `GLACIER_IR`), marked `tier = archive` in one manifest commit, then the hot copy is deleted. Expired segments are deleted. Retention commits go through the index journal (§5), so index entries of deleted segments are removed. Blobs referenced by those segments follow: deleted when no remaining segment of the project references them, archived when only archived segments do. Scans skip archived segments unless the execution context sets `include_archive`. `lmql storage delete-project <p> [--dry-run]` removes the project's segments in both tiers, manifest entries, everything under its segment and blob prefixes, and its trace/partition/duration/text index entries; legacy segments shared with other projects are rewritten without it.
+
+**Blob garbage collection** (`retention::gc_blobs`, `lmql storage gc-blobs [--dry-run] [--grace-hours N] [--project P] [--json]`, and at the end of every `retention apply`): a per-project mark-and-sweep. Mark collects the blob keys referenced by every live segment of the project, hot and archived (manifest stats record whether a segment has media references, so segments without any are not opened). Sweep deletes every object under the project's hot and archived blob prefixes that is not referenced and was last modified more than the grace period ago (default 24 h, `--blob-gc-grace-hours` on `retention apply`, `blob_gc_grace_hours` in the policy file). Blob directories of projects with no live segment are swept too. The grace period protects blobs uploaded for spans that are still in the WAL or a flush buffer; because blobs are content addressed, a later upload of the same bytes may find the blob already present, so `put_blob` rewrites an existing blob whose copy is older than one hour (`BLOB_REFRESH_AGE`), which keeps any blob a pending span refers to younger than the grace period (the grace must be at least that age). Objects whose age the backend cannot report are never deleted (local filesystem: mtime; S3: `Last-Modified`; in-memory: tracked). Every deletion appears in the report as a `DeleteBlob` audit entry.
 
 ## 8. Known gaps
 
-- **FixedSizeBinary**: Vortex 0.96 has no FixedSizeBinary Arrow import, so id columns (and `media.sha256`) are stored as Binary and cast back on read. Correct, but a few bytes of offsets per value are spent and pushdown on ids is not implemented.
-- **Pushdown coverage**: only lower time bounds; `status` only for ok/unset; service only via `span.resource.service.name`; no pushdown of attribute predicates (`span.attributes.*`) or of `trace_id` equality.
-- **Checksums**: Vortex has no data checksums. v2 adds the content checksum, which is verified on full decode (`Segment::deserialize`, `verify`, `migrate`), not on projected/filtered scans. Some corrupt inputs make Vortex decoders panic; full decodes catch the panic and report corruption, but streaming (projected/filtered) scans are not wrapped in that guard.
-- **Manifest sizes** are not trusted as the object size for ranged reads (an entry's `size_bytes` is not guaranteed to equal the stored object's length for every writer), so opening a v2 object costs one extra `HEAD`/size request.
-- **Blob lifecycle**: retention only considers blobs referenced by the segments it archives or deletes; blobs never referenced by any segment (e.g. from spans rejected after offload) are removed only by `delete-project`.
-- **Index maintenance** for lifecycle commands runs in the CLI against the sled indexes under `{data_dir}/indexes`, so the server must be stopped. The text index is not rebuilt for split segments.
+- **FixedSizeBinary**: Vortex 0.96 has no FixedSizeBinary Arrow import. Ids are now integers (§2); `media.sha256` is still stored as Binary and cast back on read.
+- **Legacy-binary id files**: files written before integer ids get every pushed predicate (trace ids as a Binary equality), but their id columns keep the larger Binary encoding until compaction merges them.
+- **Pushdown coverage**: no pushdown of `or`, of arbitrary attribute predicates (`span.attributes.*` beyond the GenAI model and token columns), of `kind`, or of string predicates other than equality/`in` (e.g. `contains`, regex). Manifest stats are capped at 64 distinct values per field.
+- **Trace index coverage of old data**: segments written before the index tracked coverage are not marked as covered, so trace-id queries open them (correct, but not pruned) until they are compacted or migrated.
+- **Checksums**: Vortex has no data checksums. The content checksum is verified on full decode (`Segment::deserialize`, `verify`, `migrate`), not on projected/filtered scans; those detect structural corruption (and decoder panics) only.
+- **Index maintenance** for lifecycle commands run from the CLI uses the sled indexes under `{data_dir}/indexes`, so the server must be stopped while they run. The server process does not run the storage compactor on its own schedule yet; when it does, it must pass its index hook (`Compactor::with_hook`).
+- **Blob GC** depends on the backend reporting object modification times; a backend that cannot is never collected. A span held in a WAL for longer than the grace period with a blob that was never uploaded again could lose its blob; raise `--grace-hours` if ingest can stall that long.
 - **File tables**: `where` on rows from `parquet(...)`/`vortex(...)`/`csv(...)` sources returns no rows (pre-existing limitation of file-table field resolution, unchanged here).
-- **Compaction and existing indexes**: compaction still does not update the trace/partition indexes for merged segment ids (pre-existing behaviour).

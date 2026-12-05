@@ -52,7 +52,7 @@ Implementation roadmap for LMQL: MVP-first approach with dev focus initially, op
   - Manifest v2: per-segment tier (hot/archive); v1 manifests still readable
 - [x] Scan pushdown (projection + time/project/name/service/status filters) with an equivalence test against full decode
 - [x] Retention (hot -> archive -> delete), project deletion, content-addressed media blobs
-- [x] `lmql storage verify | migrate | retention apply | delete-project`
+- [x] `lmql storage verify | migrate | retention apply | delete-project | gc-blobs | repair-indexes`
 
 #### 0.3 Ingest Pipeline
 - [x] OTLP/gRPC receiver

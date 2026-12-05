@@ -87,18 +87,21 @@ Cost estimation SHOULD include:
 
 | | v1 (rkyv) | v2 (Vortex) | Parquet (zstd, reference) |
 |---|---|---|---|
-| Size | 6,161,376 B | 1,185,226 B (5.2x smaller than v1) | 903,516 B |
-| Encode (median) | 23.1 ms | 205.5 ms | 74.6 ms |
-| Full decode to spans (median) | 26.7 ms | 52.2 ms | 36.3 ms |
-| Filtered, projected scan (median) | 32.8 ms | 2.70 ms (in memory), 2.92 ms (ranged reads from object storage) | 5.55 ms |
+| Size | 6,161,376 B | 1,221,727 B (5.0x smaller than v1) | 894,505 B |
+| Encode (median) | 26.8 ms | 162.3 ms | 63.8 ms |
+| Full decode to spans (median) | 27.3 ms | 57.0 ms | 42.0 ms |
+| Filtered, projected scan (median) | 33.9 ms | 2.39 ms (in memory), 2.09 ms (ranged reads from object storage) | 5.49 ms |
 
-Filtered scan: `name = <frequent name> AND start_time >= median`, projected to the 14 core columns, 94 matching rows; all three formats return the same rows. The v2 ranged scan fetched 353,051 B in 2 requests (29.8% of the file, most of it the minimum ~64 KiB tail read plus the projected columns). The v1 path must fetch and decode the whole object. The Parquet path uses projection only (no row-group pruning or row filter), decoding projected rows and filtering them.
+These numbers are for v2 with integer id columns (`trace_id_hi/lo`, `span_id`, `parent_span_id` as UInt64, format minor 1). The previous run, with ids stored as Binary, measured 1,185,226 B, 205.5 ms encode, 52.2 ms decode and 2.70/2.92 ms scans; the dataset generator is not seeded (the Parquet reference also moved, 903,516 -> 894,505 B), so small differences between runs are partly data, and the size change is within that noise.
+
+Filtered scan: `name = <frequent name> AND start_time >= median`, projected to the core columns, 94 matching rows; all three formats return the same rows. The v2 ranged scan fetched 388,339 B in 2 requests (31.8% of the file, most of it the minimum ~64 KiB tail read plus the projected columns); the object size comes from a `size` call here, while query scans take it from the manifest and skip that request. The v1 path must fetch and decode the whole object. The Parquet path uses projection only (no row-group pruning or row filter), decoding projected rows and filtering them.
 
 Reading the numbers:
-- v2 encode is about 9x slower than v1 and 2.8x slower than Parquet. It includes Vortex's sampling compressor, the content checksum and the Arrow conversion. Encoding runs once per segment in background flush/compaction, off the query path.
-- Full decode includes both checksum verifications for v2 (semantic + content checksum over every field); the v1 and Parquet decodes verify less (v1 semantic checksum only, Parquet none).
-- The scan is the query path: v2 is 12x faster than v1 and about 2x faster than the projection-only Parquet reference here, and reads under a third of the bytes.
-- Parquet+zstd files are about 24% smaller than v2 on this data, the opposite of Vortex's published ~3% advantage ([vortex.dev](https://vortex.dev/)). Ids stored as Binary instead of FixedSizeBinary (see [segment-format-v2.md](segment-format-v2.md) §8) and the JSON events column likely contribute; this has not been tuned.
+- v2 encode is about 6x slower than v1 and 2.5x slower than Parquet. It includes Vortex's sampling compressor, the content checksum and the Arrow conversion. Encoding runs once per segment in background flush/compaction, off the query path.
+- Full decode includes both checksum verifications for v2 (semantic + content checksum over every field) and the integer-to-binary id conversion; the v1 and Parquet decodes verify less (v1 semantic checksum only, Parquet none).
+- The scan is the query path: v2 is about 14x faster than v1 and about 2.3x faster than the projection-only Parquet reference here, and reads under a third of the bytes.
+- Parquet+zstd files are about 27% smaller than v2 on this data, the opposite of Vortex's published ~3% advantage ([vortex.dev](https://vortex.dev/)). Integer ids did not close the gap: random 64-bit ids are incompressible either way, so storing them as integers mainly saves Binary offsets and enables id filters rather than shrinking the file. The JSON events column and the attribute lists are the likely remaining contributors; this has not been tuned.
+- Segment pruning by manifest stats and the trace index is not in this single-segment benchmark; its effect is checked for correctness in `pushdown_equivalence.rs` but not timed.
 
 Not measured: S3/MinIO latency (the MinIO backend benches skip when `LMQL_MINIO_*` is not reachable; none was available), cold-cache runs, and multi-segment end-to-end query latency.
 

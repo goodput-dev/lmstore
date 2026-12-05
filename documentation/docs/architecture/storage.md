@@ -29,7 +29,7 @@ Segments are immutable [Vortex](https://vortex.dev/) files (segment format v2, e
 
 Each segment contains:
 
-- **Columnar span fields**: ids, name, kind, status, nanosecond timestamps, duration, service, typed GenAI columns (`gen_ai_request_model`, token counts, ...), attribute and resource-attribute lists, events and links
+- **Columnar span fields**: ids (stored as unsigned 64-bit integers: the trace id as two halves, span and parent span ids as one each), name, kind, status, nanosecond timestamps, duration, service, typed GenAI columns (`gen_ai_request_model`, token counts, ...), attribute and resource-attribute lists, events and links
 - **Media references, not media**: a per-span `modality` column and a `media` list column. The bytes live in content-addressed blobs (`blobs/{project_hash}/{sha256}`)
 - **Per-chunk statistics**: Vortex zone maps (min/max, null counts) used to prune chunks during filtered scans
 - **Adaptive encodings**: a sampling (BtrBlocks-style) compressor picks encodings per column chunk, such as dictionary, run-end, frame-of-reference with FastLanes bit-packing, FSST for strings and ALP for floats
@@ -40,7 +40,7 @@ Each segment contains:
 ```
 ┌────────────────────────────────────┐
 │   Data segments (column chunks)    │
-│  trace_id | span_id | name | ...   │  <- ranged reads fetch only the
+│  trace_id_hi/lo | span_id | ...    │  <- ranged reads fetch only the
 │  start_time_ns | duration_ns | ... │     columns/chunks a scan needs
 │  attributes (list<struct>) | ...   │
 ├────────────────────────────────────┤
@@ -55,7 +55,7 @@ Each segment contains:
 └────────────────────────────────────┘
 ```
 
-A reader fetches the file tail (postscript and footer), then only the byte ranges of the projected columns in chunks that can match the filter. Queries push down a column projection and filters on time, project, span name, service and status; the query's own filter still runs afterwards, so pushdown never changes results.
+A reader fetches the file tail (postscript and footer), then only the byte ranges of the projected columns in chunks that can match the filter. Queries push down a column projection and filters on start/end time and duration ranges, project, span name, service, status (including negation), GenAI request/response model, token-count ranges and trace id; the query's own filter still runs afterwards, so pushdown never changes results. `EXPLAIN` shows the pushed filters. Before opening files, scans also skip segments using per-segment stats kept in the manifest (time range, services, names, models, status codes) and, for trace-id lookups, the trace index.
 
 Legacy segments in format v1 (`.seg`, a single rkyv blob, millisecond timestamps) remain readable. Compaction always writes v2, and `lmql storage migrate` rewrites any remaining v1 segments.
 
@@ -122,7 +122,11 @@ The manifest records a tier per segment: `hot` (queried by default) or `archive`
 
 A retention policy has `hot_days`, `archive_days` and `delete_after_days`, with a default and per-project overrides. `lmql storage retention apply [--dry-run]` archives and deletes segments accordingly, and moves or deletes the media blobs those segments referenced. Blobs still referenced by a remaining segment are kept. Every action is listed in an audit report.
 
+Each run also garbage-collects media blobs: any blob under a project's blob prefix (hot or archived) that no live segment references and that is older than a grace period (24 hours by default, so blobs of spans not flushed yet survive) is deleted. `lmql storage gc-blobs [--dry-run] [--grace-hours N] [--project P]` runs this on its own.
+
 `lmql storage delete-project <project> [--dry-run]` removes a project's segments (both tiers), manifest entries, blobs and index entries.
+
+Compaction, migration, retention and project deletion keep the trace, partition, duration and text indexes in step with the manifest through a small journal written next to the data. If a process stops mid-commit, the next compaction run repairs the indexes, or run `lmql storage repair-indexes`.
 
 ### Manifest Protocol
 
