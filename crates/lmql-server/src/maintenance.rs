@@ -11,7 +11,7 @@ use lmql_index::maintenance::{CycleConfig, CycleReport, Maintenance};
 use lmql_index::{IndexSet, PartitionIndex, TimeBucket, TraceIndex};
 use lmql_storage::compactor::CompactionPolicy;
 use lmql_storage::retention::RetentionConfig;
-use lmql_storage::ObjectStorage;
+use lmql_storage::{ManifestRetention, ObjectStorage};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
@@ -96,6 +96,11 @@ impl MaintenanceService {
                     .min(m.lease_wait)
                     .max(std::time::Duration::from_secs(10)),
             ),
+            manifest_retention: m.manifest_prune.then(|| ManifestRetention {
+                keep_versions: m.manifest_keep_versions,
+                keep_newer_than: chrono::Duration::from_std(m.manifest_keep_age)
+                    .unwrap_or_else(|_| chrono::Duration::minutes(10)),
+            }),
         })
     }
 
@@ -152,10 +157,16 @@ fn log_cycle(report: &CycleReport) {
         .as_ref()
         .map(|g| g.entries.len())
         .unwrap_or(0);
+    let manifests = report
+        .manifest_prune
+        .as_ref()
+        .map(|p| p.deleted)
+        .unwrap_or(0);
     info!(
         segments_merged = merged,
         segments_backfilled = backfilled,
         blobs_deleted = blobs,
+        manifest_versions_deleted = manifests,
         errors = report.errors.len(),
         lease_lost = report.lease_lost,
         "storage maintenance cycle done"

@@ -899,8 +899,60 @@ impl Manifest {
     }
 }
 
-/// Fewest manifest versions `cleanup_old_versions` keeps.
+/// Fewest manifest versions `cleanup_old_versions` and
+/// [`ManifestManager::prune_versions`] keep.
 pub const MIN_KEPT_VERSIONS: usize = 16;
+
+/// Which old manifest versions [`ManifestManager::prune_versions`] keeps.
+///
+/// Every commit writes a whole new `manifests/v{N}.manifest`, and nothing
+/// else ever reads a version older than the newest: readers load the newest
+/// version once and work from memory, and writers only need the newest to
+/// commit. So old versions are kept only as a safety margin for a reader
+/// or a lagging writer that is between finding a version and opening it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManifestRetention {
+    /// Keep at least this many of the newest versions (never fewer than
+    /// [`MIN_KEPT_VERSIONS`]).
+    pub keep_versions: usize,
+    /// Keep every version written less than this long ago, however many.
+    pub keep_newer_than: chrono::Duration,
+}
+
+impl Default for ManifestRetention {
+    fn default() -> Self {
+        Self {
+            keep_versions: 32,
+            keep_newer_than: chrono::Duration::minutes(10),
+        }
+    }
+}
+
+/// What [`ManifestManager::prune_versions`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestPruneReport {
+    /// Versions in storage before pruning.
+    pub versions_before: usize,
+    /// Versions deleted.
+    pub deleted: usize,
+    /// Oldest and newest version deleted.
+    pub deleted_range: Option<(u64, u64)>,
+    /// Versions old enough by count but kept because their age was
+    /// unknown or within `keep_newer_than`.
+    pub kept_for_age: usize,
+    /// Deletions that failed (they are retried on the next run).
+    pub errors: usize,
+}
+
+/// A missing object (backends report it as `SegmentNotFound` or as an I/O
+/// "not found").
+fn is_not_found(e: &Error) -> bool {
+    match e {
+        Error::SegmentNotFound { .. } => true,
+        Error::IoError(io) => io.kind() == std::io::ErrorKind::NotFound,
+        _ => false,
+    }
+}
 
 /// How often a commit retries after losing the race for a version.
 const MAX_COMMIT_ATTEMPTS: usize = 64;
@@ -1150,6 +1202,85 @@ impl ManifestManager {
 
         versions.sort();
         Ok(versions)
+    }
+
+    /// Delete manifest versions that `retention` doesn't keep.
+    ///
+    /// Never deletes the newest version, the version `CURRENT` points to or
+    /// anything newer, the newest `keep_versions`, or a version written less
+    /// than `keep_newer_than` before `now`. A version whose write time the
+    /// backend doesn't record is kept. Versions are created in order (each
+    /// with a create-if-absent after the previous one exists), so the write
+    /// times rise with the version: the newest candidate that is old enough
+    /// is found from the top, and it and everything below it are deleted,
+    /// oldest first, so an interrupted run leaves a contiguous tail.
+    ///
+    /// Safe to run from several processes at once (a version already
+    /// deleted by another counts as done).
+    pub async fn prune_versions(
+        &self,
+        retention: &ManifestRetention,
+        now: DateTime<Utc>,
+    ) -> Result<ManifestPruneReport> {
+        let versions = self.list_versions().await?;
+        let mut report = ManifestPruneReport {
+            versions_before: versions.len(),
+            ..Default::default()
+        };
+        let keep = retention.keep_versions.max(MIN_KEPT_VERSIONS);
+        if versions.len() <= keep {
+            return Ok(report);
+        }
+        let newest = *versions.last().expect("non-empty");
+        let hint = Self::current_hint(&*self.storage).await?;
+        let in_memory = self.current.read().await.version;
+        // Nothing at or above this is ever deleted. The in-memory version
+        // only matters when this manager is behind (it can then catch up).
+        let floor = newest.min(hint.max(1)).min(in_memory.max(1));
+        let candidates: Vec<u64> = versions[..versions.len() - keep]
+            .iter()
+            .copied()
+            .filter(|v| *v < floor)
+            .collect();
+        let cutoff = now - retention.keep_newer_than;
+        let mut old_enough = None;
+        for (i, v) in candidates.iter().enumerate().rev() {
+            match self.storage.last_modified(&Manifest::version_key(*v)).await {
+                Ok(Some(at)) if at <= cutoff => {
+                    old_enough = Some(i);
+                    break;
+                }
+                Ok(_) => report.kept_for_age += 1,
+                // Deleted meanwhile by another pruner: whatever is below
+                // is older still, so let the deletes below sort it out.
+                Err(e) if is_not_found(&e) => {
+                    old_enough = Some(i);
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let Some(last) = old_enough else {
+            return Ok(report);
+        };
+        fn deleted(report: &mut ManifestPruneReport, v: u64) {
+            report.deleted += 1;
+            report.deleted_range = Some(match report.deleted_range {
+                Some((lo, _)) => (lo, v),
+                None => (v, v),
+            });
+        }
+        for v in &candidates[..=last] {
+            match self.storage.delete(&Manifest::version_key(*v)).await {
+                Ok(()) => deleted(&mut report, *v),
+                Err(e) if is_not_found(&e) => deleted(&mut report, *v),
+                Err(e) => {
+                    tracing::warn!(version = v, error = %e, "deleting an old manifest version failed");
+                    report.errors += 1;
+                }
+            }
+        }
+        Ok(report)
     }
 
     /// Clean up old manifest versions, keeping only the last N
@@ -1479,6 +1610,173 @@ mod tests {
         let m = ManifestManager::new(storage).await.unwrap();
         assert_eq!(m.current().await.version, 42);
         assert_eq!(m.current().await.segment_count(), 42);
+    }
+
+    /// A store with `n` committed versions, the first `aged` of them
+    /// written an hour ago.
+    async fn versions(n: usize, aged: u64) -> (Arc<MemoryBackend>, ManifestManager) {
+        let backend = Arc::new(MemoryBackend::new());
+        let storage: Arc<dyn ObjectStorage> = backend.clone();
+        let m = ManifestManager::new(storage).await.unwrap();
+        for _ in 0..n {
+            m.commit_segment(create_test_entry(SegmentId::new()))
+                .await
+                .unwrap();
+        }
+        let hour_ago = Utc::now() - chrono::Duration::hours(1);
+        for v in 1..=aged {
+            backend.set_last_modified(&Manifest::version_key(v), hour_ago);
+        }
+        (backend, m)
+    }
+
+    #[tokio::test]
+    async fn prune_keeps_the_newest_count_and_age() {
+        let retention = ManifestRetention {
+            keep_versions: 20,
+            keep_newer_than: chrono::Duration::minutes(10),
+        };
+        // 100 versions, all recent: nothing goes (age floor).
+        let (_, m) = versions(100, 0).await;
+        let r = m.prune_versions(&retention, Utc::now()).await.unwrap();
+        assert_eq!(r.deleted, 0);
+        assert_eq!(m.list_versions().await.unwrap().len(), 100);
+
+        // The first 70 are an hour old: those go, the 30 recent ones stay
+        // (more than keep_versions, because they are within the age floor).
+        let (_, m) = versions(100, 70).await;
+        let r = m.prune_versions(&retention, Utc::now()).await.unwrap();
+        assert_eq!(r.deleted, 70);
+        assert_eq!(r.deleted_range, Some((1, 70)));
+        assert_eq!(r.errors, 0);
+        assert_eq!(
+            m.list_versions().await.unwrap(),
+            (71..=100).collect::<Vec<_>>()
+        );
+
+        // All old: only the newest keep_versions stay.
+        let (_, m) = versions(100, 100).await;
+        m.prune_versions(&retention, Utc::now()).await.unwrap();
+        assert_eq!(
+            m.list_versions().await.unwrap(),
+            (81..=100).collect::<Vec<_>>()
+        );
+        // Idempotent.
+        let again = m.prune_versions(&retention, Utc::now()).await.unwrap();
+        assert_eq!(again.deleted, 0);
+
+        // The store still opens at the newest version with every segment.
+        let reopened = ManifestManager::new(m.storage.clone()).await.unwrap();
+        assert_eq!(reopened.current().await.version, 100);
+        assert_eq!(reopened.current().await.segment_count(), 100);
+    }
+
+    #[tokio::test]
+    async fn prune_never_goes_below_the_minimum_or_the_current_pointer() {
+        let (backend, m) = versions(50, 50).await;
+        // keep_versions 0 still keeps MIN_KEPT_VERSIONS.
+        let zero = ManifestRetention {
+            keep_versions: 0,
+            keep_newer_than: chrono::Duration::zero(),
+        };
+        m.prune_versions(&zero, Utc::now()).await.unwrap();
+        assert_eq!(m.list_versions().await.unwrap().len(), MIN_KEPT_VERSIONS);
+
+        // A CURRENT pointer that lags (a writer crashed before updating
+        // it) protects the version it names and everything newer.
+        let (backend2, m2) = versions(50, 50).await;
+        backend2
+            .put(&Manifest::current_key(), bytes::Bytes::from("10"))
+            .await
+            .unwrap();
+        let r = m2.prune_versions(&zero, Utc::now()).await.unwrap();
+        assert_eq!(r.deleted, 9);
+        assert_eq!(m2.list_versions().await.unwrap().first(), Some(&10));
+        let _ = backend;
+    }
+
+    #[tokio::test]
+    async fn prune_keeps_versions_of_unknown_age() {
+        // A backend that doesn't record write times keeps everything.
+        struct NoTimes(MemoryBackend);
+        #[async_trait::async_trait]
+        impl ObjectStorage for NoTimes {
+            async fn put(&self, k: &str, d: bytes::Bytes) -> Result<()> {
+                self.0.put(k, d).await
+            }
+            async fn put_if_absent(&self, k: &str, d: bytes::Bytes) -> Result<bool> {
+                self.0.put_if_absent(k, d).await
+            }
+            async fn get(&self, k: &str) -> Result<bytes::Bytes> {
+                self.0.get(k).await
+            }
+            async fn delete(&self, k: &str) -> Result<()> {
+                self.0.delete(k).await
+            }
+            async fn list(&self, p: &str) -> Result<Vec<String>> {
+                self.0.list(p).await
+            }
+            async fn exists(&self, k: &str) -> Result<bool> {
+                self.0.exists(k).await
+            }
+        }
+        let storage: Arc<dyn ObjectStorage> = Arc::new(NoTimes(MemoryBackend::new()));
+        let m = ManifestManager::new(storage).await.unwrap();
+        for _ in 0..40 {
+            m.commit_segment(create_test_entry(SegmentId::new()))
+                .await
+                .unwrap();
+        }
+        let r = m
+            .prune_versions(
+                &ManifestRetention::default(),
+                Utc::now() + chrono::Duration::days(1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.deleted, 0);
+        assert_eq!(r.kept_for_age, 40 - 32);
+    }
+
+    #[tokio::test]
+    async fn prune_on_local_fs_and_a_lagging_writer_still_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage: Arc<dyn ObjectStorage> = Arc::new(
+            crate::backend::LocalFsBackend::new(dir.path())
+                .await
+                .unwrap(),
+        );
+        let stale = ManifestManager::new(storage.clone()).await.unwrap();
+        stale
+            .commit_segment(create_test_entry(SegmentId::new()))
+            .await
+            .unwrap();
+        let busy = ManifestManager::new(storage.clone()).await.unwrap();
+        for _ in 0..60 {
+            busy.commit_segment(create_test_entry(SegmentId::new()))
+                .await
+                .unwrap();
+        }
+        let retention = ManifestRetention {
+            keep_versions: 16,
+            keep_newer_than: chrono::Duration::zero(),
+        };
+        // Run a second later so every file's write time is in the past.
+        let later = Utc::now() + chrono::Duration::seconds(1);
+        let r = busy.prune_versions(&retention, later).await.unwrap();
+        assert_eq!(r.deleted, 61 - 16);
+        // A manager that is behind (in memory at v1) deletes nothing.
+        let r2 = stale.prune_versions(&retention, later).await.unwrap();
+        assert_eq!(r2.deleted, 0);
+        // The stale writer (in memory at v1) catches up instead of
+        // recreating a deleted version.
+        stale
+            .commit_segment(create_test_entry(SegmentId::new()))
+            .await
+            .unwrap();
+        let m = ManifestManager::new(storage).await.unwrap();
+        assert_eq!(m.current().await.version, 62);
+        assert_eq!(m.current().await.segment_count(), 62);
     }
 
     #[tokio::test]

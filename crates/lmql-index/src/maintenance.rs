@@ -21,7 +21,7 @@ use lmql_storage::lifecycle::{
 use lmql_storage::retention::{
     self, BlobGcOptions, BlobGcReport, ProjectDeletionReport, RetentionConfig, RetentionReport,
 };
-use lmql_storage::{ManifestManager, ObjectStorage};
+use lmql_storage::{ManifestManager, ManifestPruneReport, ManifestRetention, ObjectStorage};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -114,6 +114,8 @@ pub struct CycleConfig {
     /// (the rest waits for the next cycle), so the lease is free again for
     /// requested operations such as a project deletion. `None`: no limit.
     pub compaction_budget: Option<std::time::Duration>,
+    /// Old manifest versions to keep; `None` keeps every version.
+    pub manifest_retention: Option<ManifestRetention>,
 }
 
 /// Result of a scheduled cycle.
@@ -127,6 +129,8 @@ pub struct CycleReport {
     pub retention: Option<RetentionReport>,
     pub blob_gc: Option<BlobGcReport>,
     pub backfill: Option<BackfillReport>,
+    #[serde(default)]
+    pub manifest_prune: Option<ManifestPruneReport>,
     /// Steps that failed (step, error); later steps still run.
     pub errors: Vec<(String, String)>,
     /// The lease was lost mid-cycle; remaining steps were skipped.
@@ -461,6 +465,14 @@ impl Maintenance {
                     .await
             );
         }
+        // After compaction and retention, which commit versions of their own.
+        if let Some(retention) = &config.manifest_retention {
+            step!(
+                "manifest_prune",
+                manifest_prune,
+                manifest.prune_versions(retention, Utc::now()).await
+            );
+        }
         if let Some(batch) = config.backfill_batch {
             if self.indexes.trace.is_some() {
                 step!(
@@ -550,6 +562,7 @@ mod tests {
             blob_gc_grace: Some(chrono::Duration::hours(24)),
             backfill_batch: Some(100),
             compaction_budget: None,
+            manifest_retention: None,
         };
         let skipped = a.run_cycle(&config).await.unwrap();
         assert_eq!(
@@ -588,6 +601,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cycle_prunes_old_manifest_versions() {
+        let backend = Arc::new(MemoryBackend::new());
+        let storage: Arc<dyn ObjectStorage> = backend.clone();
+        let manifest = ManifestManager::new(storage.clone()).await.unwrap();
+        for _ in 0..80 {
+            let segment = Segment::new(vec![Span::new("op", "p")]);
+            let key = segment.metadata.storage_key();
+            let data = segment.serialize().unwrap();
+            storage.put(&key, Bytes::from(data.clone())).await.unwrap();
+            manifest
+                .commit_segment(SegmentEntry::for_segment(&segment, key, &data))
+                .await
+                .unwrap();
+        }
+        let hour_ago = Utc::now() - chrono::Duration::hours(1);
+        for v in 1..=80 {
+            backend.set_last_modified(&lmql_storage::Manifest::version_key(v), hour_ago);
+        }
+        let m = maintenance(storage.clone(), "a");
+        let config = CycleConfig {
+            compaction: None,
+            retention: None,
+            blob_gc_grace: None,
+            backfill_batch: None,
+            compaction_budget: None,
+            manifest_retention: Some(ManifestRetention {
+                keep_versions: 20,
+                keep_newer_than: chrono::Duration::minutes(10),
+            }),
+        };
+        let report = m.run_cycle(&config).await.unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.manifest_prune.unwrap().deleted, 60);
+        let after = ManifestManager::new(storage.clone()).await.unwrap();
+        assert_eq!(after.list_versions().await.unwrap().len(), 20);
+        assert_eq!(after.current().await.segment_count(), 80);
+    }
+
+    #[tokio::test]
     async fn replaced_files_stay_readable_for_the_grace_period() {
         let (storage, _) = store_with_segments(4).await;
         let mut m = maintenance(storage.clone(), "a");
@@ -608,6 +660,7 @@ mod tests {
             blob_gc_grace: None,
             backfill_batch: None,
             compaction_budget: None,
+            manifest_retention: None,
         };
         let report = m.run_cycle(&config).await.unwrap();
         assert!(report.errors.is_empty(), "{:?}", report.errors);

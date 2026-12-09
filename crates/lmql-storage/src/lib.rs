@@ -33,7 +33,9 @@ pub use background::{BackgroundCompactor, BackgroundCompactorBuilder, Compaction
 pub use blobs::{get_blob, put_blob, BlobRef};
 pub use compactor::{CompactionPolicy, CompactionStats, CompactionTask, Compactor};
 pub use lifecycle::{NoopHook, SegmentLifecycleHook};
-pub use manifest::{Manifest, ManifestManager, SegmentEntry, StorageTier};
+pub use manifest::{
+    Manifest, ManifestManager, ManifestPruneReport, ManifestRetention, SegmentEntry, StorageTier,
+};
 pub use retention::{apply_retention, delete_project, RetentionConfig, RetentionPolicy};
 pub use s3::{S3Backend, S3Config};
 pub use segment::{ColumnStats, Segment, SegmentId, SegmentMetadata};

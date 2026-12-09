@@ -129,9 +129,33 @@ pub struct MaintenanceConfig {
     /// cycle after it passes.
     #[serde(default = "default_replaced_segment_grace", with = "humantime_serde")]
     pub replaced_segment_grace: Duration,
+    /// Delete old manifest versions each cycle. Every commit writes a whole
+    /// new manifest, so without this they pile up without bound.
+    #[serde(default = "default_true")]
+    pub manifest_prune: bool,
+    /// Manifest versions always kept, newest first (at least 16).
+    #[serde(default = "default_manifest_keep_versions")]
+    pub manifest_keep_versions: usize,
+    /// Manifest versions written less than this long ago are kept, however
+    /// many there are. Only a reader or a lagging writer between finding a
+    /// version and opening it needs one, which takes well under a second.
+    #[serde(default = "default_manifest_keep_age", with = "humantime_serde")]
+    pub manifest_keep_age: Duration,
 }
 
 fn default_replaced_segment_grace() -> Duration {
+    Duration::from_secs(600)
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_manifest_keep_versions() -> usize {
+    32
+}
+
+fn default_manifest_keep_age() -> Duration {
     Duration::from_secs(600)
 }
 
@@ -147,6 +171,9 @@ impl Default for MaintenanceConfig {
             blob_gc_grace_hours: 24,
             trace_backfill_batch: 200,
             replaced_segment_grace: default_replaced_segment_grace(),
+            manifest_prune: true,
+            manifest_keep_versions: default_manifest_keep_versions(),
+            manifest_keep_age: default_manifest_keep_age(),
         }
     }
 }
