@@ -149,6 +149,7 @@ mod tests {
                 resource: Some(otlp_resource::Resource {
                     attributes: vec![otlp_common::KeyValue {
                         key: "service.name".to_string(),
+                        key_strindex: 0,
                         value: Some(otlp_common::AnyValue {
                             value: Some(otlp_common::any_value::Value::StringValue(
                                 "test-service".to_string(),
@@ -156,6 +157,7 @@ mod tests {
                         }),
                     }],
                     dropped_attributes_count: 0,
+                    entity_refs: vec![],
                 }),
                 scope_spans: vec![otlp_trace::ScopeSpans {
                     scope: None,
