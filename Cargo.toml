@@ -45,19 +45,19 @@ arrow = "60.1"
 vortex = { version = "=0.96.0", default-features = false, features = ["files", "tokio", "zstd", "object_store"] }
 
 # Networking
-tonic = { version = "0.11", features = ["tls"] }
-prost = "0.12"
+tonic = { version = "0.14.1", features = ["tls-aws-lc"] }
+prost = "0.14"
 axum = "0.7"
-tower = "0.4"
+tower = { version = "0.4", features = ["util"] }
 tower-http = { version = "0.5", features = ["cors", "trace"] }
 
 # OpenTelemetry
-opentelemetry-proto = { version = "0.6", features = ["gen-tonic", "trace"] }
+opentelemetry-proto = { version = "0.32", features = ["gen-tonic", "trace"] }
 
 # Observability
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-prometheus = "0.13"
+prometheus = "0.14"
 once_cell = "1.19"
 
 # Error handling
@@ -73,7 +73,7 @@ regex = "1.10"
 hostname = "0.4"
 
 # Full-text search
-tantivy = "0.22"
+tantivy = "0.26"
 
 # Distributed coordination
 redis = { version = "0.25", features = ["tokio-comp", "cluster-async"] }

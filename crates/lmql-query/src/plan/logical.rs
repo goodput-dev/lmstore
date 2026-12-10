@@ -2153,7 +2153,7 @@ impl Planner {
             }
             if matches!(pf, PushField::RequestModel | PushField::ResponseModel)
                 && op == BinaryOp::Eq
-                && !Self::string_literal(value).is_some_and(|v| !Self::looks_like_array(v))
+                && Self::string_literal(value).is_none_or(Self::looks_like_array)
             {
                 if let Some(p) = Self::exact_eq(field, false, value) {
                     Self::merge_into(pd, p);

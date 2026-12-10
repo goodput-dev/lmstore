@@ -47,8 +47,8 @@ fn parse_trace_id(s: &str) -> Option<TraceId> {
 /// Helper to extract a text field from a Tantivy document
 fn get_text_field(doc: &TantivyDocument, field: Field) -> String {
     doc.get_first(field)
-        .and_then(|v| match v {
-            OwnedValue::Str(s) => Some(s.to_string()),
+        .and_then(|v| match OwnedValue::from(v) {
+            OwnedValue::Str(s) => Some(s),
             _ => None,
         })
         .unwrap_or_default()
@@ -384,7 +384,7 @@ impl TextIndex {
 
         // Execute search
         let top_docs = searcher
-            .search(&parsed_query, &TopDocs::with_limit(limit))
+            .search(&parsed_query, &TopDocs::with_limit(limit).order_by_score())
             .map_err(|e| Error::Query {
                 reason: format!("search failed: {}", e),
             })?;
@@ -444,9 +444,16 @@ impl TextIndex {
         })?;
 
         // Create range query for timestamp (exclusive end, so add 1)
-        let range_query = tantivy::query::RangeQuery::new_i64(
-            "timestamp_ms".to_string(),
-            min_timestamp_ms..max_timestamp_ms + 1,
+        use std::ops::Bound;
+        let range_query = tantivy::query::RangeQuery::new(
+            Bound::Included(tantivy::Term::from_field_i64(
+                self.fields.timestamp_ms,
+                min_timestamp_ms,
+            )),
+            Bound::Excluded(tantivy::Term::from_field_i64(
+                self.fields.timestamp_ms,
+                max_timestamp_ms.saturating_add(1),
+            )),
         );
 
         // Combine with boolean query
@@ -460,7 +467,10 @@ impl TextIndex {
 
         // Execute search
         let top_docs = searcher
-            .search(&combined_query, &TopDocs::with_limit(limit))
+            .search(
+                &combined_query,
+                &TopDocs::with_limit(limit).order_by_score(),
+            )
             .map_err(|e| Error::Query {
                 reason: format!("search failed: {}", e),
             })?;

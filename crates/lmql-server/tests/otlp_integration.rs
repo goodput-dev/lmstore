@@ -31,6 +31,7 @@ fn make_test_export_request(service_name: &str, span_names: &[&str]) -> ExportTr
             attributes: vec![
                 otlp_common::KeyValue {
                     key: "http.method".to_string(),
+                    key_strindex: 0,
                     value: Some(otlp_common::AnyValue {
                         value: Some(otlp_common::any_value::Value::StringValue(
                             "GET".to_string(),
@@ -39,6 +40,7 @@ fn make_test_export_request(service_name: &str, span_names: &[&str]) -> ExportTr
                 },
                 otlp_common::KeyValue {
                     key: "http.status_code".to_string(),
+                    key_strindex: 0,
                     value: Some(otlp_common::AnyValue {
                         value: Some(otlp_common::any_value::Value::IntValue(200)),
                     }),
@@ -63,6 +65,7 @@ fn make_test_export_request(service_name: &str, span_names: &[&str]) -> ExportTr
             resource: Some(otlp_resource::Resource {
                 attributes: vec![otlp_common::KeyValue {
                     key: "service.name".to_string(),
+                    key_strindex: 0,
                     value: Some(otlp_common::AnyValue {
                         value: Some(otlp_common::any_value::Value::StringValue(
                             service_name.to_string(),
@@ -70,6 +73,7 @@ fn make_test_export_request(service_name: &str, span_names: &[&str]) -> ExportTr
                     }),
                 }],
                 dropped_attributes_count: 0,
+                entity_refs: vec![],
             }),
             scope_spans: vec![otlp_trace::ScopeSpans {
                 scope: None,

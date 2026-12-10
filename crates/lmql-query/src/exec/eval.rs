@@ -1282,12 +1282,10 @@ impl Evaluator {
                         None => Value::Null,
                     };
                 }
-                Some("attributes") => {
+                Some("attributes") if field.parts.len() > 2 => {
                     // Handle span.attributes.X path
-                    if field.parts.len() > 2 {
-                        let attr_path = &field.parts[2..];
-                        return Self::get_attribute(span, attr_path);
-                    }
+                    let attr_path = &field.parts[2..];
+                    return Self::get_attribute(span, attr_path);
                 }
                 Some("resource")
                     // Handle span.resource.X path
