@@ -1,10 +1,10 @@
 //! Sort operator
 
 use async_trait::async_trait;
-use lmql_core::{Result, Span};
+use lmql_core::Result;
 
 use crate::ast::{SortKey, SortOrder};
-use crate::exec::eval::Evaluator;
+use crate::exec::eval::{Evaluator, FieldSource, RowFields};
 use crate::exec::operators::Operator;
 use crate::exec::{Row, Value};
 
@@ -40,24 +40,19 @@ impl SortOperator {
         }
     }
 
-    fn get_span_from_row(row: &Row) -> Option<Span> {
-        if let Some(Value::Span(span)) = row.get("_span") {
-            Some((**span).clone())
-        } else {
-            None
+    /// Pre-compute sort keys for a row (called once per row)
+    fn precompute_sort_keys(&self, row: &Row) -> Vec<Value> {
+        match row.get("_span") {
+            Some(Value::Span(span)) => self.sort_keys(span.as_ref()),
+            // Rows without a span (records, aggregated rows) sort on columns
+            _ => self.sort_keys(&RowFields(row)),
         }
     }
 
-    /// Pre-compute sort keys for a row (called once per row)
-    fn precompute_sort_keys(&self, row: &Row) -> Vec<Value> {
-        let span = Self::get_span_from_row(row);
+    fn sort_keys<S: FieldSource + ?Sized>(&self, source: &S) -> Vec<Value> {
         self.keys
             .iter()
-            .map(|key| {
-                span.as_ref()
-                    .map(|s| Evaluator::evaluate(&key.expr, s))
-                    .unwrap_or(Value::Null)
-            })
+            .map(|key| Evaluator::evaluate(&key.expr, source))
             .collect()
     }
 

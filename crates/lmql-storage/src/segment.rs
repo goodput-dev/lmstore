@@ -725,6 +725,13 @@ pub(crate) mod hex {
     }
 }
 
+/// Write any batch as a Vortex file with the segment layout and
+/// compression, but no `lmql.segment` metadata or range checksums (record
+/// segments; see [`crate::records`]).
+pub(crate) fn write_vortex_plain(batch: &arrow::array::RecordBatch) -> Result<Vec<u8>> {
+    write_vortex_with(batch, None, false)
+}
+
 /// Write a storage-schema batch as a Vortex file the way segments are
 /// written, with an optional `lmql.segment` metadata segment.
 fn write_vortex(batch: &arrow::array::RecordBatch, meta: Option<Vec<u8>>) -> Result<Vec<u8>> {

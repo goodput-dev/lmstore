@@ -85,6 +85,7 @@ async fn otlp_grpc_span_is_queryable_over_http() {
     config.storage.data_dir = data.path().to_path_buf();
     config.server.http_address = "127.0.0.1:0".into();
     config.server.otlp_address = "127.0.0.1:0".into();
+    config.server.otlp_http_address = "127.0.0.1:0".into();
     config.server.metrics_address = "127.0.0.1:0".into();
     config.storage.segment_flush_interval = Duration::from_millis(100);
     config.auth.api_keys = vec![API_KEY.to_string()];
@@ -113,12 +114,20 @@ async fn otlp_grpc_span_is_queryable_over_http() {
         .unwrap();
     assert_eq!(unauthorized.status().as_u16(), 401);
 
-    // Ingest one span over OTLP gRPC
+    // With auth enabled, OTLP ingest needs a key too: unauthenticated
+    // exports are refused, the API key (an admin key for ingest) works
     let mut otlp_client = TraceServiceClient::connect(otlp).await.unwrap();
-    let response = otlp_client
+    let status = otlp_client
         .export(export_request("e2e-llm-call"))
         .await
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(status.code(), tonic::Code::Unauthenticated);
+    let mut request = tonic::Request::new(export_request("e2e-llm-call"));
+    request.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {}", API_KEY).parse().unwrap(),
+    );
+    let response = otlp_client.export(request).await.unwrap();
     assert!(response.get_ref().partial_success.is_none());
 
     // It becomes queryable once the flush ticker writes the segment
@@ -173,6 +182,7 @@ async fn unflushed_spans_survive_shutdown_and_restart() {
     config.storage.data_dir = data.path().to_path_buf();
     config.server.http_address = "127.0.0.1:0".into();
     config.server.otlp_address = "127.0.0.1:0".into();
+    config.server.otlp_http_address = String::new();
     config.server.metrics_address = String::new();
     // Never flush on a timer: only shutdown writes the segment
     config.storage.segment_flush_interval = Duration::from_secs(3600);

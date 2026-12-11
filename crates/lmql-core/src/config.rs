@@ -45,6 +45,109 @@ pub struct AuthConfig {
     /// Paths that bypass authentication
     #[serde(default = "default_public_paths")]
     pub public_paths: Vec<String>,
+    /// Project-scoped ingest keys for OTLP (gRPC and HTTP). A request with
+    /// one of these keys is written to the key's project; `x-lmql-project`
+    /// and resource attributes cannot override it. Keys in `api_keys` are
+    /// admin keys for ingest: they may ingest into any project.
+    #[serde(default)]
+    pub ingest_keys: Vec<IngestKeyConfig>,
+}
+
+/// A project-scoped ingest key.
+///
+/// In a config file: `{ project = "team-a", key = "lms_ingest_..." }` or
+/// `{ project = "team-a", key_sha256 = "<hex>" }` (the SHA-256 of the key,
+/// optionally prefixed `sha256:`, so the file holds no secret). As a string
+/// (`LMQL_AUTH_INGEST_KEYS`, `--ingest-key`): `project=key` or
+/// `project=sha256:<hex>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "IngestKeyRepr")]
+pub struct IngestKeyConfig {
+    /// Project everything sent with this key is stored in
+    pub project: String,
+    /// The key in plain text
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// SHA-256 of the key (hex, optionally prefixed `sha256:`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_sha256: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum IngestKeyRepr {
+    Table {
+        project: String,
+        #[serde(default)]
+        key: Option<String>,
+        #[serde(default)]
+        key_sha256: Option<String>,
+    },
+    Spec(String),
+}
+
+impl IngestKeyConfig {
+    /// Parse `project=key` or `project=sha256:<hex>`.
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let (project, key) = spec
+            .split_once('=')
+            .ok_or_else(|| format!("ingest key {:?} is not of the form project=key", spec))?;
+        let (key, key_sha256) = match key.trim().strip_prefix("sha256:") {
+            Some(hash) => (None, Some(hash.to_string())),
+            None => (Some(key.trim().to_string()), None),
+        };
+        Self::validated(project.trim().to_string(), key, key_sha256)
+    }
+
+    fn validated(
+        project: String,
+        key: Option<String>,
+        key_sha256: Option<String>,
+    ) -> Result<Self, String> {
+        if project.is_empty() {
+            return Err("ingest key needs a project".into());
+        }
+        let key = key.filter(|k| !k.is_empty());
+        let key_sha256 = key_sha256
+            .map(|h| h.trim_start_matches("sha256:").to_ascii_lowercase())
+            .filter(|h| !h.is_empty());
+        match (&key, &key_sha256) {
+            (Some(_), None) => {}
+            (None, Some(h)) if h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()) => {}
+            (None, Some(_)) => {
+                return Err(format!(
+                    "ingest key for project {:?}: key_sha256 must be 64 hex digits",
+                    project
+                ))
+            }
+            _ => {
+                return Err(format!(
+                    "ingest key for project {:?} needs exactly one of key or key_sha256",
+                    project
+                ))
+            }
+        }
+        Ok(Self {
+            project,
+            key,
+            key_sha256,
+        })
+    }
+}
+
+impl TryFrom<IngestKeyRepr> for IngestKeyConfig {
+    type Error = String;
+
+    fn try_from(repr: IngestKeyRepr) -> Result<Self, String> {
+        match repr {
+            IngestKeyRepr::Table {
+                project,
+                key,
+                key_sha256,
+            } => Self::validated(project, key, key_sha256),
+            IngestKeyRepr::Spec(spec) => Self::parse(&spec),
+        }
+    }
 }
 
 fn default_public_paths() -> Vec<String> {
@@ -57,6 +160,7 @@ impl Default for AuthConfig {
             enabled: true, // Enabled by default for production safety
             api_keys: Vec::new(),
             public_paths: default_public_paths(),
+            ingest_keys: Vec::new(),
         }
     }
 }
@@ -190,6 +294,10 @@ pub struct ServerConfig {
     /// gRPC listen address for OTLP ingestion
     pub otlp_address: String,
 
+    /// OTLP/HTTP listen address (`/v1/traces`, `/v1/logs`, `/v1/metrics`;
+    /// "" disables it)
+    pub otlp_http_address: String,
+
     /// HTTP listen address for query API
     pub http_address: String,
 
@@ -201,6 +309,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             otlp_address: "0.0.0.0:4317".into(),
+            otlp_http_address: "0.0.0.0:4318".into(),
             http_address: "0.0.0.0:8080".into(),
             metrics_address: "0.0.0.0:9090".into(),
         }
@@ -547,5 +656,43 @@ mod tests {
         assert!(auth.api_keys.is_empty());
         assert!(auth.public_paths.contains(&"/health".to_string()));
         assert!(auth.public_paths.contains(&"/metrics".to_string()));
+    }
+
+    #[test]
+    fn test_ingest_key_config_forms() {
+        let hash = "a".repeat(64);
+        let keys: Vec<IngestKeyConfig> = serde_json::from_value(serde_json::json!([
+            { "project": "a", "key": "secret" },
+            { "project": "b", "key_sha256": format!("sha256:{}", hash) },
+            "c=plain",
+            format!("d=sha256:{}", hash.to_uppercase()),
+        ]))
+        .unwrap();
+        assert_eq!(keys[0].key.as_deref(), Some("secret"));
+        assert_eq!(keys[1].key_sha256.as_deref(), Some(hash.as_str()));
+        assert_eq!(
+            (keys[2].project.as_str(), keys[2].key.as_deref()),
+            ("c", Some("plain"))
+        );
+        assert_eq!(keys[3].key_sha256.as_deref(), Some(hash.as_str()));
+
+        // Round trip through the serialized (table) form
+        let text = serde_json::to_string(&keys).unwrap();
+        let back: Vec<IngestKeyConfig> = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, keys);
+
+        for bad in [
+            serde_json::json!({ "project": "a" }),
+            serde_json::json!({ "project": "a", "key": "k", "key_sha256": hash }),
+            serde_json::json!({ "project": "", "key": "k" }),
+            serde_json::json!({ "project": "a", "key_sha256": "abc" }),
+            serde_json::json!("no-equals-sign"),
+        ] {
+            assert!(
+                serde_json::from_value::<IngestKeyConfig>(bad.clone()).is_err(),
+                "{}",
+                bad
+            );
+        }
     }
 }

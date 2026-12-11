@@ -290,6 +290,29 @@ mod tests {
     }
 
     #[test]
+    fn env_sets_ingest_keys() {
+        let mut config = Config::default();
+        let hash = "ab".repeat(32);
+        let keys_var = format!("p1=k1, p2=sha256:{}", hash);
+        apply_env_overrides(
+            &mut config,
+            vars(&[
+                ("LMQL_AUTH_INGEST_KEYS", keys_var.as_str()),
+                ("LMQL_SERVER_OTLP_HTTP_ADDRESS", "127.0.0.1:14318"),
+            ]),
+        )
+        .unwrap();
+        let keys = &config.auth.ingest_keys;
+        assert_eq!(keys.len(), 2);
+        assert_eq!(
+            (keys[0].project.as_str(), keys[0].key.as_deref()),
+            ("p1", Some("k1"))
+        );
+        assert_eq!(keys[1].key_sha256.as_deref(), Some(hash.as_str()));
+        assert_eq!(config.server.otlp_http_address, "127.0.0.1:14318");
+    }
+
+    #[test]
     fn env_rejects_bad_values() {
         let mut config = Config::default();
         let err =

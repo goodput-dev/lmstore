@@ -5,8 +5,8 @@ use crate::maintenance::MaintenanceService;
 use lmql_core::{Config, Error, NodeMode, StorageBackend};
 use lmql_index::{PartitionIndex, TimeBucket, TraceIndex};
 use lmql_ingest::{
-    DistributedHotWal, DistributedIngestPipeline, DistributedPipelineBuilder, IngestPipeline, Wal,
-    WalCoordinator,
+    DistributedHotWal, DistributedIngestPipeline, DistributedPipelineBuilder, IngestPipeline,
+    RecordPipelines, Wal, WalCoordinator,
 };
 use lmql_query::exec::{ExecutionContext, QueryExecutor};
 use lmql_storage::ObjectStorage;
@@ -108,6 +108,8 @@ pub struct ServerState {
     pub partition_index: Arc<PartitionIndex>,
     /// Ingest pipeline (local or distributed)
     pub pipeline: PipelineMode,
+    /// Ingest of events and metrics (None on query-only nodes)
+    pub records: Option<Arc<RecordPipelines>>,
     /// Query executor (None for IngestOnly mode)
     pub executor: Option<QueryExecutor>,
     /// Server start time
@@ -163,10 +165,13 @@ impl ServerState {
             Self::init_local_pipeline(&config, trace_index.clone()).await?
         };
 
+        let records = Self::open_records(&config, &storage).await?;
+
         // Create execution context with optional hot_wal for sub-second queries
         let mut exec_ctx = ExecutionContext::new(storage.clone())
             .with_trace_index(trace_index.clone())
-            .with_partition_index(partition_index.clone());
+            .with_partition_index(partition_index.clone())
+            .with_records(records.clone());
 
         if let Some(hw) = hot_wal {
             exec_ctx = exec_ctx.with_hot_wal(hw);
@@ -188,10 +193,23 @@ impl ServerState {
             trace_index,
             partition_index,
             pipeline,
+            records: Some(records),
             executor: Some(executor),
             start_time: Instant::now(),
             drain_manager: Arc::new(DrainManager::new()),
         })
+    }
+
+    /// Open the events/metrics ingest buffers (WAL in the data directory,
+    /// segments in `storage`).
+    async fn open_records(
+        config: &Arc<Config>,
+        storage: &Arc<dyn ObjectStorage>,
+    ) -> lmql_core::Result<Arc<RecordPipelines>> {
+        let wal_path = std::path::PathBuf::from(&config.storage.data_dir).join("wal-records");
+        Ok(Arc::new(
+            RecordPipelines::open(&wal_path, storage.clone()).await?,
+        ))
     }
 
     /// Initialize ingest-only mode (OTLP receiver, no HTTP query API)
@@ -223,6 +241,8 @@ impl ServerState {
             Self::init_local_pipeline(&config, trace_index.clone()).await?
         };
 
+        let records = Self::open_records(&config, &storage).await?;
+
         // No executor needed for ingest-only mode
         let maintenance = Arc::new(MaintenanceService::new(
             config.clone(),
@@ -237,6 +257,7 @@ impl ServerState {
             trace_index,
             partition_index,
             pipeline,
+            records: Some(records),
             executor: None,
             start_time: Instant::now(),
             drain_manager: Arc::new(DrainManager::new()),
@@ -297,6 +318,7 @@ impl ServerState {
             trace_index,
             partition_index,
             pipeline,
+            records: None,
             executor: Some(executor),
             start_time: Instant::now(),
             drain_manager: Arc::new(DrainManager::new()),

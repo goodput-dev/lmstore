@@ -27,9 +27,11 @@ In increasing priority:
 |-----|----------------------|---------|
 | `http_address` | `LMQL_SERVER_HTTP_ADDRESS` | `0.0.0.0:8080` |
 | `otlp_address` (OTLP gRPC) | `LMQL_SERVER_OTLP_ADDRESS` | `0.0.0.0:4317` |
+| `otlp_http_address` (OTLP/HTTP; `""` disables) | `LMQL_SERVER_OTLP_HTTP_ADDRESS` | `0.0.0.0:4318` |
 | `metrics_address` (`""` disables; `/metrics` is also on the HTTP API) | `LMQL_SERVER_METRICS_ADDRESS` | `0.0.0.0:9090` |
 
-OTLP/HTTP (port 4318) is not implemented.
+Both OTLP receivers accept traces, logs and metrics (see
+[OTLP Ingestion](../api/otlp-ingest.md)).
 
 ### `[storage]`
 
@@ -66,10 +68,19 @@ segments go to the bucket while the WAL (`data_dir/wal`) and indexes
 |-----|----------------------|---------|
 | `enabled` | `LMQL_AUTH_ENABLED` | `true` |
 | `api_keys` (plain or `sha256:<hex>`) | `LMQL_AUTH_API_KEYS` | - |
+| `ingest_keys` (project-scoped OTLP keys) | `LMQL_AUTH_INGEST_KEYS` | - |
 | `public_paths` | `LMQL_AUTH_PUBLIC_PATHS` | `/health,/metrics` |
 
-Authentication applies to the HTTP API. The OTLP gRPC receiver does not check
-API keys.
+Authentication applies to the HTTP API and to both OTLP receivers.
+
+- **Ingest keys:** an `ingest_keys` entry is `{ project = "p", key = "..." }`,
+  `{ project = "p", key_sha256 = "<hex>" }` or the string `"p=key"` /
+  `"p=sha256:<hex>"`. In the environment variable, separate entries with
+  commas. An ingest key can only write to its project and cannot query.
+- **API keys:** `api_keys` work for queries and as admin ingest keys, which
+  may write to any project.
+
+See [OTLP Ingestion](../api/otlp-ingest.md#authentication).
 
 ### `[tls]`
 
@@ -121,9 +132,11 @@ lmstore server [OPTIONS]
   -d, --data-dir <DATA_DIR>      Data directory
       --http-address <ADDR>      HTTP API listen address
       --otlp-address <ADDR>      OTLP gRPC listen address
+      --otlp-http-address <ADDR> OTLP/HTTP listen address ("" disables)
       --metrics-address <ADDR>   Prometheus metrics listen address ("" disables)
       --api-key <KEY>            Accepted API key (repeatable)
-      --no-auth                  Disable HTTP API authentication
+      --ingest-key <PROJECT=KEY> Accepted OTLP ingest key for PROJECT (repeatable)
+      --no-auth                  Disable authentication (HTTP API and OTLP)
 ```
 
 The server stops gracefully on SIGINT or SIGTERM: it stops accepting
@@ -181,6 +194,7 @@ services:
     ports:
       - "8080:8080"
       - "4317:4317"
+      - "4318:4318"
       - "9090:9090"
     environment:
       LMQL_AUTH_API_KEYS: dev-secret

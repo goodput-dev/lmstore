@@ -23,9 +23,11 @@ lmstore server [OPTIONS]
                                             else LMQL_STORAGE_DATA_DIR, else ~/.lmql/data]
       --http-address <ADDR>                HTTP API [default: 0.0.0.0:8080]
       --otlp-address <ADDR>                OTLP gRPC [default: 0.0.0.0:4317]
+      --otlp-http-address <ADDR>           OTLP/HTTP ("" disables) [default: 0.0.0.0:4318]
       --metrics-address <ADDR>             Prometheus /metrics ("" disables) [default: 0.0.0.0:9090]
       --api-key <KEY>                      Accepted API key (repeatable)
-      --no-auth                            Disable HTTP API authentication (development only)
+      --ingest-key <PROJECT=KEY>           Accepted OTLP ingest key for PROJECT (repeatable)
+      --no-auth                            Disable authentication of the API and OTLP (development only)
 ```
 
 Logging follows `RUST_LOG` (default `info` for the server).
@@ -40,12 +42,14 @@ Any setting of the config file can be set as `LMQL_<SECTION>_<KEY>`, matching
 |----------|-------------|---------|
 | `LMQL_SERVER_HTTP_ADDRESS` | HTTP API listen address | `0.0.0.0:8080` |
 | `LMQL_SERVER_OTLP_ADDRESS` | OTLP gRPC listen address | `0.0.0.0:4317` |
+| `LMQL_SERVER_OTLP_HTTP_ADDRESS` | OTLP/HTTP listen address (`""` disables) | `0.0.0.0:4318` |
 | `LMQL_SERVER_METRICS_ADDRESS` | Prometheus metrics listen address (`""` disables) | `0.0.0.0:9090` |
 | `LMQL_STORAGE_DATA_DIR` | WAL, indexes and (local backend) segments | `~/.lmql/data` |
 | `LMQL_STORAGE_SEGMENT_FLUSH_INTERVAL` | How often pending spans are written to a segment | `10s` |
 | `LMQL_INGEST_MAX_BATCH_SIZE` | Spans per segment before an early flush | `10000` |
-| `LMQL_AUTH_ENABLED` | HTTP API authentication | `true` |
-| `LMQL_AUTH_API_KEYS` | Accepted API keys (plain or `sha256:<hex>`) | - |
+| `LMQL_AUTH_ENABLED` | Authentication of the HTTP API and OTLP ingest | `true` |
+| `LMQL_AUTH_API_KEYS` | Accepted API keys (plain or `sha256:<hex>`); also admin ingest keys | - |
+| `LMQL_AUTH_INGEST_KEYS` | Project-scoped OTLP ingest keys (`project=key` or `project=sha256:<hex>`) | - |
 | `LMQL_TLS_ENABLED` / `LMQL_TLS_CERT_PATH` / `LMQL_TLS_KEY_PATH` | TLS for HTTP and gRPC | `false` |
 | `LMQL_MAINTENANCE_ENABLED` | Scheduled compaction, retention, GC | `true` |
 | `LMQL_DISTRIBUTED_ENABLED` | Distributed mode (S3 + Redis) | `false` |

@@ -1,10 +1,10 @@
 //! Filter operator
 
 use async_trait::async_trait;
-use lmql_core::{Result, Span};
+use lmql_core::Result;
 
 use crate::ast::Expr;
-use crate::exec::eval::Evaluator;
+use crate::exec::eval::{Evaluator, RowFields};
 use crate::exec::operators::{Operator, OperatorStats, OperatorTimer};
 use crate::exec::{Row, Trace, Value};
 
@@ -31,14 +31,6 @@ impl FilterOperator {
         }
     }
 
-    fn get_span_from_row(row: &Row) -> Option<Span> {
-        if let Some(Value::Span(span)) = row.get("_span") {
-            Some((**span).clone())
-        } else {
-            None
-        }
-    }
-
     fn get_trace_from_row(row: &Row) -> Option<Trace> {
         if let Some(Value::Trace(trace)) = row.get("_trace") {
             Some((**trace).clone())
@@ -52,11 +44,12 @@ impl FilterOperator {
         if let Some(trace) = Self::get_trace_from_row(row) {
             return Evaluator::evaluate_trace_bool(&self.predicate, &trace);
         }
-        // Fall back to span evaluation (for span streams)
-        if let Some(span) = Self::get_span_from_row(row) {
-            return Evaluator::evaluate_bool(&self.predicate, &span);
+        // Span evaluation (for span streams)
+        if let Some(Value::Span(span)) = row.get("_span") {
+            return Evaluator::evaluate_bool(&self.predicate, span.as_ref());
         }
-        false
+        // Column evaluation (record streams such as events(), metrics())
+        Evaluator::evaluate_bool(&self.predicate, &RowFields(row))
     }
 }
 

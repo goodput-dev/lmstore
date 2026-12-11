@@ -134,6 +134,38 @@ pub static INGEST_SPANS_REJECTED: Lazy<IntCounterVec> = Lazy::new(|| {
     counter
 });
 
+/// Non-span records (`events`, `metrics`) accepted at ingest, by kind
+pub static INGEST_RECORDS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new(
+            "lmql_ingest_records_total",
+            "Non-span records (events, metrics) accepted at ingest",
+        ),
+        &["kind"],
+    )
+    .expect("Failed to create INGEST_RECORDS_TOTAL metric");
+    REGISTRY
+        .register(Box::new(counter.clone()))
+        .expect("Failed to register INGEST_RECORDS_TOTAL metric");
+    counter
+});
+
+/// Ingest requests rejected by ingest authentication, by transport
+pub static INGEST_AUTH_FAILURES: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new(
+            "lmql_ingest_auth_failures_total",
+            "Ingest requests rejected by ingest authentication",
+        ),
+        &["transport"],
+    )
+    .expect("Failed to create INGEST_AUTH_FAILURES metric");
+    REGISTRY
+        .register(Box::new(counter.clone()))
+        .expect("Failed to register INGEST_AUTH_FAILURES metric");
+    counter
+});
+
 /// Ingest batch latency
 pub static INGEST_BATCH_LATENCY: Lazy<Histogram> = Lazy::new(|| {
     let histogram = Histogram::with_opts(
@@ -340,6 +372,18 @@ pub fn record_rejected_spans(count: usize, reason: &str) {
     INGEST_SPANS_REJECTED
         .with_label_values(&[reason])
         .inc_by(count as u64);
+}
+
+/// Record accepted non-span records of `kind` (`events`, `metrics`)
+pub fn record_records_received(kind: &str, count: usize) {
+    INGEST_RECORDS_TOTAL
+        .with_label_values(&[kind])
+        .inc_by(count as u64);
+}
+
+/// Record an ingest request rejected by authentication
+pub fn record_ingest_auth_failure(transport: &str) {
+    INGEST_AUTH_FAILURES.with_label_values(&[transport]).inc();
 }
 
 /// Encode metrics in Prometheus text format

@@ -101,6 +101,20 @@ impl LogicalPlan {
             PlanNode::TableScan { name } => {
                 output.push_str(&format!("{}TableScan table=\"{}\"\n", prefix, name));
             }
+            PlanNode::RecordScan {
+                kind,
+                project,
+                time_range,
+            } => {
+                output.push_str(&format!("{}RecordScan kind={}", prefix, kind));
+                if let Some(p) = project {
+                    output.push_str(&format!(" project={}", p));
+                }
+                if let Some(tr) = time_range {
+                    output.push_str(&format!(" time_range=[{}, {}]", tr.start, tr.end));
+                }
+                output.push('\n');
+            }
             PlanNode::Join {
                 left,
                 right,
@@ -268,6 +282,12 @@ pub enum PlanNode {
     VortexScan { path: String },
     /// Scan a named table from the registry
     TableScan { name: String },
+    /// Scan stored records of a kind (`events()`, `metrics()`)
+    RecordScan {
+        kind: lmql_storage::RecordKind,
+        project: Option<String>,
+        time_range: Option<TimeRange>,
+    },
     /// Join two inputs
     Join {
         left: Box<PlanNode>,
@@ -842,6 +862,11 @@ impl Planner {
                 project,
                 time_range,
             },
+            SourceKind::Events | SourceKind::Metrics => PlanNode::RecordScan {
+                kind: kind.record_kind().expect("record source"),
+                project,
+                time_range,
+            },
             SourceKind::CsvFile { path } => PlanNode::CsvScan { path: path.clone() },
             SourceKind::ParquetFile { path } => PlanNode::ParquetScan { path: path.clone() },
             SourceKind::VortexFile { path } => PlanNode::VortexScan { path: path.clone() },
@@ -849,6 +874,13 @@ impl Planner {
                 // Check if this is a CTE reference
                 if cte_names.contains(name) {
                     PlanNode::CTEScan { name: name.clone() }
+                } else if let Some(kind) = Self::record_table(name) {
+                    // SQL: SELECT ... FROM events / metrics
+                    PlanNode::RecordScan {
+                        kind,
+                        project: None,
+                        time_range: None,
+                    }
                 } else {
                     PlanNode::TableScan { name: name.clone() }
                 }
@@ -868,6 +900,11 @@ impl Planner {
                 project: None,
                 time_range: None,
             },
+            SourceKind::Events | SourceKind::Metrics => PlanNode::RecordScan {
+                kind: kind.record_kind().expect("record source"),
+                project: None,
+                time_range: None,
+            },
             SourceKind::CsvFile { path } => PlanNode::CsvScan { path: path.clone() },
             SourceKind::ParquetFile { path } => PlanNode::ParquetScan { path: path.clone() },
             SourceKind::VortexFile { path } => PlanNode::VortexScan { path: path.clone() },
@@ -875,11 +912,25 @@ impl Planner {
                 // Check if this is a CTE reference
                 if cte_names.contains(name) {
                     PlanNode::CTEScan { name: name.clone() }
+                } else if let Some(kind) = Self::record_table(name) {
+                    // SQL: SELECT ... FROM events / metrics
+                    PlanNode::RecordScan {
+                        kind,
+                        project: None,
+                        time_range: None,
+                    }
                 } else {
                     PlanNode::TableScan { name: name.clone() }
                 }
             }
         }
+    }
+
+    /// The record kind a built-in table name refers to (`events`, `metrics`)
+    fn record_table(name: &str) -> Option<lmql_storage::RecordKind> {
+        lmql_storage::RecordKind::ALL
+            .into_iter()
+            .find(|k| k.as_str().eq_ignore_ascii_case(name))
     }
 
     /// Apply optimizations to the plan tree
@@ -930,7 +981,8 @@ impl Planner {
             | PlanNode::CsvScan { .. }
             | PlanNode::ParquetScan { .. }
             | PlanNode::VortexScan { .. }
-            | PlanNode::TableScan { .. } => {}
+            | PlanNode::TableScan { .. }
+            | PlanNode::RecordScan { .. } => {}
         }
     }
 
@@ -2546,7 +2598,11 @@ impl Planner {
             let parts: Vec<&str> = field.parts.iter().map(|s| s.as_str()).collect();
             matches!(
                 parts.as_slice(),
-                ["span", "start_time"] | ["span", "end_time"] | ["trace", "start_time"]
+                ["span", "start_time"]
+                    | ["span", "end_time"]
+                    | ["trace", "start_time"]
+                    | ["event", "time"]
+                    | ["metric", "time"]
             )
         } else {
             false

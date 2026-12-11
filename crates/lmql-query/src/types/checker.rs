@@ -60,6 +60,8 @@ impl TypeChecker {
         checker.current_type = match &query.source.kind {
             SourceKind::Spans => StreamType::SpanStream,
             SourceKind::Traces => StreamType::TraceStream,
+            SourceKind::Events => StreamType::records("events"),
+            SourceKind::Metrics => StreamType::records("metrics"),
             // External tables produce table streams with unknown schema
             SourceKind::CsvFile { .. }
             | SourceKind::ParquetFile { .. }
@@ -255,6 +257,26 @@ mod tests {
         let query =
             Parser::parse("from spans() | summarize cnt=count() by span.name | limit 10").unwrap();
         assert!(TypeChecker::check(&query).is_ok());
+    }
+
+    #[test]
+    fn test_record_streams() {
+        for q in [
+            r#"from events() | where event.name = "x" | summarize n=count() by event.service_name | sort by n | limit 5"#,
+            "from metrics() | where metric.kind = \"sum\" | select metric.name, metric.value",
+            "from metrics() | summarize total=sum(metric.value), points=count() by metric.name",
+        ] {
+            let query = Parser::parse(q).unwrap();
+            assert!(TypeChecker::check(&query).is_ok(), "{}", q);
+        }
+        for q in [
+            "from events() | to_traces",
+            "from metrics() | window tumble(1m) by metric.time",
+        ] {
+            if let Ok(query) = Parser::parse(q) {
+                assert!(TypeChecker::check(&query).is_err(), "{}", q);
+            }
+        }
     }
 
     #[test]

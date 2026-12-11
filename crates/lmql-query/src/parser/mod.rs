@@ -303,6 +303,25 @@ impl Parser {
         Ok(LetBindingValue::Expression(expr))
     }
 
+    /// The current token as a field path segment (after a `.`): an
+    /// identifier, or a keyword spelled like one (`metric.sum`,
+    /// `span.attributes.count`).
+    fn path_segment(&self) -> Option<String> {
+        let token = self.current();
+        match &token.kind {
+            TokenKind::Ident(name) => Some(name.clone()),
+            _ => {
+                let text = token.text.as_str();
+                let mut chars = text.chars();
+                let ident_like = chars
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+                ident_like.then(|| text.to_string())
+            }
+        }
+    }
+
     /// Parse a standalone span pattern: `span(predicate)`
     fn parse_standalone_span_pattern(&mut self) -> Result<SpanPattern, ParseError> {
         let start = self.current_span();
@@ -348,8 +367,16 @@ impl Parser {
         } else if self.check(&TokenKind::Traces) {
             self.advance();
             SourceKind::Traces
+        } else if self.check_ident("events") {
+            self.advance();
+            SourceKind::Events
+        } else if self.check_ident("metrics") {
+            self.advance();
+            SourceKind::Metrics
         } else {
-            return Err(self.error("expected 'spans' or 'traces' after 'from'".to_string()));
+            return Err(self.error(
+                "expected 'spans', 'traces', 'events' or 'metrics' after 'from'".to_string(),
+            ));
         };
 
         // Parse optional arguments: (project = "...", ...)
@@ -393,6 +420,8 @@ impl Parser {
         let mut source = match kind {
             SourceKind::Spans => Source::spans(Span::merge(start, end)),
             SourceKind::Traces => Source::traces(Span::merge(start, end)),
+            SourceKind::Events => Source::events(Span::merge(start, end)),
+            SourceKind::Metrics => Source::metrics(Span::merge(start, end)),
             SourceKind::CsvFile { path } => Source::csv(path, Span::merge(start, end)),
             SourceKind::ParquetFile { path } => Source::parquet(path, Span::merge(start, end)),
             SourceKind::VortexFile { path } => Source::vortex(path, Span::merge(start, end)),
@@ -711,8 +740,8 @@ impl Parser {
         // Parse dotted path
         while self.check(&TokenKind::Dot) {
             self.advance();
-            if let TokenKind::Ident(name) = &self.current().kind.clone() {
-                parts.push(name.clone());
+            if let Some(name) = self.path_segment() {
+                parts.push(name);
                 self.advance();
             } else {
                 return Err(self.error("expected identifier after '.'".to_string()));
@@ -1228,8 +1257,8 @@ impl Parser {
         // Parse dotted path
         while self.check(&TokenKind::Dot) {
             self.advance();
-            if let TokenKind::Ident(name) = &self.current().kind.clone() {
-                parts.push(name.clone());
+            if let Some(name) = self.path_segment() {
+                parts.push(name);
                 self.advance();
             } else {
                 return Err(self.error("expected identifier after '.'".to_string()));

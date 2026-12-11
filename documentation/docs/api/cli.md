@@ -22,7 +22,7 @@ cargo build --release
 
 ### lmstore server
 
-Start the LMStore server: HTTP query API, OTLP gRPC ingest and Prometheus
+Start the LMStore server: HTTP query API, OTLP ingest (gRPC and HTTP) and Prometheus
 metrics. Stops gracefully on SIGINT/SIGTERM.
 
 ```bash
@@ -37,13 +37,16 @@ lmstore server [OPTIONS]
 | `-d, --data-dir <PATH>` | Data directory (WAL, indexes, local segments) | `~/.lmql/data` |
 | `--http-address <ADDR>` | HTTP API listen address | `0.0.0.0:8080` |
 | `--otlp-address <ADDR>` | OTLP gRPC listen address | `0.0.0.0:4317` |
+| `--otlp-http-address <ADDR>` | OTLP/HTTP listen address (`""` disables) | `0.0.0.0:4318` |
 | `--metrics-address <ADDR>` | Prometheus metrics listen address (`""` disables) | `0.0.0.0:9090` |
 | `--api-key <KEY>` | Accepted API key (repeatable) | - |
-| `--no-auth` | Disable HTTP API authentication (development only) | - |
+| `--ingest-key <PROJECT=KEY>` | Accepted OTLP ingest key for PROJECT (repeatable) | - |
+| `--no-auth` | Disable authentication of the API and OTLP ingest (development only) | - |
 
 Flags override `LMQL_*` environment variables, which override the config
 file; see [Configuration](../reference/configuration.md). Logging follows
-`RUST_LOG` (default `info`). OTLP/HTTP (port 4318) is not implemented.
+`RUST_LOG` (default `info`). See [OTLP Ingestion](otlp-ingest.md) for the
+receivers and ingest keys.
 
 **Examples**
 

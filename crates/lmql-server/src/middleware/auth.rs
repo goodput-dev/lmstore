@@ -294,6 +294,7 @@ mod tests {
             enabled: true,
             api_keys: vec!["test-key".to_string()],
             public_paths: vec!["/health".to_string(), "/metrics".to_string()],
+            ..Default::default()
         };
         let state = AuthState::new(config);
 
@@ -309,6 +310,7 @@ mod tests {
             enabled: true,
             api_keys: vec!["valid-key-1".to_string(), "valid-key-2".to_string()],
             public_paths: vec![],
+            ..Default::default()
         };
         let state = AuthState::new(config);
 
@@ -326,6 +328,7 @@ mod tests {
             enabled: true,
             api_keys: vec![prehashed], // Use pre-hashed key in config
             public_paths: vec![],
+            ..Default::default()
         };
         let state = AuthState::new(config);
 
@@ -340,6 +343,7 @@ mod tests {
             enabled: false,
             api_keys: vec![],
             public_paths: vec![],
+            ..Default::default()
         };
         let state = AuthState::new(config);
 

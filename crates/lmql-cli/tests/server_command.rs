@@ -20,6 +20,7 @@ async fn server_command_serves_and_stops_on_sigterm() {
     let data_dir = dir.path().join("data");
     let http_port = free_port();
     let otlp_port = free_port();
+    let otlp_http_port = free_port();
 
     // The file sets the HTTP address, env the API key, flags the rest.
     let config_path = dir.path().join("lmstore.toml");
@@ -40,6 +41,8 @@ async fn server_command_serves_and_stops_on_sigterm() {
         .args([
             "--otlp-address",
             &format!("127.0.0.1:{}", otlp_port),
+            "--otlp-http-address",
+            &format!("127.0.0.1:{}", otlp_http_port),
             "--metrics-address",
             "",
         ])
@@ -69,8 +72,9 @@ async fn server_command_serves_and_stops_on_sigterm() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    // OTLP gRPC port is bound
+    // OTLP gRPC and OTLP/HTTP ports are bound
     assert!(std::net::TcpStream::connect(("127.0.0.1", otlp_port)).is_ok());
+    assert!(std::net::TcpStream::connect(("127.0.0.1", otlp_http_port)).is_ok());
 
     let query = serde_json::json!({ "query": "from spans() | limit 1" });
     let denied = client
