@@ -20,9 +20,7 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
-# Build the `lmstore` binary (crate lmql-cli).
-# TODO: there is no standalone server binary yet (crates/lmql-server is a
-# library only); the ENTRYPOINT below needs one before this image can serve.
+# Build the `lmstore` binary (crate lmql-cli); `lmstore server` runs the server.
 RUN cargo build --release --bin lmstore
 
 # =============================================================================
@@ -70,6 +68,8 @@ ENV LMQL_SERVER_HTTP_ADDRESS=0.0.0.0:8080 \
     LMQL_STORAGE_DATA_DIR=/var/lib/lmql/data \
     RUST_LOG=info
 
-# Default command
-ENTRYPOINT ["lmstore-server"]
+# Run the server. Configure with LMQL_* variables (see config/example.toml),
+# e.g. -e LMQL_AUTH_API_KEYS=<key>, or mount a config file and pass
+# `--config /path/to/config.toml`. Stops gracefully on SIGTERM.
+ENTRYPOINT ["lmstore", "server"]
 CMD ["--data-dir", "/var/lib/lmql/data"]
