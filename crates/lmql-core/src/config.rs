@@ -112,7 +112,7 @@ pub struct MaintenanceConfig {
     /// How long an admin request waits for the lease held elsewhere
     #[serde(with = "humantime_serde")]
     pub lease_wait: Duration,
-    /// JSON retention policy file (as for `lmql storage retention apply
+    /// JSON retention policy file (as for `lmstore storage retention apply
     /// --policy`); retention does not run when unset
     pub retention_policy: Option<PathBuf>,
     /// Collect orphan media blobs each cycle (retention, when configured,

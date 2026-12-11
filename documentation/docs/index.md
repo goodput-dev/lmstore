@@ -1,8 +1,8 @@
-# LMQL + LMStore
+# LMStore
 
-**The query language and storage engine for AI observability**
+**LMStore — the trace store and query engine for AI observability. Query it with LMQL.**
 
-**LMQL** is a trace-native query language designed for modern AI observability systems. **LMStore** is the high-performance storage and server engine that executes LMQL queries over distributed trace data.
+**LMStore** is the high-performance storage and server engine that ingests OpenTelemetry traces and executes queries over distributed trace data. **LMQL** is LMStore's trace-native query language.
 
 ## Components
 
@@ -10,7 +10,7 @@
 |-----------|--------------|---------|
 | **LMQL** | Query language: syntax, operators, type system | SQL |
 | **LMStore** | Storage engine: ingestion, storage, execution | PostgreSQL |
-| **CLI** | Command-line interface for both | psql |
+| **`lmstore` CLI** | Command-line interface for both | psql |
 
 ## LMQL Language Features
 
@@ -50,7 +50,7 @@ from spans(project = "checkout")
 
 - :material-download: **[Installation](getting-started/installation.md)**
 
-    Install LMQL + LMStore via cargo or build from source
+    Install LMStore via cargo or build from source
 
 - :material-rocket-launch: **[Quickstart](getting-started/quickstart.md)**
 

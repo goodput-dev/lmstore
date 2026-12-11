@@ -206,8 +206,10 @@ mod tests {
         let storage = Arc::new(MemoryBackend::new());
         let manifest = Arc::new(ManifestManager::new(storage.clone()).await.unwrap());
 
-        let mut config = CompactionConfig::default();
-        config.check_interval = Duration::from_millis(10);
+        let config = CompactionConfig {
+            check_interval: Duration::from_millis(10),
+            ..Default::default()
+        };
 
         let (handle, shutdown_tx) = BackgroundCompactorBuilder::new(storage, manifest)
             .with_config(config)

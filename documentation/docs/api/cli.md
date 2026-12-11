@@ -6,26 +6,26 @@ The `lmql` command-line tool provides commands for running LMQL queries and mana
 
 | Command | Component | Purpose |
 |---------|-----------|---------|
-| `lmql query` | LMQL | Execute queries |
-| `lmql explain` | LMQL | Show query plan |
-| `lmql server` | LMStore | Start server |
-| `lmql admin` | LMStore | Server administration |
+| `lmstore query` | LMQL | Execute queries |
+| `lmstore explain` | LMQL | Show query plan |
+| `lmstore server` | LMStore | Start server |
+| `lmstore admin` | LMStore | Server administration |
 
 ## Installation
 
 ```bash
 cargo build --release
-./target/release/lmql --help
+./target/release/lmstore --help
 ```
 
 ## Commands
 
-### lmql server
+### lmstore server
 
 Start the LMStore server.
 
 ```bash
-lmql server [OPTIONS]
+lmstore server [OPTIONS]
 ```
 
 **Options**
@@ -42,21 +42,21 @@ lmql server [OPTIONS]
 
 ```bash
 # Start with defaults
-lmql server
+lmstore server
 
 # Custom ports
-lmql server --http-port 9000 --otlp-grpc-port 4320
+lmstore server --http-port 9000 --otlp-grpc-port 4320
 
 # With verbose logging
-lmql server -v
+lmstore server -v
 ```
 
-### lmql query
+### lmstore query
 
 Execute an LMQL query.
 
 ```bash
-lmql query [OPTIONS] <QUERY>
+lmstore query [OPTIONS] <QUERY>
 ```
 
 **Options**
@@ -71,19 +71,19 @@ lmql query [OPTIONS] <QUERY>
 
 ```bash
 # Simple query
-lmql query "from spans() | limit 10"
+lmstore query "from spans() | limit 10"
 
 # JSON output
-lmql query --format json "from spans() | limit 10"
+lmstore query --format json "from spans() | limit 10"
 
 # CSV output
-lmql query --format csv "from spans() | select span.name, span.duration_ms"
+lmstore query --format csv "from spans() | select span.name, span.duration_ms"
 
 # Connect to remote server
-lmql query --server http://lmql.example.com:8080 "from spans() | limit 10"
+lmstore query --server http://lmql.example.com:8080 "from spans() | limit 10"
 
 # Multi-line query
-lmql query "
+lmstore query "
   from spans()
   | where span.start_time > ago(1h)
   | summarize count() by span.resource.service_name
@@ -133,7 +133,7 @@ db.query,45,api
 ```bash
 export LMQL_SERVER=http://lmql.example.com:8080
 export LMQL_FORMAT=json
-lmql query "from spans() | limit 10"
+lmstore query "from spans() | limit 10"
 ```
 
 ## Exit Codes
@@ -151,13 +151,13 @@ Generate shell completions:
 
 ```bash
 # Bash
-lmql completions bash > /etc/bash_completion.d/lmql
+lmstore completions bash > /etc/bash_completion.d/lmstore
 
 # Zsh
-lmql completions zsh > ~/.zsh/completions/_lmql
+lmstore completions zsh > ~/.zsh/completions/_lmql
 
 # Fish
-lmql completions fish > ~/.config/fish/completions/lmql.fish
+lmstore completions fish > ~/.config/fish/completions/lmql.fish
 ```
 
 ## Tips
@@ -165,17 +165,17 @@ lmql completions fish > ~/.config/fish/completions/lmql.fish
 ### Query from File
 
 ```bash
-lmql query "$(cat query.lmql)"
+lmstore query "$(cat query.lmql)"
 ```
 
 ### Pipe to jq
 
 ```bash
-lmql query --format json "from spans() | limit 10" | jq '.[].span.name'
+lmstore query --format json "from spans() | limit 10" | jq '.[].span.name'
 ```
 
 ### Watch Mode
 
 ```bash
-watch -n 5 'lmql query "from spans() | where span.start_time > ago(5m) | summarize count()"'
+watch -n 5 'lmstore query "from spans() | where span.start_time > ago(5m) | summarize count()"'
 ```

@@ -39,7 +39,7 @@ Default storage for development:
 
 ```bash
 export LMQL_STORAGE_PATH=/var/lib/lmql/data
-lmql server
+lmstore server
 ```
 
 ### S3-Compatible Storage
@@ -52,7 +52,7 @@ export LMQL_S3_BUCKET=lmql-traces
 export LMQL_S3_ACCESS_KEY=your-access-key
 export LMQL_S3_SECRET_KEY=your-secret-key
 export LMQL_S3_REGION=us-west-2
-lmql server
+lmstore server
 ```
 
 ### MinIO (Local S3)
@@ -72,7 +72,7 @@ export LMQL_S3_BUCKET=lmql
 export LMQL_S3_ACCESS_KEY=minioadmin
 export LMQL_S3_SECRET_KEY=minioadmin
 export LMQL_S3_ALLOW_HTTP=true
-lmql server
+lmstore server
 ```
 
 ## Command-Line Flags
@@ -80,7 +80,7 @@ lmql server
 ### Server Command
 
 ```bash
-lmql server [OPTIONS]
+lmstore server [OPTIONS]
 
 Options:
   --http-port <PORT>       HTTP API port [default: 8080]
@@ -94,7 +94,7 @@ Options:
 ### Query Command
 
 ```bash
-lmql query [OPTIONS] <QUERY>
+lmstore query [OPTIONS] <QUERY>
 
 Options:
   --format <FORMAT>    Output format: table, json, csv [default: table]
@@ -128,7 +128,7 @@ export LMQL_S3_ALLOW_HTTP=true
 # Set node mode (full, ingest_only, or query_only)
 export LMQL_DISTRIBUTED_NODE_MODE=full
 
-lmql server
+lmstore server
 ```
 
 See the [Distributed Deployment Guide](../guides/distributed-deployment.md) for full documentation.

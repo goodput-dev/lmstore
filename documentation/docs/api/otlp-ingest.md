@@ -43,7 +43,7 @@ receivers:
 
 exporters:
   otlp/lmql:
-    endpoint: "lmql-server:4317"
+    endpoint: "lmstore-server:4317"
     tls:
       insecure: true
 

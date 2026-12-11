@@ -15,8 +15,8 @@ use tracing_subscriber::EnvFilter;
 mod storage_cmd;
 
 #[derive(Parser)]
-#[command(name = "lmql")]
-#[command(about = "LMQL - Trace-native query language for AI observability")]
+#[command(name = "lmstore")]
+#[command(about = "LMStore - trace store and query engine for AI observability (query with LMQL)")]
 #[command(version)]
 struct Cli {
     #[command(subcommand)]
@@ -961,7 +961,7 @@ async fn admin_status(server: &str) -> anyhow::Result<()> {
         Ok(resp) if resp.status().is_success() => {
             let status: serde_json::Value = resp.json().await?;
 
-            println!("LMQL Server Status");
+            println!("LMStore Server Status");
             println!("==================");
             println!();
             println!(
@@ -1041,7 +1041,7 @@ async fn admin_list_workers(server: &str) -> anyhow::Result<()> {
         Ok(resp) if resp.status().is_success() => {
             let workers: serde_json::Value = resp.json().await?;
 
-            println!("LMQL Workers");
+            println!("LMStore Workers");
             println!("============");
             println!();
             println!("Total workers: {}", workers["total"].as_u64().unwrap_or(0));
@@ -1093,7 +1093,7 @@ async fn admin_stats(server: &str) -> anyhow::Result<()> {
         Ok(resp) if resp.status().is_success() => {
             let stats: serde_json::Value = resp.json().await?;
 
-            println!("LMQL Server Statistics");
+            println!("LMStore Server Statistics");
             println!("======================");
             println!();
 
@@ -1214,7 +1214,7 @@ async fn admin_config(server: &str) -> anyhow::Result<()> {
         Ok(resp) if resp.status().is_success() => {
             let config: serde_json::Value = resp.json().await?;
 
-            println!("LMQL Server Configuration");
+            println!("LMStore Server Configuration");
             println!("=========================");
             println!();
 
@@ -1341,7 +1341,7 @@ async fn admin_drain_worker(server: &str, timeout_secs: u64, wait: bool) -> anyh
                 if !wait && body["state"].as_str() == Some("draining") {
                     println!();
                     println!("Note: Drain is in progress. Use --wait to block until complete.");
-                    println!("Check status with: lmql admin ready --server {}", server);
+                    println!("Check status with: lmstore admin ready --server {}", server);
                 }
             } else {
                 println!("Drain failed:");
@@ -1411,7 +1411,7 @@ async fn admin_scale_status(server: &str) -> anyhow::Result<()> {
         Ok(resp) if resp.status().is_success() => {
             let status: serde_json::Value = resp.json().await?;
 
-            println!("LMQL Scale Status");
+            println!("LMStore Scale Status");
             println!("=================");
             println!();
 
@@ -1527,7 +1527,7 @@ async fn admin_recommend(server: &str, detailed: bool) -> anyhow::Result<()> {
         Ok(resp) if resp.status().is_success() => {
             let result: serde_json::Value = resp.json().await?;
 
-            println!("LMQL Scaling Recommendations");
+            println!("LMStore Scaling Recommendations");
             println!("============================");
             println!();
 

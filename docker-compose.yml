@@ -1,6 +1,6 @@
 version: '3.8'
 
-# LMQL Full Stack Deployment
+# LMStore Full Stack Deployment
 # ==========================
 #
 # Prerequisites:
@@ -10,12 +10,12 @@ version: '3.8'
 #
 # Usage:
 #   docker compose up -d          # Start all services
-#   docker compose logs -f lmql   # View LMQL logs
+#   docker compose logs -f lmql   # View LMStore logs
 #   docker compose down           # Stop all services
 
 services:
   # ==========================================================================
-  # LMQL Server
+  # LMStore Server
   # ==========================================================================
   lmql:
     build:

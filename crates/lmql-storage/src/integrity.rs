@@ -196,7 +196,7 @@ impl ChecksumTable {
         }
         let mut entries = Vec::with_capacity(count);
         let mut previous_end = 0u64;
-        for chunk in data[8..].chunks_exact(ENTRY_LEN) {
+        for chunk in data[8..].as_chunks::<ENTRY_LEN>().0 {
             let entry = ChecksumEntry {
                 offset: u64::from_le_bytes(chunk[0..8].try_into().unwrap()),
                 len: u32::from_le_bytes(chunk[8..12].try_into().unwrap()),

@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Transport layer for LMQL (coordinator/worker messaging)"
+description = "Transport layer for LMStore (coordinator/worker messaging)"
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 lmql-core = { workspace = true }

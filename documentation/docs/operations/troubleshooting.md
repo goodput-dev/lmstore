@@ -9,7 +9,7 @@
 **Check:**
 ```bash
 # Validate configuration
-lmql-server --config config.toml --dry-run
+lmstore-server --config config.toml --dry-run
 
 # Check file permissions
 ls -la /var/lib/lmql/data
@@ -79,7 +79,7 @@ curl http://localhost:8080/admin/stats | jq '.storage.segment_count'
 **Check:**
 ```bash
 # Profile a query
-lmql query --profile "traces | where duration > 1s | take 10"
+lmstore query --profile "traces | where duration > 1s | take 10"
 
 # Check index hit ratio
 curl http://localhost:8080/admin/stats | jq '.index.hit_ratio'
@@ -101,7 +101,7 @@ curl http://localhost:8080/admin/stats | jq '.index.hit_ratio'
 curl http://localhost:8080/admin/stats | jq '.ingest'
 
 # Check scale status
-lmql admin scale-status
+lmstore admin scale-status
 ```
 
 **Solutions:**
@@ -163,10 +163,10 @@ curl http://localhost:8080/admin/config | jq
 
 ```bash
 # List workers
-lmql admin list-workers --server http://coordinator:8080
+lmstore admin list-workers --server http://coordinator:8080
 
 # Check specific worker
-lmql admin ready --server http://worker:8080
+lmstore admin ready --server http://worker:8080
 ```
 
 ## Logs
@@ -194,8 +194,8 @@ level = "debug"
 
 ### Log Locations
 
-- Systemd: `journalctl -u lmql-server`
-- Docker: `docker logs lmql-server`
+- Systemd: `journalctl -u lmstore-server`
+- Docker: `docker logs lmstore-server`
 - File: Check `logging.file` config
 
 ## Recovery Procedures
@@ -204,10 +204,10 @@ level = "debug"
 
 ```bash
 # List segments
-lmql storage list --data-dir /var/lib/lmql/data
+lmstore storage list --data-dir /var/lib/lmql/data
 
 # Verify segment
-lmql storage verify --segment segment_id
+lmstore storage verify --segment segment_id
 
 # If corrupted, remove from manifest (requires manual intervention)
 ```
@@ -216,13 +216,13 @@ lmql storage verify --segment segment_id
 
 ```bash
 # Stop server
-systemctl stop lmql-server
+systemctl stop lmstore-server
 
 # Remove index files (will rebuild on start)
 rm -rf /var/lib/lmql/data/indexes/*
 
 # Start server
-systemctl start lmql-server
+systemctl start lmstore-server
 ```
 
 ### Full Data Recovery (Distributed Mode)
@@ -235,7 +235,7 @@ In distributed mode, all data is in S3:
 rm -rf /var/lib/lmql/data/*
 
 # Restart workers - they will sync from S3
-systemctl start lmql-server
+systemctl start lmstore-server
 ```
 
 ## Performance Tuning

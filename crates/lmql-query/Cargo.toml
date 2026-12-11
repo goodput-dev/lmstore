@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "LMQL query engine: lexer, parser, planner, and executor"
+description = "LMQL query engine for LMStore: lexer, parser, planner, and executor"
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 lmql-core = { workspace = true }

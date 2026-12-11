@@ -57,7 +57,7 @@ Each segment contains:
 
 A reader fetches the file tail (postscript and footer), then only the byte ranges of the projected columns in chunks that can match the filter. Queries push down a column projection and filters on start/end time and duration ranges, project, span name, service, status (including negation), GenAI request/response model, token-count ranges and trace id; the query's own filter still runs afterwards, so pushdown never changes results. `EXPLAIN` shows the pushed filters. Before opening files, scans also skip segments using per-segment stats kept in the manifest (time range, services, names, models, status codes) and, for trace-id lookups, the trace index.
 
-Legacy segments in format v1 (`.seg`, a single rkyv blob, millisecond timestamps) remain readable. Compaction always writes v2, and `lmql storage migrate` rewrites any remaining v1 segments.
+Legacy segments in format v1 (`.seg`, a single rkyv blob, millisecond timestamps) remain readable. Compaction always writes v2, and `lmstore storage migrate` rewrites any remaining v1 segments.
 
 ## Partitioning
 
@@ -124,13 +124,13 @@ Project names never appear in object keys. Because every segment and blob of a p
 
 The manifest records a tier per segment: `hot` (queried by default) or `archive` (moved under `archive/`, optionally to a colder storage class such as `GLACIER_IR`; queries include it only when they opt in).
 
-A retention policy has `hot_days`, `archive_days` and `delete_after_days`, with a default and per-project overrides. `lmql storage retention apply [--dry-run]` archives and deletes segments accordingly, and moves or deletes the media blobs those segments referenced. Blobs still referenced by a remaining segment are kept. Every action is listed in an audit report.
+A retention policy has `hot_days`, `archive_days` and `delete_after_days`, with a default and per-project overrides. `lmstore storage retention apply [--dry-run]` archives and deletes segments accordingly, and moves or deletes the media blobs those segments referenced. Blobs still referenced by a remaining segment are kept. Every action is listed in an audit report.
 
-Each run also garbage-collects media blobs: any blob under a project's blob prefix (hot or archived) that no live segment references, that no pin protects, and that is older than a grace period (24 hours by default) is deleted. Ingest pins a blob before uploading it for a span and removes the pin once the span's segment is committed, so a blob referenced only by a span still in a WAL, on any replica and however long ago, is never collected; a pin that appears while a blob is being deleted makes GC restore it. `lmql storage gc-blobs [--dry-run] [--grace-hours N] [--project P]` runs this on its own.
+Each run also garbage-collects media blobs: any blob under a project's blob prefix (hot or archived) that no live segment references, that no pin protects, and that is older than a grace period (24 hours by default) is deleted. Ingest pins a blob before uploading it for a span and removes the pin once the span's segment is committed, so a blob referenced only by a span still in a WAL, on any replica and however long ago, is never collected; a pin that appears while a blob is being deleted makes GC restore it. `lmstore storage gc-blobs [--dry-run] [--grace-hours N] [--project P]` runs this on its own.
 
-`lmql storage delete-project <project> [--dry-run]` removes a project's segments (both tiers), manifest entries, blobs and index entries.
+`lmstore storage delete-project <project> [--dry-run]` removes a project's segments (both tiers), manifest entries, blobs and index entries.
 
-Compaction, migration, retention and project deletion keep the trace, partition, duration and text indexes in step with the manifest through a small journal written next to the data. If a process stops mid-commit, the next compaction run repairs the indexes, or run `lmql storage repair-indexes`.
+Compaction, migration, retention and project deletion keep the trace, partition, duration and text indexes in step with the manifest through a small journal written next to the data. If a process stops mid-commit, the next compaction run repairs the indexes, or run `lmstore storage repair-indexes`.
 
 ### Manifest Protocol
 
@@ -148,7 +148,7 @@ Every segment file carries a CRC32 per written byte range. Full decodes check th
 
 The server runs maintenance on a schedule (`[maintenance]` in the config, every 5 minutes by default): compaction (keeping the indexes in step), index-journal recovery, retention (when `retention_policy` points to a policy file), blob garbage collection and trace-index backfill (indexing segments the trace index does not cover yet). A lease object in storage makes sure only one process in a deployment runs maintenance at a time, however many replicas share the bucket.
 
-The `lmql storage` commands (`verify`, `migrate`, `retention apply`, `delete-project`, `gc-blobs`, `repair-indexes`, `backfill-trace-index`, `compact`) go through the running server's admin API (`--server`, default `http://localhost:8080`, or `LMQL_SERVER`; `--api-key`/`LMQL_API_KEY` when the API requires one). With no server reachable they open the data directory directly; if another process holds it, mutating commands stop with an error instead of racing it. `--offline` skips the server.
+The `lmstore storage` commands (`verify`, `migrate`, `retention apply`, `delete-project`, `gc-blobs`, `repair-indexes`, `backfill-trace-index`, `compact`) go through the running server's admin API (`--server`, default `http://localhost:8080`, or `LMQL_SERVER`; `--api-key`/`LMQL_API_KEY` when the API requires one). With no server reachable they open the data directory directly; if another process holds it, mutating commands stop with an error instead of racing it. `--offline` skips the server.
 
 ## Index Structure
 
@@ -223,7 +223,7 @@ Background compaction maintains optimal segment sizes:
 
 - Segment count per partition exceeds threshold
 - Average segment size below target
-- The server's maintenance schedule, or `lmql storage compact`
+- The server's maintenance schedule, or `lmstore storage compact`
 
 ## Capacity Planning
 
@@ -247,7 +247,7 @@ Capacity per index node (at 100 bytes/span average):
 ### Process Crash Recovery
 
 ```
-1. lmql start
+1. lmstore start
 2. WAL replay from sled (automatic)
 3. bf-tree rebuilds hot index from WAL + segments
 4. Service ready when "recovery complete" logged
@@ -266,10 +266,10 @@ System enters degraded mode:
 
 ```
 1. Provision new disk
-2. lmql init --data-dir /data/lmql
-3. lmql recover --from-object-storage
+2. lmstore init --data-dir /data/lmql
+3. lmstore recover --from-object-storage
    # Downloads manifests, rebuilds indexes
-4. lmql start
+4. lmstore start
 
 Time estimate: 15-60 minutes
 ```

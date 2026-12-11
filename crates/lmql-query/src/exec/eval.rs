@@ -2236,6 +2236,7 @@ impl Evaluator {
 }
 
 #[cfg(test)]
+#[allow(clippy::approx_constant)] // 3.14 literals are test data, not PI
 mod tests {
     use super::*;
     use crate::lexer::Span as SourceSpan;
@@ -2390,7 +2391,7 @@ mod tests {
 
         match Evaluator::evaluate(&expr, &span) {
             Value::Int(h) => {
-                assert!(h >= 0 && h <= 23);
+                assert!((0..=23).contains(&h));
             }
             _ => panic!("expected int"),
         }
@@ -2407,7 +2408,7 @@ mod tests {
 
         match Evaluator::evaluate(&expr, &span) {
             Value::Int(d) => {
-                assert!(d >= 1 && d <= 31);
+                assert!((1..=31).contains(&d));
             }
             _ => panic!("expected int"),
         }
@@ -3996,15 +3997,15 @@ mod tests {
         let api_span_id = SpanId::new();
         let db_span_id = SpanId::new();
 
-        let root = Span::new("root", "test").with_context(trace_id.clone(), root_span_id.clone());
+        let root = Span::new("root", "test").with_context(trace_id, root_span_id);
 
         let api = Span::new("api", "test")
-            .with_context(trace_id.clone(), api_span_id.clone())
-            .with_parent(root_span_id.clone());
+            .with_context(trace_id, api_span_id)
+            .with_parent(root_span_id);
 
         let db = Span::new("db", "test")
-            .with_context(trace_id.clone(), db_span_id.clone())
-            .with_parent(api_span_id.clone());
+            .with_context(trace_id, db_span_id)
+            .with_parent(api_span_id);
 
         Trace::new(trace_id, vec![root, api, db])
     }

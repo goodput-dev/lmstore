@@ -1,20 +1,20 @@
-# LMQL + LMStore
+# LMStore
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![CI](https://github.com/lmql-dev/lmql/actions/workflows/ci.yml/badge.svg)](https://github.com/lmql-dev/lmql/actions)
-[![Rust](https://img.shields.io/badge/rust-1.75+-orange.svg)](https://www.rust-lang.org)
-[![Docs](https://img.shields.io/badge/docs-lmql.dev-blue)](https://lmql.dev)
-[![Discord](https://img.shields.io/badge/discord-join-7289da)](https://discord.gg/lmql)
+[![Test](https://github.com/goodput-dev/lmstore/actions/workflows/test.yml/badge.svg)](https://github.com/goodput-dev/lmstore/actions/workflows/test.yml)
+[![Benchmarks](https://github.com/goodput-dev/lmstore/actions/workflows/benchmark.yml/badge.svg)](https://github.com/goodput-dev/lmstore/actions/workflows/benchmark.yml)
+[![Rust](https://img.shields.io/badge/rust-1.95+-orange.svg)](https://www.rust-lang.org)
+[![Docs](https://img.shields.io/badge/docs-lmstore.goodput.dev-blue)](https://lmstore.goodput.dev)
 
-**The query language and storage engine for AI observability**
+**LMStore — the trace store and query engine for AI observability. Query it with LMQL.**
 
-**LMQL** is a trace-native query language designed for AI observability systems. **LMStore** is the high-performance storage and server engine that executes LMQL queries over distributed trace data.
+**LMStore** is the high-performance storage and server engine that ingests OpenTelemetry traces and executes queries over distributed trace data. **LMQL** is LMStore's trace-native query language.
 
 | Component | Purpose | Analogy |
 |-----------|---------|---------|
 | **LMQL** | Query language: syntax, operators, type system | SQL |
 | **LMStore** | Storage engine: ingestion, storage, execution | PostgreSQL |
-| **CLI** | Command-line interface for both | psql |
+| **`lmstore` CLI** | Command-line interface for both | psql |
 
 ```
 ┌────────────────────────────────────────────┐
@@ -45,15 +45,15 @@
 ### 1. Build from source
 
 ```bash
-git clone https://github.com/lmql-dev/lmql.git
-cd lmql
+git clone https://github.com/goodput-dev/lmstore.git
+cd lmstore
 cargo build --release
 ```
 
 ### 2. Start LMStore
 
 ```bash
-./target/release/lmql server
+./target/release/lmstore server
 ```
 
 LMStore exposes:
@@ -82,19 +82,19 @@ service:
 ### 4. Query your data
 
 ```bash
-./target/release/lmql query "from spans() | where span.start_time > ago(1h) | limit 10"
+./target/release/lmstore query "from spans() | where span.start_time > ago(1h) | limit 10"
 ```
 
 ## Features
 
 - **Full-text search** — Tantivy-powered sub-second search across error messages, span names, and attributes
 - **Sequence operators** — `->` and `within` for finding patterns like "error followed by fallback within 30s"
-- **Full-text + Sequence combo** — Combine text search with ordering constraints (unique to LMQL)
+- **Full-text + Sequence combo** — Combine text search with ordering constraints (unique to LMStore's LMQL)
 - **Trace-native semantics** — First-class support for parent/child relationships and structural patterns
 - **Typed stream shapes** — Explicit `SpanStream`, `TraceStream`, and `TableStream` transitions
 - **OpenTelemetry native** — OTLP gRPC and HTTP ingestion with semantic convention support
 
-## Why LMQL + LMStore?
+## Why LMStore?
 
 **LMQL** is the query language built specifically for AI observability. **LMStore** is the storage engine that makes it fast. While general-purpose databases treat traces as logs or tables, LMQL understands trace structure natively, and LMStore provides sub-second query visibility over petabytes of trace data.
 
@@ -156,27 +156,27 @@ These queries are **4-6 lines in LMQL**. In SQL, they require complex self-joins
 
 Like Braintrust separates BTQL (language) from BrainStore (engine), we separate LMQL (language) from LMStore (engine):
 
-| vs. | LMQL + LMStore Advantage |
+| vs. | LMStore (with LMQL) Advantage |
 |-----|--------------------------|
 | **Braintrust (BTQL + BrainStore)** | Sequence operators, full-text + sequence combo, **open source** |
 | **ClickHouse** | Trace-native semantics, no complex JOINs for patterns |
 | **Datadog** | Query depth, cost efficiency, open source |
 | **Honeycomb** | Deterministic patterns, explicit stream shapes |
 
-**Honest note:** Braintrust has advantages too - managed SaaS, evals/experiments ecosystem, enterprise adoption. Choose LMQL when you need sequence detection or prefer open source.
+**Honest note:** Braintrust has advantages too - managed SaaS, evals/experiments ecosystem, enterprise adoption. Choose LMStore when you need sequence detection or prefer open source.
 
-See the full [Comparison Guide](https://lmql.dev/comparison/) for detailed analysis.
+See the full [Comparison Guide](https://lmstore.goodput.dev/compare/) for detailed analysis.
 
 ## Use Cases
 
-LMQL includes ready-to-use queries for common AI/LLM debugging scenarios:
+LMStore ships ready-to-use LMQL queries for common AI/LLM debugging scenarios:
 
-- **[Tool Call Failures](https://lmql.dev/use-cases/tool-call-failures/)** — Find failures, retries, and abandonment patterns
-- **[Model Fallbacks](https://lmql.dev/use-cases/fallback-detection/)** — Detect GPT-4 → GPT-3.5 fallback chains
-- **[Latency Analysis](https://lmql.dev/use-cases/latency-analysis/)** — Break down prompt-to-response time
-- **[Agent Root Cause](https://lmql.dev/use-cases/agent-root-cause/)** — Debug complex agent failures
+- **[Tool Call Failures](https://lmstore.goodput.dev/use-cases/tool-call-failures/)** — Find failures, retries, and abandonment patterns
+- **[Model Fallbacks](https://lmstore.goodput.dev/use-cases/fallback-detection/)** — Detect GPT-4 → GPT-3.5 fallback chains
+- **[Latency Analysis](https://lmstore.goodput.dev/use-cases/latency-analysis/)** — Break down prompt-to-response time
+- **[Agent Root Cause](https://lmstore.goodput.dev/use-cases/agent-root-cause/)** — Debug complex agent failures
 
-Browse all [Use Cases](https://lmql.dev/use-cases/).
+Browse all [Use Cases](https://lmstore.goodput.dev/use-cases/).
 
 ## Example
 
@@ -209,12 +209,12 @@ from spans(project = "checkout")
 
 ## Documentation
 
-Full documentation is available at [lmql.dev](https://lmql.dev):
+Full documentation is available at [lmstore.goodput.dev](https://lmstore.goodput.dev) and in [`documentation/`](documentation/docs):
 
-- [Getting Started](https://lmql.dev/getting-started/quickstart/) — Installation and first query
-- [LMQL Language Reference](https://lmql.dev/language/overview/) — Query syntax and semantics
-- [LMStore Architecture](https://lmql.dev/architecture/overview/) — Storage and server design
-- [API Reference](https://lmql.dev/api/rest-api/) — REST and CLI usage
+- [Quickstart](https://lmstore.goodput.dev/quickstart/) — Installation and first query
+- [LMQL Language Reference](https://lmstore.goodput.dev/language/) — Query syntax and semantics
+- [LMStore Engine](https://lmstore.goodput.dev/engine/) — Storage and server design
+- [API Reference](documentation/docs/api) — REST and CLI usage
 
 ## Technical Stack
 
@@ -228,7 +228,7 @@ LMStore is built on a carefully chosen foundation:
 
 ## Contributing
 
-We welcome contributions to both LMQL and LMStore! See our [development guide](https://lmql.dev/contributing/development/) for setup instructions and guidelines.
+We welcome contributions to LMStore and its LMQL language! See our [development guide](documentation/docs/contributing/development.md) for setup instructions and guidelines.
 
 ## License
 

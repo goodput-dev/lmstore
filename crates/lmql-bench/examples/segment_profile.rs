@@ -63,6 +63,9 @@ fn parquet_sizes(batch: &RecordBatch) -> (usize, BTreeMap<String, i64>) {
     (out.len(), sizes)
 }
 
+/// Reorders spans in place before a segment is written.
+type SpanOrder = Box<dyn Fn(&mut Vec<Span>)>;
+
 fn main() {
     let spans = dataset();
     let segment = Segment::new(spans.clone());
@@ -88,7 +91,7 @@ fn main() {
         let pq_size = pq.get(pq_name).copied().unwrap_or(0);
         rows.push((size, field.name().clone(), pq_size));
     }
-    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    rows.sort_by_key(|r| std::cmp::Reverse(r.0));
     for (size, name, pq_size) in rows {
         println!("{:<32} {:>12} {:>12}", name, size, pq_size);
     }
@@ -96,7 +99,7 @@ fn main() {
     // Writer settings and row orders.
     println!("\n{:<44} {:>10} {:>10}", "variant", "file B", "attrs B");
     let attrs_idx = storage.schema().index_of("attributes").unwrap();
-    let orders: Vec<(&str, Box<dyn Fn(&mut Vec<Span>)>)> = vec![
+    let orders: Vec<(&str, SpanOrder)> = vec![
         (
             "project, start_time (current)",
             Box::new(|s: &mut Vec<Span>| columnar::sort_spans(s)),

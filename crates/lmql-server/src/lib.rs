@@ -60,7 +60,7 @@ impl Server {
             mode = mode_str,
             http = %self.config.server.http_address,
             otlp = %self.config.server.otlp_address,
-            "LMQL server starting"
+            "LMStore server starting"
         );
 
         // Initialize server state
@@ -319,7 +319,7 @@ impl Server {
             mode = mode_str,
             http = %self.config.server.http_address,
             otlp = %self.config.server.otlp_address,
-            "LMQL server starting"
+            "LMStore server starting"
         );
 
         // Initialize server state
@@ -642,7 +642,7 @@ impl Server {
 
     /// Shutdown the server gracefully
     pub async fn shutdown(&self) -> Result<()> {
-        info!("LMQL server shutting down");
+        info!("LMStore server shutting down");
         Ok(())
     }
 }

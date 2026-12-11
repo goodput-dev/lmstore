@@ -53,7 +53,7 @@ lmql/
 | `lmql-query` | Lexer, parser, AST, type system, planner, executor |
 | `lmql-transport` | Coordinator/worker messaging via async-nng |
 | `lmql-server` | HTTP API (Axum), gRPC API (Tonic), middleware |
-| `lmql-cli` | `lmql` binary with query, server, admin commands |
+| `lmql-cli` | `lmstore` binary with query, server, admin commands |
 | `lmql-bench` | Criterion benchmarks for all subsystems |
 
 ## Building from Source
@@ -61,8 +61,8 @@ lmql/
 ### Clone the Repository
 
 ```bash
-git clone https://github.com/lmql-dev/lmql.git
-cd lmql
+git clone https://github.com/goodput-dev/lmstore.git
+cd lmstore
 ```
 
 ### Build Debug
@@ -77,7 +77,7 @@ cargo build
 cargo build --release
 ```
 
-The binary is at `target/release/lmql`.
+The binary is at `target/release/lmstore`.
 
 ### Build Specific Crate
 
@@ -301,9 +301,9 @@ pub enum QueryError {
 ### 1. Fork and Clone
 
 ```bash
-gh repo fork lmql-dev/lmql
+gh repo fork goodput-dev/lmstore
 git clone https://github.com/YOUR_USERNAME/lmql.git
-cd lmql
+cd lmstore
 ```
 
 ### 2. Create Feature Branch

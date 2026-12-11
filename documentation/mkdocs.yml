@@ -1,8 +1,8 @@
-site_name: LMQL Documentation
-site_description: The query language for AI observability
-site_url: https://lmql.dev
-repo_url: https://github.com/lmql-dev/lmql
-repo_name: lmql
+site_name: LMStore Documentation
+site_description: The trace store and query engine for AI observability. Query it with LMQL.
+site_url: https://lmstore.goodput.dev
+repo_url: https://github.com/goodput-dev/lmstore
+repo_name: goodput-dev/lmstore
 
 theme:
   name: material
@@ -53,7 +53,7 @@ markdown_extensions:
 extra:
   social:
     - icon: fontawesome/brands/github
-      link: https://github.com/lmql-dev/lmql
+      link: https://github.com/goodput-dev/lmstore
 
 nav:
   - Home: index.md

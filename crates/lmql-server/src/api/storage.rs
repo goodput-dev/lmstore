@@ -1,6 +1,6 @@
 //! Storage maintenance admin endpoints (`/admin/storage/...`).
 //!
-//! The CLI's `lmql storage ...` commands call these when a server is running,
+//! The CLI's `lmstore storage ...` commands call these when a server is running,
 //! because the server holds the sled indexes the operations must update. They
 //! sit behind the same API-key authentication as every non-public endpoint.
 //!

@@ -17,6 +17,9 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.95"
 license = "Apache-2.0"
+description = "LMStore: the trace store and query engine for AI observability, queried with LMQL"
+repository = "https://github.com/goodput-dev/lmstore"
+homepage = "https://lmstore.goodput.dev"
 
 [workspace.dependencies]
 # Async runtime

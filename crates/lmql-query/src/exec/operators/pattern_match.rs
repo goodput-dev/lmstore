@@ -250,7 +250,6 @@ mod tests {
     use crate::ast::SpanPattern;
     use crate::lexer::Span as LexerSpan;
     use chrono::Utc;
-    use lmql_core::TraceId;
 
     fn make_span(name: &str, start_ms: i64, end_ms: i64) -> DataSpan {
         let now = Utc::now();
@@ -261,10 +260,7 @@ mod tests {
     }
 
     fn make_trace(spans: Vec<DataSpan>) -> Trace {
-        let trace_id = spans
-            .first()
-            .map(|s| s.trace_id())
-            .unwrap_or_else(TraceId::new);
+        let trace_id = spans.first().map(|s| s.trace_id()).unwrap_or_default();
         Trace::new(trace_id, spans)
     }
 
@@ -386,7 +382,7 @@ mod tests {
 
         // Create parent span
         let parent = make_span("parent", 0, 100);
-        let parent_span_id = parent.context.span_id.clone();
+        let parent_span_id = parent.context.span_id;
 
         // Create child span with parent reference
         let child = make_span_with_parent("child", 10, 90, Some(parent_span_id));
@@ -419,7 +415,7 @@ mod tests {
         use crate::ast::SequenceOp;
 
         let parent = make_span("parent", 0, 100);
-        let parent_span_id = parent.context.span_id.clone();
+        let parent_span_id = parent.context.span_id;
         let child = make_span_with_parent("child", 10, 90, Some(parent_span_id));
 
         let trace = make_trace(vec![parent, child]);
@@ -451,10 +447,10 @@ mod tests {
 
         // Create grandparent -> parent -> child hierarchy
         let grandparent = make_span("grandparent", 0, 100);
-        let grandparent_id = grandparent.context.span_id.clone();
+        let grandparent_id = grandparent.context.span_id;
 
-        let parent = make_span_with_parent("parent", 10, 90, Some(grandparent_id.clone()));
-        let parent_id = parent.context.span_id.clone();
+        let parent = make_span_with_parent("parent", 10, 90, Some(grandparent_id));
+        let parent_id = parent.context.span_id;
 
         let child = make_span_with_parent("child", 20, 80, Some(parent_id));
 
@@ -487,10 +483,10 @@ mod tests {
         use crate::ast::SequenceOp;
 
         let grandparent = make_span("grandparent", 0, 100);
-        let grandparent_id = grandparent.context.span_id.clone();
+        let grandparent_id = grandparent.context.span_id;
 
-        let parent = make_span_with_parent("parent", 10, 90, Some(grandparent_id.clone()));
-        let parent_id = parent.context.span_id.clone();
+        let parent = make_span_with_parent("parent", 10, 90, Some(grandparent_id));
+        let parent_id = parent.context.span_id;
 
         let child = make_span_with_parent("child", 20, 80, Some(parent_id));
 

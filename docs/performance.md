@@ -1,4 +1,4 @@
-# LMQL Performance Specification
+# LMStore Performance Specification
 
 ## 1. Objectives
 
