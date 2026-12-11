@@ -103,6 +103,11 @@ pub enum Error {
     /// example compaction inputs removed by retention); nothing was committed.
     #[error("E_STORAGE_005: Concurrent modification: {reason}")]
     Conflict { reason: String },
+
+    /// The caller may not read or write what the request names (for example
+    /// a project outside an API key's scope).
+    #[error("E_AUTH_001: Permission denied: {reason}")]
+    PermissionDenied { reason: String },
 }
 
 impl Error {
@@ -133,6 +138,7 @@ impl Error {
             Error::Internal(_) => "E_INTERNAL",
             Error::Config(_) => "E_CONFIG",
             Error::Serialization(_) => "E_SERIALIZATION",
+            Error::PermissionDenied { .. } => "E_AUTH_001",
         }
     }
 

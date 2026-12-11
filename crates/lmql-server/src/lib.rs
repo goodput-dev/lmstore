@@ -422,7 +422,7 @@ async fn start_otlp_receiver(
     let handler = Arc::new(handler);
     let receiver = OtlpReceiver::from_handler(handler.clone());
 
-    let auth = IngestAuth::new(&config.auth);
+    let auth = IngestAuth::new(&config.auth).with_store(state.read().await.auth_store.clone());
     if !auth.is_enabled() {
         warn!("OTLP ingest authentication is disabled: any client can write to any project");
     }
@@ -621,21 +621,27 @@ async fn serve_http(
     listener: TcpListener,
     signal: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
-    let app = api::router_with_config(
+    let store = state.read().await.auth_store.clone();
+    let app = api::router_with_auth(
         state.clone(),
         middleware::RateLimitConfig::default(),
         config.auth.clone(),
+        store.clone(),
     );
     let http_addr = listener
         .local_addr()
         .map_or_else(|e| e.to_string(), |a| a.to_string());
 
-    if config.auth.enabled && config.auth.api_keys.is_empty() {
+    if config.auth.enabled
+        && config.auth.api_keys.is_empty()
+        && store.as_ref().is_none_or(|s| s.user_count() == 0)
+    {
         warn!(
             "HTTP API authentication is enabled but no API keys are configured: \
              every request except /health and /metrics will get 401. Set \
-             LMQL_AUTH_API_KEYS (or pass --api-key), or LMQL_AUTH_ENABLED=false \
-             for local development."
+             LMQL_AUTH_API_KEYS (or pass --api-key), create an administrator \
+             (LMQL_AUTH_ADMIN_EMAIL and LMQL_AUTH_ADMIN_PASSWORD), or use \
+             LMQL_AUTH_ENABLED=false for local development."
         );
     }
 

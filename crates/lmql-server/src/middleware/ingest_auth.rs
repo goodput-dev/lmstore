@@ -8,11 +8,15 @@
 //!   or the resource attributes say.
 //! - **API keys** (`auth.api_keys`, the query API's keys) are admin keys for
 //!   ingest: they may write to any project and `x-lmql-project` is honoured.
+//! - **Stored keys** (created in the UI or `/api/projects/{p}/keys`): ingest
+//!   keys, and API keys with the `member` role, write to their project, and
+//!   count against the project's daily ingest quota.
 //! - With authentication disabled (`--no-auth`) ingest is open, as before.
 //!
 //! Keys are compared by their SHA-256 hash (the `sha256:<hex>` form used by
 //! [`ApiKeyAuth`](super::ApiKeyAuth)), so configs can hold hashes only.
 
+use lmql_auth::{AuthError, AuthStore, UsageKind};
 use lmql_core::AuthConfig;
 use lmql_ingest::otlp::{IngestContext, IngestScope, PROJECT_HEADER};
 use sha2::{Digest, Sha256};
@@ -30,6 +34,34 @@ pub enum IngestAuthError {
     Missing,
     #[error("invalid ingest key")]
     Invalid,
+    #[error("this key cannot ingest: use an ingest key or a member API key")]
+    Forbidden,
+    #[error("{0}")]
+    QuotaExceeded(String),
+}
+
+impl IngestAuthError {
+    /// HTTP status for the error.
+    pub fn http_status(&self) -> u16 {
+        match self {
+            IngestAuthError::Missing | IngestAuthError::Invalid => 401,
+            IngestAuthError::Forbidden => 403,
+            IngestAuthError::QuotaExceeded(_) => 429,
+        }
+    }
+
+    /// gRPC status for the error.
+    pub fn grpc_status(&self) -> tonic::Status {
+        match self {
+            IngestAuthError::Missing | IngestAuthError::Invalid => {
+                tonic::Status::unauthenticated(self.to_string())
+            }
+            IngestAuthError::Forbidden => tonic::Status::permission_denied(self.to_string()),
+            IngestAuthError::QuotaExceeded(_) => {
+                tonic::Status::resource_exhausted(self.to_string())
+            }
+        }
+    }
 }
 
 fn key_hash(key: &str) -> String {
@@ -58,17 +90,28 @@ fn strip_bearer(value: &str) -> &str {
 }
 
 /// Resolves the [`IngestContext`] of OTLP requests.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct IngestAuth {
     inner: Arc<Inner>,
 }
 
-#[derive(Debug)]
 struct Inner {
     enabled: bool,
+    /// Stored keys (the identity store), if accounts are on
+    store: Option<Arc<AuthStore>>,
     /// key hash -> project
     project_keys: HashMap<String, String>,
     admin_keys: HashSet<String>,
+}
+
+impl std::fmt::Debug for IngestAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IngestAuth")
+            .field("enabled", &self.inner.enabled)
+            .field("project_keys", &self.inner.project_keys.len())
+            .field("stored_keys", &self.inner.store.is_some())
+            .finish()
+    }
 }
 
 impl IngestAuth {
@@ -107,8 +150,22 @@ impl IngestAuth {
         Self {
             inner: Arc::new(Inner {
                 enabled: config.enabled,
+                store: None,
                 project_keys,
                 admin_keys,
+            }),
+        }
+    }
+
+    /// Also accept keys stored in the identity store.
+    pub fn with_store(self, store: Option<Arc<AuthStore>>) -> Self {
+        let inner = &self.inner;
+        Self {
+            inner: Arc::new(Inner {
+                enabled: inner.enabled,
+                store,
+                project_keys: inner.project_keys.clone(),
+                admin_keys: inner.admin_keys.clone(),
             }),
         }
     }
@@ -119,6 +176,11 @@ impl IngestAuth {
             enabled: false,
             ..Default::default()
         })
+    }
+
+    /// The identity store stored keys are looked up in, if any.
+    pub fn store(&self) -> Option<&Arc<AuthStore>> {
+        self.inner.store.as_ref()
     }
 
     /// Whether keys are required.
@@ -158,6 +220,28 @@ impl IngestAuth {
                 header_project,
             });
         }
+        if let Some(store) = &self.inner.store {
+            match store.lookup_key(key) {
+                Ok(Some((stored, project))) => {
+                    if !stored.kind.can_ingest() {
+                        return Err(IngestAuthError::Forbidden);
+                    }
+                    match store.consume(&project.id, UsageKind::IngestRequests) {
+                        Ok(_) => {}
+                        Err(e @ AuthError::QuotaExceeded { .. }) => {
+                            return Err(IngestAuthError::QuotaExceeded(e.to_string()))
+                        }
+                        Err(e) => warn!(error = %e, "Cannot record ingest usage"),
+                    }
+                    return Ok(IngestContext {
+                        scope: IngestScope::Project(project.slug),
+                        header_project: None,
+                    });
+                }
+                Ok(None) => {}
+                Err(e) => warn!(error = %e, "Identity store lookup failed"),
+            }
+        }
         Err(IngestAuthError::Invalid)
     }
 
@@ -173,7 +257,7 @@ impl IngestAuth {
                 .authenticate(|name| metadata.get(name).and_then(|v| v.to_str().ok()))
                 .map_err(|e| {
                     lmql_core::metrics::record_ingest_auth_failure("grpc");
-                    tonic::Status::unauthenticated(e.to_string())
+                    e.grpc_status()
                 })?;
             request.extensions_mut().insert(ctx);
             Ok(request)
@@ -259,6 +343,55 @@ mod tests {
         let ctx = auth_with(&auth, &[("x-lmql-project", "p")]).unwrap();
         assert_eq!(ctx, IngestContext::open(Some("p".into())));
         assert!(!IngestAuth::disabled().is_enabled());
+    }
+
+    #[test]
+    fn stored_keys_ingest_into_their_project_within_quota() {
+        use lmql_auth::{KeyKind, Quota, Role};
+        let store = Arc::new(AuthStore::temporary().unwrap());
+        let org = store.create_org("acme", "", None).unwrap();
+        let p = store.create_project(&org.id, "checkout", "").unwrap();
+        let (ingest, _) = store.create_key(&p.id, KeyKind::Ingest, "", None).unwrap();
+        let (viewer, _) = store
+            .create_key(&p.id, KeyKind::Api { role: Role::Viewer }, "", None)
+            .unwrap();
+        let (member, _) = store
+            .create_key(&p.id, KeyKind::Api { role: Role::Member }, "", None)
+            .unwrap();
+        let auth = IngestAuth::new(&config(true)).with_store(Some(store.clone()));
+        let bearer = |k: &str| format!("Bearer {}", k);
+        let ctx = auth_with(
+            &auth,
+            &[
+                ("authorization", &bearer(&ingest)),
+                ("x-lmql-project", "other"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(ctx.scope, IngestScope::Project("checkout".into()));
+        assert_eq!(ctx.header_project, None);
+        let ctx = auth_with(&auth, &[("x-lmstore-key", member.as_str())]).unwrap();
+        assert_eq!(ctx.scope, IngestScope::Project("checkout".into()));
+        assert_eq!(
+            auth_with(&auth, &[("authorization", &bearer(&viewer))]),
+            Err(IngestAuthError::Forbidden)
+        );
+        // Config keys still work alongside stored keys
+        assert!(auth_with(&auth, &[("authorization", "Bearer lms_ingest_a")]).is_ok());
+
+        store
+            .set_quota(
+                &p.id,
+                &Quota {
+                    ingest_requests_per_day: Some(2),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let err = auth_with(&auth, &[("authorization", &bearer(&ingest))]).unwrap_err();
+        assert!(matches!(err, IngestAuthError::QuotaExceeded(_)), "{err}");
+        assert_eq!(err.http_status(), 429);
+        assert_eq!(err.grpc_status().code(), tonic::Code::ResourceExhausted);
     }
 
     #[test]

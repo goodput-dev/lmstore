@@ -7,7 +7,7 @@ pub mod operators;
 pub mod regex_cache;
 pub mod subquery;
 
-pub use context::ExecutionContext;
+pub use context::{ExecutionContext, ProjectScope};
 pub use diff::DiffExecutor;
 pub use eval::{reset_eval_cache, Evaluator};
 pub use operators::{
@@ -356,6 +356,37 @@ impl QueryExecutor {
             ctx,
             cte_context: Arc::new(RwLock::new(CTEContext::new())),
         }
+    }
+
+    /// An executor over the same storage whose queries may only read the
+    /// projects of `scope` (None: unrestricted).
+    pub fn scoped(&self, scope: Option<ProjectScope>) -> Self {
+        Self::new(Arc::new(
+            self.ctx.as_ref().clone().with_project_scope(scope),
+        ))
+    }
+
+    /// The project scope of this executor's queries.
+    pub fn project_scope(&self) -> Option<&ProjectScope> {
+        self.ctx.project_scope.as_ref()
+    }
+
+    /// The project a source reads under this executor's scope.
+    fn scoped_project(&self, project: &Option<String>) -> Result<Option<String>> {
+        match &self.ctx.project_scope {
+            None => Ok(project.clone()),
+            Some(scope) => scope.resolve(project.as_deref()).map(Some),
+        }
+    }
+
+    /// Scoped queries may not read files or registered tables.
+    fn deny_unscoped_source(&self, what: &str) -> Result<()> {
+        if self.ctx.project_scope.is_some() {
+            return Err(lmql_core::Error::PermissionDenied {
+                reason: format!("{} sources need an unrestricted (admin) key", what),
+            });
+        }
+        Ok(())
     }
 
     /// Execute a query string
@@ -965,6 +996,7 @@ impl QueryExecutor {
                 time_range,
                 pushdown,
             } => {
+                let project = &self.scoped_project(project)?;
                 let cold_scan = Box::new(SpanScanOperator::with_pushdown(
                     self.ctx.clone(),
                     project.clone(),
@@ -995,7 +1027,7 @@ impl QueryExecutor {
                 time_range,
             } => Ok(Box::new(TraceScanOperator::new(
                 self.ctx.clone(),
-                project.clone(),
+                self.scoped_project(project)?,
                 time_range.clone(),
             ))),
             PlanNode::RecordScan {
@@ -1005,13 +1037,23 @@ impl QueryExecutor {
             } => Ok(Box::new(operators::RecordScanOperator::new(
                 self.ctx.clone(),
                 *kind,
-                project.clone(),
+                self.scoped_project(project)?,
                 time_range.clone(),
             ))),
-            PlanNode::CsvScan { path } => Ok(Box::new(CsvScanOperator::new(path.clone()))),
-            PlanNode::ParquetScan { path } => Ok(Box::new(ParquetScanOperator::new(path.clone()))),
-            PlanNode::VortexScan { path } => Ok(Box::new(VortexScanOperator::new(path.clone()))),
+            PlanNode::CsvScan { path } => {
+                self.deny_unscoped_source("CSV file")?;
+                Ok(Box::new(CsvScanOperator::new(path.clone())))
+            }
+            PlanNode::ParquetScan { path } => {
+                self.deny_unscoped_source("Parquet file")?;
+                Ok(Box::new(ParquetScanOperator::new(path.clone())))
+            }
+            PlanNode::VortexScan { path } => {
+                self.deny_unscoped_source("Vortex file")?;
+                Ok(Box::new(VortexScanOperator::new(path.clone())))
+            }
             PlanNode::TableScan { name } => {
+                self.deny_unscoped_source("Table")?;
                 // TableScan requires the table registry
                 Ok(Box::new(TableScanOperator::new(
                     name.clone(),

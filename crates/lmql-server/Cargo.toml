@@ -10,6 +10,7 @@ homepage.workspace = true
 
 [dependencies]
 lmql-core = { workspace = true }
+lmql-auth = { workspace = true }
 lmql-storage = { workspace = true }
 lmql-index = { workspace = true }
 lmql-ingest = { workspace = true }

@@ -1,6 +1,6 @@
 //! Query API handlers
 
-use axum::{extract::State, Json};
+use axum::{extract::State, http::HeaderMap, Extension, Json};
 use lmql_core::metrics;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
 use crate::api::error::ApiError;
+use crate::middleware::Principal;
 use crate::state::ServerState;
+use lmql_query::exec::ProjectScope;
 use lmql_query::{Parser, Planner, TypeChecker};
 
 /// Query request body
@@ -19,6 +21,9 @@ pub struct QueryRequest {
     /// Timeout in milliseconds (default: 30000)
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
+    /// Project that sources naming none read (also `x-lmql-project`)
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 fn default_timeout() -> u64 {
@@ -48,12 +53,35 @@ pub struct QueryStats {
 /// Execute a query
 pub async fn query_handler(
     State(state): State<Arc<RwLock<ServerState>>>,
+    principal: Option<Extension<Principal>>,
+    headers: HeaderMap,
     Json(request): Json<QueryRequest>,
 ) -> Result<Json<QueryResponse>, ApiError> {
     let timeout = Duration::from_millis(request.timeout_ms);
+    let Some(Extension(principal)) = principal else {
+        return Err(ApiError::unauthorized("Missing credentials."));
+    };
+    let requested = request
+        .project
+        .as_deref()
+        .or_else(|| {
+            headers
+                .get(lmql_ingest::otlp::PROJECT_HEADER)
+                .and_then(|v| v.to_str().ok())
+        })
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string);
+    let scope = {
+        let state = state.read().await;
+        let store = state.auth_store.as_deref();
+        let scope = principal.query_scope(store, requested.as_deref())?;
+        principal.consume_query(store, scope.as_ref())?;
+        scope
+    };
 
     // Execute with timeout
-    let result = tokio::time::timeout(timeout, execute_query(state, request.query)).await;
+    let result = tokio::time::timeout(timeout, execute_query(state, request.query, scope)).await;
 
     match result {
         Ok(Ok(response)) => Ok(Json(response)),
@@ -68,6 +96,7 @@ pub async fn query_handler(
 async fn execute_query(
     state: Arc<RwLock<ServerState>>,
     query_str: String,
+    scope: Option<ProjectScope>,
 ) -> Result<QueryResponse, ApiError> {
     let start = Instant::now();
 
@@ -94,7 +123,14 @@ async fn execute_query(
         }
     };
 
-    // Execute the query
+    // Execute the query, within the caller's projects
+    let scoped;
+    let executor = if scope.is_some() {
+        scoped = executor.scoped(scope);
+        &scoped
+    } else {
+        executor
+    };
     let result = match executor.execute(&query_str).await {
         Ok(r) => r,
         Err(e) => {

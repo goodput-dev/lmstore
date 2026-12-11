@@ -51,6 +51,32 @@ pub struct AuthConfig {
     /// admin keys for ingest: they may ingest into any project.
     #[serde(default)]
     pub ingest_keys: Vec<IngestKeyConfig>,
+    /// Users, organizations, projects and stored keys (the identity store
+    /// in `<data_dir>/auth`). On by default; with it off only the keys
+    /// above authenticate.
+    #[serde(default = "default_true")]
+    pub accounts: bool,
+    /// Email of a server administrator to create on start if missing
+    /// (with an organization and project named `default`). Needs
+    /// `admin_password`. Env: `LMQL_AUTH_ADMIN_EMAIL`.
+    #[serde(default)]
+    pub admin_email: Option<String>,
+    /// Password of `admin_email` (only used when the user is created).
+    /// Env: `LMQL_AUTH_ADMIN_PASSWORD`.
+    #[serde(default)]
+    pub admin_password: Option<String>,
+    /// Let anyone create an account (`POST /api/auth/signup`). Each new
+    /// user gets their own organization. The first user of an empty store
+    /// can always sign up and becomes a server administrator.
+    #[serde(default)]
+    pub allow_signup: bool,
+    /// Lifetime of a UI login session, in hours.
+    #[serde(default = "default_session_ttl_hours")]
+    pub session_ttl_hours: u64,
+}
+
+fn default_session_ttl_hours() -> u64 {
+    24 * 7
 }
 
 /// A project-scoped ingest key.
@@ -161,6 +187,11 @@ impl Default for AuthConfig {
             api_keys: Vec::new(),
             public_paths: default_public_paths(),
             ingest_keys: Vec::new(),
+            accounts: true,
+            admin_email: None,
+            admin_password: None,
+            allow_signup: false,
+            session_ttl_hours: default_session_ttl_hours(),
         }
     }
 }

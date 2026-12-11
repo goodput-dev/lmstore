@@ -96,6 +96,7 @@ struct RpcStatus {
 /// gRPC status codes used in error bodies.
 mod code {
     pub const INVALID_ARGUMENT: i32 = 3;
+    pub const PERMISSION_DENIED: i32 = 7;
     pub const RESOURCE_EXHAUSTED: i32 = 8;
     pub const UNIMPLEMENTED: i32 = 12;
     pub const UNAVAILABLE: i32 = 14;
@@ -253,12 +254,12 @@ async fn export(
         Ok(ctx) => ctx,
         Err(e) => {
             lmql_core::metrics::record_ingest_auth_failure("http");
-            return error_response(
-                StatusCode::UNAUTHORIZED,
-                code::UNAUTHENTICATED,
-                e.to_string(),
-                encoding,
-            );
+            let (status, grpc_code) = match e.http_status() {
+                403 => (StatusCode::FORBIDDEN, code::PERMISSION_DENIED),
+                429 => (StatusCode::TOO_MANY_REQUESTS, code::RESOURCE_EXHAUSTED),
+                _ => (StatusCode::UNAUTHORIZED, code::UNAUTHENTICATED),
+            };
+            return error_response(status, grpc_code, e.to_string(), encoding);
         }
     };
     let body = match decode_body(&headers, body) {
