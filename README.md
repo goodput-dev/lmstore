@@ -154,6 +154,7 @@ Without the feature, `/ui/` explains how to build it. Accounts, projects and key
 | **SDK compatibility** | Langfuse (OpenTelemetry and batch ingestion) and LangSmith (runs API) SDKs send to LMStore with only a host and key change ([guide](documentation/docs/api/sdk-compat.md)) |
 | **Query language** | `where`, `select`, `summarize ... by` (`count`, `count(distinct)`, `sum`, `avg`, `min`, `max`, `p50`/`p90`/`p95`/`p99`), `sort`, `limit`, `toTraces`, `match` with `->`/`within`, `not`, `parent_of`/`child_of`/`ancestor_of`/`descendant_of`, `let` + `exists`, `window tumble/hop`, `diff ... vs ...`, regex (`matches`) and full-text (`match`); SQL `SELECT` is also accepted |
 | **Web UI** | Traces and waterfall, coding-agent sessions, LMQL console, tokens and spend, projects and keys (`--features ui`) |
+| **VS Code** | [Extension](extensions/vscode/) with recent traces and agent sessions, and one command to send GitHub Copilot and Cline telemetry to LMStore |
 | **Query surfaces** | HTTP `POST /query` and `/query/explain` with API-key auth; `lmstore query` with `--explain`, `--profile`, `--estimate` and table, JSON or CSV output |
 | **Storage** | Vortex columnar segments with per-range checksums, scan pushdown (time, project, name, service, status, kind, GenAI model and token columns, attributes), local disk or S3-compatible object storage, hot/archive tiers and retention |
 | **Indexes** | Trace index, time buckets, numeric range and full-text (Tantivy) indexes |

@@ -1,0 +1,130 @@
+{
+  "name": "lmstore",
+  "displayName": "LMStore",
+  "description": "Recent traces and coding-agent sessions from an LMStore server, and one command to send this editor's agents' telemetry to it",
+  "version": "0.1.0",
+  "publisher": "goodput",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/goodput-dev/lmstore"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other",
+    "Visualization"
+  ],
+  "keywords": ["opentelemetry", "llm", "traces", "copilot", "cline"],
+  "icon": "media/icon.png",
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "LMStore",
+      "properties": {
+        "lmstore.serverUrl": {
+          "type": "string",
+          "default": "http://localhost:8080",
+          "description": "URL of the LMStore HTTP API (and web UI)."
+        },
+        "lmstore.otlpEndpoint": {
+          "type": "string",
+          "default": "",
+          "description": "OTLP/HTTP endpoint agents export to. Empty: the server URL's host on port 4318."
+        },
+        "lmstore.project": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Project to show for this workspace. Empty: the API key's project."
+        },
+        "lmstore.window": {
+          "type": "string",
+          "enum": ["1h", "24h", "7d", "30d"],
+          "default": "24h",
+          "description": "How far back the Traces and Sessions views look."
+        },
+        "lmstore.refreshSeconds": {
+          "type": "number",
+          "default": 30,
+          "minimum": 0,
+          "description": "Refresh the views every N seconds (0: only on demand)."
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "lmstore",
+          "title": "LMStore",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "lmstore": [
+        { "id": "lmstore.traces", "name": "Traces" },
+        { "id": "lmstore.sessions", "name": "Agent sessions" }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "lmstore.traces",
+        "contents": "Connect to an LMStore server to see recent traces.\n[Connect](command:lmstore.connect)\n\nSend this editor's coding agents (GitHub Copilot, Cline) to LMStore:\n[Connect this editor's agents](command:lmstore.connectAgents)",
+        "when": "!lmstore.connected"
+      },
+      {
+        "view": "lmstore.sessions",
+        "contents": "No agent sessions yet.\n[Connect this editor's agents](command:lmstore.connectAgents)",
+        "when": "lmstore.connected"
+      }
+    ],
+    "commands": [
+      { "command": "lmstore.connect", "title": "Connect to Server", "category": "LMStore", "icon": "$(plug)" },
+      { "command": "lmstore.disconnect", "title": "Disconnect", "category": "LMStore" },
+      { "command": "lmstore.refresh", "title": "Refresh", "category": "LMStore", "icon": "$(refresh)" },
+      { "command": "lmstore.selectProject", "title": "Select Project", "category": "LMStore" },
+      { "command": "lmstore.connectAgents", "title": "Connect This Editor's Agents", "category": "LMStore", "icon": "$(radio-tower)" },
+      { "command": "lmstore.openInBrowser", "title": "Open in Web UI", "category": "LMStore", "icon": "$(link-external)" },
+      { "command": "lmstore.showDetails", "title": "Show Details", "category": "LMStore" },
+      { "command": "lmstore.copyId", "title": "Copy ID", "category": "LMStore", "icon": "$(copy)" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "lmstore.refresh", "when": "view =~ /^lmstore\\./", "group": "navigation" },
+        { "command": "lmstore.connectAgents", "when": "view =~ /^lmstore\\./", "group": "navigation" }
+      ],
+      "view/item/context": [
+        { "command": "lmstore.openInBrowser", "when": "viewItem =~ /^(trace|session)$/", "group": "inline" },
+        { "command": "lmstore.copyId", "when": "viewItem =~ /^(trace|session|span)$/" }
+      ],
+      "commandPalette": [
+        { "command": "lmstore.openInBrowser", "when": "false" },
+        { "command": "lmstore.showDetails", "when": "false" },
+        { "command": "lmstore.copyId", "when": "false" }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "test:unit": "npm run compile && mocha out/test/unit/**/*.test.js",
+    "test:vscode": "npm run compile && node out/test/runTest.js",
+    "test": "npm run test:unit",
+    "package": "vsce package --no-dependencies",
+    "vscode:prepublish": "npm run compile"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^20.17.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/test-electron": "^2.5.2",
+    "@vscode/vsce": "^3.6.0",
+    "mocha": "^11.7.0",
+    "typescript": "^5.9.0"
+  }
+}
