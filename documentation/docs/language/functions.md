@@ -2,15 +2,18 @@
 
 ## Aggregation Functions
 
-Used with `summarize` to compute aggregate values.
+Used with `summarize` to compute aggregate values. Name the result with `alias = agg(expr)` (not `agg(expr) as alias`); without an alias the column gets a default name such as `count` or `sum_duration_ms`. The available aggregates are `count`, `sum`, `avg`, `min`, `max`, `p50`, `p90`, `p95` and `p99`.
 
 ### count
 
-Count rows or non-null values:
+Count rows, non-null values, or distinct values:
 
 ```lmql
-summarize count()                    -- Count all rows
-summarize count(span.parent_id)      -- Count non-null values
+from spans()
+| summarize
+    total = count(),                             # Count all rows (also count(*))
+    child_spans = count(span.parent_id),         # Count non-null values
+    unique_traces = count(distinct span.trace_id) # Count distinct values
 ```
 
 ### sum
@@ -18,7 +21,8 @@ summarize count(span.parent_id)      -- Count non-null values
 Sum numeric values:
 
 ```lmql
-summarize sum(span.duration_ms)
+from spans()
+| summarize total_ms = sum(span.duration_ms)
 ```
 
 ### avg
@@ -26,7 +30,8 @@ summarize sum(span.duration_ms)
 Average of numeric values:
 
 ```lmql
-summarize avg(span.duration_ms) as avg_latency
+from spans()
+| summarize avg_latency = avg(span.duration_ms)
 ```
 
 ### min / max
@@ -34,9 +39,10 @@ summarize avg(span.duration_ms) as avg_latency
 Minimum and maximum values:
 
 ```lmql
-summarize
-    min(span.duration_ms) as min_latency,
-    max(span.duration_ms) as max_latency
+from spans()
+| summarize
+    min_latency = min(span.duration_ms),
+    max_latency = max(span.duration_ms)
 ```
 
 ### Percentiles
@@ -53,18 +59,19 @@ Calculate percentile values:
 ```lmql
 from spans()
 | summarize
-    p50(span.duration_ms) as median,
-    p95(span.duration_ms) as p95,
-    p99(span.duration_ms) as p99
+    median_ms = p50(span.duration_ms),
+    p95_ms = p95(span.duration_ms),
+    p99_ms = p99(span.duration_ms)
   by span.resource.service_name
 ```
 
-### count_distinct
+### count(distinct ...)
 
-Count unique values:
+Count unique values. There is no `count_distinct()` function; use `count(distinct expr)`:
 
 ```lmql
-summarize count_distinct(span.trace_id) as unique_traces
+from spans()
+| summarize unique_traces = count(distinct span.trace_id)
 ```
 
 ## Time Functions
@@ -84,15 +91,14 @@ Relative time in the past:
 
 ```lmql
 from spans()
-| where span.start_time > ago(1h)    -- Last hour
-| where span.start_time > ago(24h)   -- Last 24 hours
-| where span.start_time > ago(7d)    -- Last 7 days
+| where span.start_time > ago(24h)   # Last 24 hours; also ago(1h), ago(7d), ...
 ```
 
 Supported units:
 
 | Unit | Description |
 |------|-------------|
+| `ms` | Milliseconds |
 | `s` | Seconds |
 | `m` | Minutes |
 | `h` | Hours |
@@ -100,23 +106,33 @@ Supported units:
 
 ### Duration Literals
 
-```lmql
-1s      -- 1 second
-30m     -- 30 minutes
-2h      -- 2 hours
-7d      -- 7 days
+Duration literals are written without quotes and can be used anywhere a duration is expected (`ago(...)`, `now() - 1h`, `within 5s`, `window tumble(5m)`):
+
+```text
+100ms   # 100 milliseconds
+1s      # 1 second
+30m     # 30 minutes
+2h      # 2 hours
+7d      # 7 days
 ```
 
-### date / hour / day
+### date / year / month / day / hour / minute / second
 
-Extract date components:
+Extract date and time components:
 
 ```lmql
 from spans()
 | select
-    date(span.start_time) as day,
-    hour(span.start_time) as hour
-| summarize count() by day, hour
+    span.name,
+    date(span.start_time) as start_date,
+    hour(span.start_time) as start_hour
+```
+
+The functions can also be used directly as group-by keys:
+
+```lmql
+from spans()
+| summarize spans_n = count() by date(span.start_time), hour(span.start_time)
 ```
 
 ## String Functions
@@ -126,7 +142,8 @@ from spans()
 Concatenate strings:
 
 ```lmql
-select concat(span.resource.service_name, "/", span.name) as full_name
+from spans()
+| select concat(span.resource.service_name, "/", span.name) as full_name
 ```
 
 ### lower / upper
@@ -134,8 +151,10 @@ select concat(span.resource.service_name, "/", span.name) as full_name
 Case conversion:
 
 ```lmql
-select lower(span.name)
-select upper(span.resource.service_name)
+from spans()
+| select
+    lower(span.name) as name_lower,
+    upper(span.resource.service_name) as service_upper
 ```
 
 ### trim / ltrim / rtrim
@@ -143,25 +162,29 @@ select upper(span.resource.service_name)
 Remove whitespace:
 
 ```lmql
-select trim(span.attributes.message)
-select ltrim(span.name)
-select rtrim(span.name)
+from spans()
+| select
+    trim(span.attributes.message) as message,
+    ltrim(span.name) as name_ltrim,
+    rtrim(span.name) as name_rtrim
 ```
 
 ### substring
 
-Extract substring:
+Extract substring (0-based start, optional length). `substr` is an alias:
 
 ```lmql
-select substring(span.name, 0, 10) as short_name
+from spans()
+| select substring(span.name, 0, 10) as short_name
 ```
 
 ### length
 
-String length:
+String length. `len` is an alias:
 
 ```lmql
-select length(span.name) as name_length
+from spans()
+| select length(span.name) as name_length
 ```
 
 ### replace
@@ -169,7 +192,27 @@ select length(span.name) as name_length
 Replace substring:
 
 ```lmql
-select replace(span.name, ".", "_") as normalized_name
+from spans()
+| select replace(span.name, ".", "_") as normalized_name
+```
+
+### contains / starts_with / ends_with
+
+Substring, prefix and suffix tests. These are functions; there is no infix `contains`, `starts with` or `ends with` operator:
+
+```lmql
+from spans()
+| where contains(span.name, "http") or starts_with(span.name, "db.") or ends_with(span.name, ".query")
+```
+
+### regex_match / regex_extract
+
+Regex test and capture (the `matches` operator is the infix form of `regex_match`):
+
+```lmql
+from spans()
+| where regex_match(span.name, "^chat ")
+| select regex_extract(span.name, "^chat (.+)$", 1) as model
 ```
 
 ## Math Functions
@@ -179,7 +222,8 @@ select replace(span.name, ".", "_") as normalized_name
 Absolute value:
 
 ```lmql
-select abs(span.attributes.delta)
+from spans()
+| select abs(span.attributes.delta)
 ```
 
 ### floor / ceil
@@ -187,16 +231,21 @@ select abs(span.attributes.delta)
 Round down/up:
 
 ```lmql
-select floor(span.duration_ms / 100) * 100 as bucket
-select ceil(span.duration_ms / 1000.0) as seconds_rounded_up
+from spans()
+| select
+    floor(span.duration_ms / 100) * 100 as bucket,
+    ceil(span.duration_ms / 1000.0) as seconds_rounded_up
 ```
+
+`round(x)` and `sqrt(x)` are also available.
 
 ### pow
 
 Exponentiation:
 
 ```lmql
-select pow(span.duration_ms, 2) as squared
+from spans()
+| select pow(span.duration_ms, 2) as squared
 ```
 
 ### log
@@ -204,8 +253,10 @@ select pow(span.duration_ms, 2) as squared
 Logarithm:
 
 ```lmql
-select log(span.duration_ms) as log_latency
-select log(span.duration_ms, 10) as log10_latency
+from spans()
+| select
+    log(span.duration_ms) as log_latency,         # natural log
+    log(span.duration_ms, 10) as log10_latency    # with base
 ```
 
 ## Conditional Functions
@@ -215,7 +266,8 @@ select log(span.duration_ms, 10) as log10_latency
 Return first non-null value:
 
 ```lmql
-select coalesce(span.attributes.user_id, span.attributes.session_id, "unknown")
+from spans()
+| select coalesce(span.attributes.user_id, span.attributes.session_id, "unknown")
 ```
 
 ### nullif
@@ -223,7 +275,8 @@ select coalesce(span.attributes.user_id, span.attributes.session_id, "unknown")
 Return null if values are equal:
 
 ```lmql
-select nullif(span.attributes.count, 0)  -- Returns null if count is 0
+from spans()
+| select nullif(span.attributes.retry_count, 0) as retries  # null if retry_count is 0
 ```
 
 ### if
@@ -231,18 +284,21 @@ select nullif(span.attributes.count, 0)  -- Returns null if count is 0
 Conditional expression:
 
 ```lmql
-select if(span.duration_ms > 500, "slow", "fast") as speed
+from spans()
+| select if(span.duration_ms > 500, "slow", "fast") as speed
 ```
 
 ## Type Functions
 
-### int / float / string / bool
+### to_int / to_float / to_string / to_bool
 
-Type casting:
+Type casting. Short aliases: `int`, `float`, `str`, `bool` (there is no `string()`):
 
 ```lmql
-select int(span.attributes.count)
-select float(span.duration_ms) / 1000.0
-select string(span.attributes.user_id)
-select bool(span.attributes.is_retry)
+from spans()
+| select
+    to_int(span.attributes.retry_count) as retries,
+    to_float(span.duration_ms) / 1000.0 as seconds,
+    to_string(span.attributes.user_id) as user_id,
+    to_bool(span.attributes.is_retry) as is_retry
 ```

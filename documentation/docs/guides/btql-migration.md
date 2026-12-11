@@ -7,11 +7,11 @@ This guide helps Braintrust users migrate from BTQL to LMQL. Both languages shar
 | BTQL | LMQL | Notes |
 |------|------|-------|
 | `SELECT * FROM project_logs('id')` | `from spans(project = "id")` | Source syntax differs |
-| `shape => 'traces'` | `to traces` | Explicit shape transition |
-| `ANY_SPAN(condition)` | `where condition` in trace context | Similar semantics |
+| `shape => 'traces'` | `toTraces` | Explicit shape transition |
+| `ANY_SPAN(condition)` | `match { span(condition) }` after `toTraces` | Similar semantics |
 | `FILTER_SPANS(condition)` | `where condition` | Span-level filtering |
 | `MATCH(field, 'query')` | `field match "query"` | Same Tantivy backend |
-| N/A | `match { a -> b within 30s }` | **LMQL unique** |
+| N/A | `match { span(...) -> span(...) within 30s }` | **LMQL unique** |
 
 ## Basic Queries
 
@@ -44,8 +44,8 @@ WHERE ANY_SPAN(status = 'error')
 **LMQL:**
 ```lmql
 from spans(project = "agent")
-| to traces
-| where any(span.status = "error")
+| toTraces
+| match { span(span.status matches "^error") }
 ```
 
 ### Full-Text Search
@@ -83,10 +83,10 @@ ORDER BY count DESC
 from spans(project = "agent")
 | where span.name = "llm.completion"
 | summarize
-    count() as count,
-    avg(span.attributes.duration_ms) as avg_latency
+    calls = count(),
+    avg_latency = avg(span.duration_ms)
   by span.attributes.model
-| sort count desc
+| sort calls desc
 ```
 
 ## What LMQL Can Do That BTQL Cannot
@@ -106,10 +106,10 @@ WHERE ANY_SPAN(name = 'tool.call' AND error IS NOT NULL)
 **LMQL:**
 ```lmql
 from spans(project = "agent")
-| to traces
+| toTraces
 | match {
-    error: span(name = "tool.call" and status = "error")
-    -> fallback: span(name = "llm.completion" and attributes.is_fallback = true)
+    error: span(span.name = "tool.call" and span.status matches "^error")
+    -> fallback: span(span.name = "llm.completion" and span.attributes.is_fallback = true)
     within 30s
   }
 ```
@@ -123,17 +123,17 @@ Verify that events occurred within a specific time window.
 **LMQL:**
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    start: span(name = "request.start")
-    -> end: span(name = "request.end")
-    within 5s  -- Must complete within 5 seconds
+    start: span(span.name = "request.start")
+    -> finish: span(span.name = "request.end")
+    within 5s  # Must complete within 5 seconds
   }
 ```
 
 ### 3. Same-Entity Matching
 
-Match events involving the same entity (same tool, same user, etc.).
+Match a failure followed by a success for the same entity (same tool, same user, etc.).
 
 **BTQL (cannot express):**
 ```sql
@@ -146,13 +146,17 @@ WHERE ANY_SPAN(name = 'tool.call' AND error IS NOT NULL)
 **LMQL:**
 ```lmql
 from spans(project = "agent")
-| to traces
+| toTraces
 | match {
-    fail: span(name = "tool.call" and status = "error")
-    -> success: span(name = "tool.call" and attributes.tool = fail.attributes.tool and status = "ok")
+    fail: span(span.name = "tool.call" and span.attributes.tool = "search" and span.status matches "^error")
+    -> success: span(span.name = "tool.call" and span.attributes.tool = "search" and span.status = "ok")
     within 60s
   }
 ```
+
+Referencing an earlier binding inside a later predicate (for example
+`span.attributes.tool = fail.attributes.tool`) is not supported yet, so name
+the entity explicitly in both predicates as above.
 
 ### 4. Consecutive Pattern Detection
 
@@ -160,13 +164,28 @@ Find N consecutive occurrences of an event.
 
 **BTQL:** Not supported
 
-**LMQL:**
+**LMQL:** Not supported yet. Repetition quantifiers such as `[5+]` and
+per-binding `where` clauses inside `match` are planned but not implemented; the
+following is illustrative only and does not parse today:
+
+```text
+from spans(project = "agent")
+| toTraces
+| match {
+    loop: span(span.name = "tool.call")[5+]  # 5+ consecutive
+    where all(loop.attributes.tool = loop[0].attributes.tool)
+  }
+```
+
+A fixed-length run can be written today as an explicit sequence:
+
 ```lmql
 from spans(project = "agent")
-| to traces
+| toTraces
 | match {
-    loop: span(name = "tool.call")[5+]  -- 5+ consecutive
-    where all(loop.attributes.tool = loop[0].attributes.tool)
+    span(span.name = "tool.call")
+    -> span(span.name = "tool.call")
+    -> span(span.name = "tool.call")
   }
 ```
 
@@ -185,21 +204,23 @@ WHERE ANY_SPAN(MATCH(error_message, 'rate limit'))
 **LMQL:**
 ```lmql
 from spans(project = "agent")
-| where span.attributes.error_message match "rate limit"
-| to traces
+| toTraces
 | match {
-    rate_limited: span(status = "error")
-    -> fallback: span(attributes.is_fallback = true)
+    rate_limited: span(span.status matches "^error" and span.attributes.error_message match "rate limit")
+    -> fallback: span(span.attributes.is_fallback = true)
     within 10s
   }
 ```
+
+Put the full-text condition inside the `span(...)` predicate: a `where` before
+`toTraces` would drop every other span (including the fallback) from the trace.
 
 ## Migration Checklist
 
 1. **Basic filtering**: Direct translation with syntax changes
 2. **Aggregations**: Use `summarize ... by` instead of `GROUP BY`
 3. **Full-text search**: Same Tantivy backend, similar syntax
-4. **Trace filtering**: Use `to traces` for explicit shape transition
+4. **Trace filtering**: Use `toTraces` for explicit shape transition
 5. **Sequence patterns**: **New capability** - use `match { a -> b }`
 6. **Timing constraints**: **New capability** - use `within`
 

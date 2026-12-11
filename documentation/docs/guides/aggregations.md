@@ -11,14 +11,14 @@ Count all rows:
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| summarize count()
+| summarize total = count()
 ```
 
 Count non-null values:
 
 ```lmql
 from spans()
-| summarize count(span.attributes.user_id) as users_with_id
+| summarize users_with_id = count(span.attributes.user_id)
 ```
 
 Count distinct values:
@@ -26,7 +26,7 @@ Count distinct values:
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| summarize count_distinct(span.trace_id) as unique_traces
+| summarize unique_traces = count(distinct span.trace_id)
 ```
 
 ### Sum
@@ -36,7 +36,7 @@ Sum numeric values:
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| summarize sum(span.duration_ms) as total_duration
+| summarize total_duration = sum(span.duration_ms)
 ```
 
 ### Average
@@ -46,7 +46,7 @@ Compute average:
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| summarize avg(span.duration_ms) as avg_latency
+| summarize avg_latency = avg(span.duration_ms)
 ```
 
 ### Min / Max
@@ -57,8 +57,8 @@ Find minimum and maximum values:
 from spans()
 | where span.start_time > ago(1h)
 | summarize
-    min(span.duration_ms) as min_latency,
-    max(span.duration_ms) as max_latency
+    min_latency = min(span.duration_ms),
+    max_latency = max(span.duration_ms)
 ```
 
 ### Percentiles
@@ -69,11 +69,16 @@ Calculate percentile values:
 from spans()
 | where span.start_time > ago(1h)
 | summarize
-    p50(span.duration_ms) as median,
-    p90(span.duration_ms) as p90,
-    p95(span.duration_ms) as p95,
-    p99(span.duration_ms) as p99
+    p50_ms = p50(span.duration_ms),
+    p90_ms = p90(span.duration_ms),
+    p95_ms = p95(span.duration_ms),
+    p99_ms = p99(span.duration_ms)
 ```
+
+Supported aggregates are `count`, `sum`, `avg`, `min`, `max`, `p50`, `p90`,
+`p95`, and `p99` (plus `count(distinct expr)`). Aliases must not be LMQL
+keywords or aggregate names (`count`, `p95`, `traces`, ...), so use names such
+as `p95_ms`.
 
 ## Grouping
 
@@ -84,7 +89,7 @@ Group by one field:
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| summarize count() by span.resource.service_name
+| summarize spans_count = count() by span.resource.service_name
 ```
 
 ### Multiple Group Keys
@@ -94,7 +99,7 @@ Group by multiple fields:
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| summarize count()
+| summarize spans_count = count()
   by span.resource.service_name, span.name
 ```
 
@@ -106,9 +111,9 @@ Combine multiple aggregations:
 from spans()
 | where span.start_time > ago(1h)
 | summarize
-    count() as total,
-    avg(span.duration_ms) as avg_latency,
-    p95(span.duration_ms) as p95_latency
+    total = count(),
+    avg_latency = avg(span.duration_ms),
+    p95_latency = p95(span.duration_ms)
   by span.resource.service_name
 ```
 
@@ -119,9 +124,9 @@ from spans()
 The `summarize` operator transitions from `SpanStream` or `TraceStream` to `TableStream`:
 
 ```lmql
-from spans()              -- SpanStream
+from spans()              # SpanStream
 | where span.start_time > ago(1h)
-| summarize count()       -- TableStream (aggregated result)
+| summarize total = count()   # TableStream (aggregated result)
 ```
 
 After `summarize`, you work with tabular data and can use:
@@ -136,10 +141,10 @@ After `summarize`, you work with tabular data and can use:
 from spans()
 | where span.start_time > ago(1h)
 | summarize
-    count() as requests,
-    p95(span.duration_ms) as p95
+    requests = count(),
+    p95_ms = p95(span.duration_ms)
   by span.resource.service_name
-| sort p95 desc
+| sort p95_ms desc
 | limit 10
 ```
 
@@ -147,12 +152,15 @@ from spans()
 
 ### Group by Hour
 
+Group keys can be expressions such as `hour(span.start_time)`. Group keys
+cannot be aliased (`by expr as name` is not valid); expression keys appear in
+the output under generated column names (`group_0`, `group_1`, ...).
+
 ```lmql
 from spans()
 | where span.start_time > ago(24h)
-| summarize count() as requests
-  by hour(span.start_time) as hour
-| sort hour
+| summarize requests = count()
+  by hour(span.start_time)
 ```
 
 ### Group by Date
@@ -161,10 +169,9 @@ from spans()
 from spans()
 | where span.start_time > ago(7d)
 | summarize
-    count() as requests,
-    avg(span.duration_ms) as avg_latency
-  by date(span.start_time) as day
-| sort day
+    requests = count(),
+    avg_latency = avg(span.duration_ms)
+  by date(span.start_time)
 ```
 
 ### Hour of Day Analysis
@@ -172,9 +179,8 @@ from spans()
 ```lmql
 from spans()
 | where span.start_time > ago(7d)
-| summarize count() as requests
-  by hour(span.start_time) % 24 as hour_of_day
-| sort hour_of_day
+| summarize requests = count()
+  by hour(span.start_time)
 ```
 
 ### Combined Time and Service
@@ -182,9 +188,8 @@ from spans()
 ```lmql
 from spans()
 | where span.start_time > ago(24h)
-| summarize count() as requests
-  by date(span.start_time) as day, span.resource.service_name as service
-| sort day, service
+| summarize requests = count()
+  by date(span.start_time), span.resource.service_name
 ```
 
 ## Real-World Examples
@@ -195,13 +200,13 @@ from spans()
 from spans()
 | where span.start_time > ago(1h)
 | summarize
-    count() as requests,
-    avg(span.duration_ms) as avg_latency,
-    p50(span.duration_ms) as p50,
-    p95(span.duration_ms) as p95,
-    p99(span.duration_ms) as p99
+    requests = count(),
+    avg_latency = avg(span.duration_ms),
+    p50_ms = p50(span.duration_ms),
+    p95_ms = p95(span.duration_ms),
+    p99_ms = p99(span.duration_ms)
   by span.resource.service_name
-| sort p95 desc
+| sort p95_ms desc
 ```
 
 ### Error Rate by Endpoint
@@ -211,11 +216,11 @@ from spans()
 | where span.start_time > ago(1h)
   and span.name = "http.request"
 | summarize
-    count() as total,
-    count(if(span.status = "error", 1, null)) as errors
+    total = count(),
+    errors = count(if(span.status matches "^error", 1, null))
   by span.attributes.http_url
 | select
-    http_url,
+    span.attributes.http_url,
     total,
     errors,
     (errors * 100.0 / total) as error_rate
@@ -228,9 +233,8 @@ from spans()
 ```lmql
 from spans()
 | where span.start_time > ago(24h)
-| summarize count() as requests
-  by hour(span.start_time) as hour, span.resource.service_name as service
-| sort hour, service
+| summarize requests = count()
+  by hour(span.start_time), span.resource.service_name
 ```
 
 ### Top Slow Operations
@@ -239,10 +243,10 @@ from spans()
 from spans()
 | where span.start_time > ago(1h)
 | summarize
-    count() as occurrences,
-    avg(span.duration_ms) as avg_ms,
-    p95(span.duration_ms) as p95_ms,
-    max(span.duration_ms) as max_ms
+    occurrences = count(),
+    avg_ms = avg(span.duration_ms),
+    p95_ms = p95(span.duration_ms),
+    max_ms = max(span.duration_ms)
   by span.name
 | where avg_ms > 100
 | sort p95_ms desc
@@ -256,10 +260,10 @@ from spans()
 | where span.start_time > ago(24h)
   and span.name = "llm.completion"
 | summarize
-    count() as calls,
-    sum(span.attributes.tokens_used) as total_tokens,
-    avg(span.duration_ms) as avg_latency,
-    p95(span.duration_ms) as p95_latency
+    calls = count(),
+    total_tokens = sum(span.attributes.tokens_used),
+    avg_latency = avg(span.duration_ms),
+    p95_latency = p95(span.duration_ms)
   by span.attributes.model
 | sort total_tokens desc
 ```
@@ -271,11 +275,11 @@ Aggregate at the trace level:
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| to traces
+| toTraces
 | summarize
-    count() as traces,
-    avg(trace.duration_ms) as avg_duration,
-    p95(trace.duration_ms) as p95_duration
+    trace_count = count(),
+    avg_duration = avg(trace.duration_ms),
+    p95_duration = p95(trace.duration_ms)
   by trace.root_service
 | sort p95_duration desc
 ```
@@ -285,22 +289,21 @@ from spans()
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-  and span.status = "error"
-| summarize count() as errors
+  and span.status matches "^error"
+| summarize errors = count()
   by span.resource.service_name, span.attributes.error_type
 | sort errors desc
 ```
 
 ### Throughput Trends
 
-Requests per minute:
+Requests per minute (hour and minute of the span start time):
 
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| summarize count() as requests
-  by floor(span.start_time / 60000) * 60000 as minute_bucket
-| sort minute_bucket
+| summarize requests = count()
+  by hour(span.start_time), minute(span.start_time)
 ```
 
 ## Advanced Patterns
@@ -313,9 +316,9 @@ Use `if` for conditional counting:
 from spans()
 | where span.start_time > ago(1h)
 | summarize
-    count() as total,
-    count(if(span.status = "error", 1, null)) as errors,
-    count(if(span.duration_ms > 500, 1, null)) as slow
+    total = count(),
+    errors = count(if(span.status matches "^error", 1, null)),
+    slow = count(if(span.duration_ms > 500, 1, null))
   by span.resource.service_name
 ```
 
@@ -327,11 +330,11 @@ Calculate derived metrics:
 from spans()
 | where span.start_time > ago(1h)
 | summarize
-    count() as total,
-    count(if(span.status = "error", 1, null)) as errors
+    total = count(),
+    errors = count(if(span.status matches "^error", 1, null))
   by span.resource.service_name
 | select
-    service_name,
+    span.resource.service_name,
     total,
     errors,
     (errors * 100.0 / total) as error_percent
@@ -346,8 +349,8 @@ Group by multiple dimensions:
 from spans()
 | where span.start_time > ago(24h)
 | summarize
-    count() as requests,
-    p95(span.duration_ms) as p95
+    requests = count(),
+    p95_ms = p95(span.duration_ms)
   by span.resource.service_name, span.name, span.attributes.http_method
 | sort requests desc
 | limit 50
@@ -360,13 +363,11 @@ from spans()
 Narrow the data before aggregation:
 
 ```lmql
--- Good: filter first
+# Good: filter first
 from spans()
 | where span.start_time > ago(1h)
 | where span.resource.service_name = "api"
-| summarize count() by span.name
-
--- Less efficient: aggregate all then filter would not work
+| summarize spans_count = count() by span.name
 ```
 
 ### Limit Group Cardinality
@@ -374,11 +375,15 @@ from spans()
 High-cardinality grouping is expensive. Avoid grouping by unique identifiers:
 
 ```lmql
--- Expensive: high cardinality
-| summarize count() by span.trace_id
+# Expensive: high cardinality
+from spans()
+| summarize spans_count = count() by span.trace_id
+```
 
--- Better: group by bounded fields
-| summarize count() by span.resource.service_name
+```lmql
+# Better: group by bounded fields
+from spans()
+| summarize spans_count = count() by span.resource.service_name
 ```
 
 ### Time Window Size
@@ -386,26 +391,28 @@ High-cardinality grouping is expensive. Avoid grouping by unique identifiers:
 Larger time windows scan more data:
 
 ```lmql
--- Fast: 1 hour window
+# Fast: 1 hour window
 from spans()
 | where span.start_time > ago(1h)
-| summarize count()
+| summarize total = count()
+```
 
--- Slower: 7 day window
+```lmql
+# Slower: 7 day window
 from spans()
 | where span.start_time > ago(7d)
-| summarize count()
+| summarize total = count()
 ```
 
 ### Use PROFILE
 
-Check aggregation performance:
+`PROFILE` is not an LMQL stage; run the query with the CLI's `--profile` flag
+to execute it with per-operator timing:
 
-```lmql
-profile
-from spans()
+```bash
+lmstore query --profile 'from spans()
 | where span.start_time > ago(1h)
-| summarize count() by span.resource.service_name
+| summarize spans_count = count() by span.resource.service_name'
 ```
 
 ## Next Steps

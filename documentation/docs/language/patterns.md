@@ -4,15 +4,19 @@ LMQL supports structural pattern matching to find sequences and relationships wi
 
 ## The MATCH Operator
 
-The `match` operator finds structural patterns within traces:
+The `match` stage finds structural patterns within traces. It runs on a TraceStream, so use `toTraces` (or `from traces()`) first. General form (`[...]` marks optional parts):
 
-```lmql
+```text
 from spans()
-| to traces
+| toTraces
 | match {
-    span(predicate) -> span(predicate) [within duration]
+    [name:] span(<predicate>) -> [name:] span(<predicate>) [within <duration>]
   }
 ```
+
+Inside `span(...)`, fields are written with the `span.` prefix exactly as in `where` (`span(span.name = "db.query")`). A bare field such as `span(name = "db.query")` evaluates to null and never matches.
+
+A `match` block holds a single pattern: one `span(...)`, a `->` chain, a negated `not span(...)` (matches traces that contain no such span), or a hierarchy operator (`parent_of(span(...), span(...))`, `child_of`, `ancestor_of`, `descendant_of`). Combining patterns with `and`, `,` or `where` inside the braces, quantifiers such as `{n,m}`, and referencing one bound span from another pattern's predicate are not supported yet.
 
 ## Basic Patterns
 
@@ -22,9 +26,9 @@ Match spans with a predicate:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "http.request")
+    span(span.name = "http.request")
   }
 ```
 
@@ -34,9 +38,9 @@ Match spans that occur in sequence:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "api.call") -> span(name = "db.query")
+    span(span.name = "api.call") -> span(span.name = "db.query")
   }
 ```
 
@@ -50,9 +54,9 @@ Constrain the time between spans:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "tool.call") -> span(name = "llm.completion") within 5s
+    span(span.name = "tool.call") -> span(span.name = "llm.completion") within 5s
   }
 ```
 
@@ -60,11 +64,12 @@ This matches when the second span starts within 5 seconds of the first span endi
 
 ### Duration Units
 
+- `ms` - milliseconds
 - `s` - seconds
 - `m` - minutes
 - `h` - hours
 
-```lmql
+```text
 within 500ms
 within 5s
 within 2m
@@ -76,9 +81,9 @@ Bind matched spans to names for later reference:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    a: span(name = "request") -> b: span(name = "response")
+    a: span(span.name = "request") -> b: span(span.name = "response")
   }
 | select a.duration_ms as request_time, b.duration_ms as response_time
 ```
@@ -89,10 +94,10 @@ Use any valid predicate in span patterns:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "http.request" and attributes.method = "POST")
-    -> span(name = "db.query" and duration_ms > 100)
+    span(span.name = "http.request" and span.attributes.method = "POST")
+    -> span(span.name = "db.query" and span.duration_ms > 100)
   }
 ```
 
@@ -102,9 +107,9 @@ Match traces that do NOT contain a pattern:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    not span(status = "error")
+    not span(span.status matches "^error")
   }
 ```
 
@@ -114,11 +119,11 @@ Match longer sequences:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "api.request")
-    -> span(name = "auth.validate")
-    -> span(name = "db.query")
+    span(span.name = "api.request")
+    -> span(span.name = "auth.validate")
+    -> span(span.name = "db.query")
   }
 ```
 
@@ -129,38 +134,39 @@ from spans()
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| to traces
+| toTraces
 | match {
-    a: span(name = "api.request")
-    -> b: span(name = "db.query" and duration_ms > 500)
+    a: span(span.name = "api.request")
+    -> b: span(span.name = "db.query" and span.duration_ms > 500)
   }
 | select
-    trace.trace_id,
+    a.trace_id,
     a.duration_ms as api_time,
     b.duration_ms as db_time
 ```
 
 ### Find Missing Steps
 
-Find traces where an expected span is missing:
+Find traces where an expected span is missing. Name the span patterns with `let` and test for them with `exists` / `not exists`:
 
 ```lmql
+let checkout = span(span.name = "checkout.start");
+let payment = span(span.name = "payment.complete");
 from spans()
-| to traces
-| match {
-    span(name = "checkout.start")
-    and not span(name = "payment.complete") within 30s
-  }
+| toTraces
+| where exists checkout and not exists payment
 ```
+
+This checks the whole trace and has no time bound. Combining patterns with `and` inside `match { ... }` is not supported yet, and a negated pattern on the right of `->` (`span(...) -> not span(...) within 30s`) parses but currently never matches.
 
 ### Find Error Cascades
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "upstream.call" and status = "error")
-    -> span(status = "error") within 1s
+    span(span.name = "upstream.call" and span.status matches "^error")
+    -> span(span.status matches "^error") within 1s
   }
 ```
 
@@ -168,18 +174,18 @@ from spans()
 
 ```lmql
 from spans(project = "ai-agent")
-| to traces
+| toTraces
 | match {
-    span(name = "tool.call" and attributes.tool = "browser")
-    -> span(name = "llm.completion" and attributes.model = "gpt-4")
+    tool: span(span.name = "tool.call" and span.attributes.tool = "browser")
+    -> llm: span(span.name = "llm.completion" and span.attributes.model = "gpt-4")
     within 20s
   }
-| summarize count() by trace.root_service
+| select tool.resource.service_name as service, llm.duration_ms as completion_ms
 ```
 
 ## Performance Considerations
 
-- Pattern matching operates on TraceStream (use `to traces` first)
+- Pattern matching operates on TraceStream (use `toTraces` first)
 - Complex patterns with many spans may be slower
-- Use time-based `where` clauses before `to traces` to limit input
+- Use time-based `where` clauses before `toTraces` to limit input
 - The `within` clause helps prune the search space

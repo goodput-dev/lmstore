@@ -58,7 +58,7 @@ Query {
 
 - Resolve field references to schema columns
 - Validate function names and arity
-- Check scope qualifiers (`span.*`, `resource.*`, `trace:*`)
+- Check scope qualifiers (`span.*`, `span.resource.*`, `span.attributes.*`, and `trace.*` after `toTraces`)
 
 ### Type Checking
 
@@ -77,7 +77,7 @@ Operators declare required input/output shapes:
 |----------|-------------|--------------|
 | `from spans()` | - | SpanStream |
 | `where` | SpanStream | SpanStream |
-| `to traces` | SpanStream | TraceStream |
+| `toTraces` | SpanStream | TraceStream |
 | `summarize` | SpanStream/TraceStream | TableStream |
 | `select` | Any | TableStream |
 
@@ -108,12 +108,12 @@ Push filters as close to data source as possible:
 ```
 Before:
   Project
-    └─ Filter [status = "error"]
+    └─ Filter [span.status matches "^error"]
          └─ SpanScan
 
 After:
   Project
-    └─ SpanScan [filter: status = "error"]
+    └─ SpanScan [filter: span.status matches "^error"]
 ```
 
 ### Filter Combination
@@ -292,9 +292,9 @@ Target: p95 < 5s
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "api.call") -> span(name = "db.query")
+    span(span.name = "api.call") -> span(span.name = "db.query")
   }
 ```
 
@@ -311,9 +311,9 @@ Target: p95 < 5s
 from spans()
 | where span.start_time > ago(7d)
 | summarize
-    count(),
-    p50(span.duration_ms),
-    p99(span.duration_ms)
+    requests = count(),
+    p50_ms = p50(span.duration_ms),
+    p99_ms = p99(span.duration_ms)
   by span.resource.service_name
 ```
 
@@ -328,9 +328,9 @@ Target: p95 < 15s
 ### Q5: Streaming Alert Query
 
 ```lmql
-from spans()
-| where span.status = "error"
-| window hop(size: 5m, advance: 1m)
+streaming from spans()
+| where span.status matches "^error"
+| window hop(5m, 1m) on span.start_time
 | summarize error_count = count()
 | where error_count > 100
 ```
@@ -343,10 +343,17 @@ Execution:
 
 ## EXPLAIN and PROFILE
 
+EXPLAIN and PROFILE are not LMQL stages. Request them with the CLI flags
+`lmstore query --explain "<query>"` / `lmstore query --profile "<query>"`, or
+via `POST /query/explain`. The outputs below are illustrative and abbreviated.
+
 ### EXPLAIN Output
 
+```bash
+lmstore query --explain 'from spans() | where span.duration_ms > 100 | limit 10'
 ```
-EXPLAIN from spans() | where span.duration_ms > 100 | limit 10
+
+```
 
 Logical Plan:
   Limit(10)
@@ -370,8 +377,11 @@ Optimization Notes:
 
 ### PROFILE Output
 
+```bash
+lmstore query --profile 'from spans() | where span.duration_ms > 100 | limit 10'
 ```
-PROFILE from spans() | where span.duration_ms > 100 | limit 10
+
+```
 
 Execution Statistics:
   Total time: 45ms

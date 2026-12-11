@@ -16,11 +16,11 @@ Find completions with abnormally high token counts:
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 1h
+| where span.start_time >= now() - 1h
 | where span.name = "llm.completion"
 | where span.attributes.completion_tokens > 2000
 | select
-    trace_id,
+    span.trace_id,
     span.attributes.model,
     span.attributes.completion_tokens,
     span.attributes.prompt_tokens,
@@ -37,17 +37,17 @@ Detect traces with excessive consecutive tool calls (potential infinite loops):
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 1h
-| to traces by trace_id
+| where span.start_time >= now() - 1h
+| toTraces
 | match {
-    span(name = "tool.call")
-    -> span(name = "tool.call")
-    -> span(name = "tool.call")
-    -> span(name = "tool.call")
-    -> span(name = "tool.call")
+    span(span.name = "tool.call")
+    -> span(span.name = "tool.call")
+    -> span(span.name = "tool.call")
+    -> span(span.name = "tool.call")
+    -> span(span.name = "tool.call")
     within 60s
   }
-| select trace_id, trace:duration, trace:span_count
+| select trace.trace_id, trace.duration_ms, trace.span_count
 ```
 
 **What this finds:** Traces with 5+ consecutive tool calls within a minute, indicating potential loops.
@@ -58,12 +58,12 @@ Find completions with zero output:
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 1h
+| where span.start_time >= now() - 1h
 | where span.name = "llm.completion"
 | where span.attributes.completion_tokens = 0
       or span.attributes.response_length = 0
 | select
-    trace_id,
+    span.trace_id,
     span.attributes.model,
     span.attributes.prompt_tokens,
     span.attributes.stop_reason,
@@ -78,15 +78,15 @@ Find traces with degraded confidence following errors:
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 24h
-| to traces by trace_id
+| where span.start_time >= now() - 24h
+| toTraces
 | match {
-    err: span(status = "error")
-    -> llm: span(name = "llm.completion"
-                 and attributes.confidence_score < 0.5)
+    err: span(span.status matches "^error")
+    -> llm: span(span.name = "llm.completion"
+                 and span.attributes.confidence_score < 0.5)
     within 30s
   }
-| summarize count(*) as low_confidence_after_error
+| summarize low_confidence_after_error = count(*)
   by err.name
 | sort low_confidence_after_error desc
 ```
@@ -99,9 +99,9 @@ Detect when the same tool is called many times in one trace:
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 1h
+| where span.start_time >= now() - 1h
 | where span.name = "tool.call"
-| summarize count(*) as call_count
+| summarize call_count = count(*)
   by span.trace_id, span.attributes.tool
 | where call_count > 5
 | sort call_count desc
@@ -115,15 +115,15 @@ Compare response lengths to historical norms:
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 1h
+| where span.start_time >= now() - 1h
 | where span.name = "llm.completion"
 | summarize
-    count(*) as total,
-    count(case when span.attributes.completion_tokens < 50 then 1 end) as very_short,
-    count(case when span.attributes.completion_tokens > 1500 then 1 end) as very_long
+    total = count(*),
+    very_short = count(case when span.attributes.completion_tokens < 50 then 1 end),
+    very_long = count(case when span.attributes.completion_tokens > 1500 then 1 end)
   by span.attributes.model
 | select
-    model,
+    span.attributes.model,
     total,
     very_short,
     very_long,
@@ -139,11 +139,11 @@ Detect potential request duplication:
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 1h
+| where span.start_time >= now() - 1h
 | where span.name = "llm.completion"
 | summarize
-    count(*) as occurrences,
-    count_distinct(span.trace_id) as unique_traces
+    occurrences = count(*),
+    unique_traces = count(distinct span.trace_id)
   by span.attributes.prompt_hash
 | where occurrences > 10 and occurrences > unique_traces * 2
 | sort occurrences desc
@@ -158,10 +158,10 @@ Find completions that stopped for unusual reasons:
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 24h
+| where span.start_time >= now() - 24h
 | where span.name = "llm.completion"
 | where span.attributes.stop_reason not in ("stop", "end_turn", "max_tokens")
-| summarize count(*) as occurrences
+| summarize occurrences = count(*)
   by span.attributes.model, span.attributes.stop_reason
 | sort occurrences desc
 ```
@@ -174,16 +174,16 @@ from spans(project = "agent-prod")
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 1h
+| where span.start_time >= now() - 1h
 | where span.name = "llm.completion"
 | summarize
-    count(*) as total,
-    count(case when span.attributes.completion_tokens > 2000 then 1 end) as high_token,
-    count(case when span.attributes.completion_tokens = 0 then 1 end) as empty,
-    count(case when span.attributes.stop_reason = "content_filter" then 1 end) as filtered
+    total = count(*),
+    high_token = count(case when span.attributes.completion_tokens > 2000 then 1 end),
+    empty = count(case when span.attributes.completion_tokens = 0 then 1 end),
+    filtered = count(case when span.attributes.stop_reason = "content_filter" then 1 end)
   by span.attributes.model
 | select
-    model,
+    span.attributes.model,
     total,
     high_token,
     empty,
@@ -195,14 +195,13 @@ from spans(project = "agent-prod")
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 24h
+| where span.start_time >= now() - 24h
 | where span.name = "llm.completion"
 | summarize
-    p50(span.attributes.completion_tokens) as p50_tokens,
-    p95(span.attributes.completion_tokens) as p95_tokens,
-    max(span.attributes.completion_tokens) as max_tokens
-  by hour(span.ts), span.attributes.model
-| sort hour desc
+    p50_tokens = p50(span.attributes.completion_tokens),
+    p95_tokens = p95(span.attributes.completion_tokens),
+    max_tokens = max(span.attributes.completion_tokens)
+  by hour(span.start_time), span.attributes.model
 ```
 
 ## Streaming Alerts
@@ -210,13 +209,13 @@ from spans(project = "agent-prod")
 ### High Token Anomaly Alert
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
 | where span.name = "llm.completion"
-| window tumble(5m) on span.ts
+| window tumble(5m) on span.start_time
 | summarize
-    count(*) as total,
-    count(case when span.attributes.completion_tokens > 3000 then 1 end) as high_token
+    total = count(*),
+    high_token = count(case when span.attributes.completion_tokens > 3000 then 1 end)
   by span.attributes.model
 | where high_token > 5
 ```
@@ -226,13 +225,13 @@ from spans(project = "agent-prod")
 ### Empty Response Alert
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
 | where span.name = "llm.completion"
-| window tumble(5m) on span.ts
+| window tumble(5m) on span.start_time
 | summarize
-    count(*) as total,
-    count(case when span.attributes.completion_tokens = 0 then 1 end) as empty
+    total = count(*),
+    empty = count(case when span.attributes.completion_tokens = 0 then 1 end)
   by span.attributes.model
 | where empty > 3 and (100.0 * empty / total) > 5
 ```

@@ -1,262 +1,257 @@
-# LMQL Language Specification (v1)
+# LMQL language reference
+
+LMQL is the query language of LMStore. This page describes the syntax the
+parser in `crates/lmql-query` accepts today. Every ```lmql block here (and in
+README.md and `documentation/docs/`) is parsed by
+`crates/lmql-query/tests/doc_examples.rs`, so an example that stops parsing
+fails CI.
+
+The examples use the attributes of the OpenTelemetry GenAI semantic
+conventions (`gen_ai.request.model`, `gen_ai.usage.input_tokens`, ...), as sent
+by `scripts/screenshots/genai_spans.py`.
 
 ## 1. Design principles
 
 1. Trace-native: relationships inside traces are first-class.
 2. Explicit shapes: type transitions are visible and checked.
-3. Composable: queries are reusable and parameterizable.
-4. Performance-aware: users can predict and inspect execution.
+3. Pipelines read left to right: one stage per `|`.
+4. Performance-aware: `--explain` and `--profile` show what a query does.
 
 ## 2. Core entities
 
 LMQL operates on OpenTelemetry-aligned entities:
-- Span: name, context IDs, parent, kind, timestamps, attributes, events, links, status.
-- Trace: rooted set of causally related spans.
-- Event: timestamped annotation attached to a span.
-- Link: causal reference to another span (same or different trace).
+
+- Span: name, context IDs, parent, kind, timestamps, attributes, status, resource.
+- Trace: the set of spans that share a `trace_id`.
 
 ## 3. Stream types
 
-- `SpanStream`: row-like stream of spans.
-- `TraceStream`: grouped stream keyed by `trace_id` with span collections.
-- `TableStream`: aggregated/tabular projection.
+- `SpanStream`: a stream of spans.
+- `TraceStream`: spans grouped by `trace_id`.
+- `TableStream`: an aggregated or projected table.
 
 ### Shape transitions
 
-- `from spans(...)` => `SpanStream`
-- `from traces(...)` => `TraceStream`
-- `to traces by trace_id` => `TraceStream`
-- `summarize ... by ...` => `TableStream`
+- `from spans(...)` gives a `SpanStream`
+- `from traces(...)` gives a `TraceStream`
+- `toTraces` turns a `SpanStream` into a `TraceStream`
+- `summarize ... by ...` gives a `TableStream`
 
-Invalid operator-shape combinations are compile-time errors.
+Stages that do not fit the current shape are rejected before execution, for
+example `having` on a `TableStream`.
 
 ## 4. Query structure
 
-LMQL uses left-to-right pipeline stages:
-
 ```ebnf
-query        = [ mode ] , source , { "|" , stage } ;
-mode         = "mode" , ( "batch" | "streaming" ) ;
-source       = "from" , source_call ;
-source_call  = spans_source | traces_source ;
-spans_source = "spans" , "(" , [ arg_list ] , ")" ;
-traces_source= "traces" , "(" , [ arg_list ] , ")" ;
-stage        = where | let | match | to_traces | summarize | project | sort | limit | window | watermark ;
-where        = "where" , bool_expr ;
-let          = "let" , ident , [ "(" , param_list , ")" ] , "=" , expr ;
-match        = "match" , "{" , pattern_expr , "}" ;
-to_traces    = "to" , "traces" , "by" , ident ;
-summarize    = "summarize" , agg_list , [ "by" , expr_list ] ;
-window       = "window" , ( tumble | hop ) , "on" , time_expr ;
-watermark    = "watermark" , time_expr , "lag" , duration ;
-project      = "select" , expr_list ;
-sort         = "sort" , sort_key_list ;
+query        = { let_binding } , [ mode ] , source , { "|" , stage } ;
+let_binding  = "let" , ident , "=" , ( span_match | expr ) , ";" ;
+mode         = "batch" | "streaming" ;
+source       = "from" , ( "spans" | "traces" ) , [ "(" , [ "project" , "=" , string ] , ")" ] ;
+stage        = where | select | summarize | to_traces | match | window | having | sort | limit | anomaly ;
+where        = "where" , expr ;
+select       = "select" , [ "distinct" ] , ( "*" | projection , { "," , projection } ) ;
+projection   = expr , [ "as" , ident ] ;
+summarize    = "summarize" , agg_item , { "," , agg_item } , [ "by" , expr , { "," , expr } ] ;
+agg_item     = [ ident , "=" ] , agg_func , "(" , [ "distinct" ] , [ "*" | expr ] , ")" ;
+agg_func     = "count" | "sum" | "avg" | "min" | "max" | "p50" | "p90" | "p95" | "p99" ;
+to_traces    = "toTraces" | "to_traces" ;
+match        = "match" , "{" , pattern , "}" ;
+pattern      = hierarchy | term , { "->" , term , [ "within" , duration ] } ;
+term         = [ "not" ] , [ ident , ":" ] , "span" , "(" , [ expr ] , ")" ;
+hierarchy    = ( "parent_of" | "child_of" | "ancestor_of" | "descendant_of" ) , "(" , term , "," , term , ")" ;
+window       = "window" , ( "tumble" , "(" , duration , ")" | "hop" , "(" , duration , "," , duration , ")" ) , "on" , expr ;
+having       = "having" , expr ;
+sort         = "sort" , [ "by" ] , expr , [ "asc" | "desc" ] , { "," , expr , [ "asc" | "desc" ] } ;
 limit        = "limit" , integer ;
-
-arg_list     = arg , { "," , arg } ;
-arg          = ident , "=" , expr ;
-param_list   = ident , { "," , ident } ;
-expr_list    = expr , { "," , expr } ;
-agg_list     = agg_expr , { "," , agg_expr } ;
-agg_expr     = agg_func , "(" , expr , ")" , [ "as" , ident ] ;
-sort_key_list= sort_key , { "," , sort_key } ;
-sort_key     = expr , [ "asc" | "desc" ] ;
-bool_expr    = expr ;
-expr         = literal | field_ref | func_call | "(" , expr , ")" | expr , op , expr ;
-pattern_expr = span_match , { "->" , span_match , [ "within" , duration ] } ;
-span_match   = [ ident , ":" ] , "span" , "(" , bool_expr , ")" ;
-time_expr    = field_ref | func_call ;
-duration     = integer , ( "s" | "m" | "h" | "d" ) ;
-integer      = digit , { digit } ;
-tumble       = "tumble" , "(" , duration , ")" ;
-hop          = "hop" , "(" , duration , "," , duration , ")" ;
+duration     = integer , ( "ms" | "s" | "m" | "h" | "d" ) ;
+diff_query   = "diff" , "(" , query , ")" , "vs" , "(" , query , ")" , { "|" , stage } ;
 ```
+
+Comments start with `#` or `//` and run to the end of the line. Keywords are
+case-insensitive. A query that starts with `SELECT` is parsed as SQL instead.
 
 ## 5. Expressions
 
-### 5.1 Field scopes
+### 5.1 Fields
 
-- `span.<field>`
-- `span.attributes.<key>`
-- `resource.<attr>`
-- `event.<attr>`
-- `link.<attr>`
-- `trace:<intrinsic>` (e.g. `trace:duration`, `trace:rootName`, `trace:rootService`)
+Field paths start with `span.`, including inside `span(...)` match
+predicates:
 
-Trace intrinsics use colon notation to distinguish computed trace-level properties from span field paths.
+| Field | Meaning |
+|---|---|
+| `span.name`, `span.kind`, `span.status` | name, kind, status (`ok`, `unset` or `error: <message>`) |
+| `span.start_time`, `span.end_time` | timestamps |
+| `span.duration_ms`, `span.duration_ns` | duration |
+| `span.trace_id`, `span.span_id`, `span.parent_id` | context IDs |
+| `span.project` | project (`service.namespace`, `lmql.project` or `service.name` at ingest) |
+| `span.service`, `span.resource.service_name` | the resource's `service.name` |
+| `span.resource.<key>` | any resource attribute |
+| `span.attributes.<key>` | any span attribute, e.g. `span.attributes.gen_ai.request.model` |
 
-### 5.2 Predicate operators
+After `toTraces`, rows are traces: `trace.trace_id`, `trace.duration_ms`,
+`trace.span_count`, `trace.error_count`, `trace.service_count`,
+`trace.root_service`, `trace.root_span_name`. Spans bound in a `match`
+(`a: span(...)`) are referenced as `a.name`, `a.status`, `a.attributes.<key>`.
+
+### 5.2 Operators
 
 - Comparison: `=`, `!=`, `<`, `<=`, `>`, `>=`
 - Logical: `and`, `or`, `not`
-- Set/text: `in`, `includes`, `matches`
-  - `expr in (value1, value2, ...)` - set membership
-  - `array_field includes value` - array contains element
-  - `string_field matches "regex"` - regex match
+- Arithmetic: `+`, `-`, `*`, `/`, `%`
+- Sets and ranges: `x in (a, b)`, `x not in (a, b)`, `x between a and b`
+- Nulls: `x is null`, `x is not null`
+- Text: `x matches "regex"` (regular expression), `x match "words"` (full-text)
+- `case when ... then ... else ... end`
+
+Span status is stored as `ok`, `unset` or `error: <message>`, so select
+failed spans with `span.status matches "^error"`.
 
 ### 5.3 Null behavior
 
-Comparisons with null yield false unless explicitly handled with `is null`/`is not null`.
+A comparison against an attribute a span does not have is not reliably false
+yet (`>` can let such spans through). Guard with `is not null`, or filter on
+the operation first:
 
-### 5.4 Canonical field naming
+```lmql
+from spans(project = "support")
+| where span.attributes.gen_ai.usage.input_tokens is not null
+    and span.attributes.gen_ai.usage.input_tokens > 2000
+| select span.name, span.attributes.gen_ai.usage.input_tokens
+| limit 10
+```
 
-LMQL examples and conformance tests MUST use explicit scoped paths.
-- Use `span.ts` for event-time filtering.
-- Use `span.duration_ms` for span duration.
-- Use `span.attributes.<key>` for arbitrary attributes.
-- Avoid unscoped shorthands such as bare `ts`, `duration_ms`, or `attrs.*` in normative examples.
-Exception: inside `span(...)` match predicates, field names are implicitly span-scoped.
+### 5.4 Functions
 
-### 5.5 Built-in functions
+- Time: `now()`, `ago(1h)`, `now() - 1d`, `date`, `year`, `month`, `day`, `hour`, `minute`, `second`
+- Text: `lower`, `upper`, `trim`, `ltrim`, `rtrim`, `len`, `substr`, `concat`, `replace`, `split`,
+  `contains`, `starts_with`, `ends_with`, `regex_match`, `regex_extract`
+- Numbers: `abs`, `ceil`, `floor`, `round`, `sqrt`, `pow`, `log`
+- Other: `coalesce`, `nullif`, `if`, `to_int`, `to_float`, `to_string`, `to_bool`
 
-#### Time functions
-- `now()` - current timestamp
-- `day(timestamp)` - extract day from timestamp
-- `hour(timestamp)` - extract hour from timestamp
+### 5.5 Aggregates
 
-#### Aggregation functions
-- `count(*)` - count rows
-- `count(expr)` - count non-null values
-- `sum(expr)`, `avg(expr)`, `min(expr)`, `max(expr)` - basic aggregations
-- `p50(expr)`, `p95(expr)`, `p99(expr)` - percentile functions
+`summarize` takes `alias = aggregate(expr)` items and optional `by` keys.
+Without an alias the column is named after the function and field
+(`count`, `avg_duration_ms`).
+
+- `count()` / `count(*)` count rows; `count(expr)` counts non-null values; `count(distinct expr)`
+- `sum`, `avg`, `min`, `max`
+- `p50`, `p90`, `p95`, `p99`
+
+```lmql
+from spans(project = "support")
+| where span.attributes.gen_ai.operation.name = "chat"
+| summarize
+    calls = count(),
+    input_tokens = sum(span.attributes.gen_ai.usage.input_tokens),
+    output_tokens = sum(span.attributes.gen_ai.usage.output_tokens),
+    p95_ms = p95(span.duration_ms)
+  by span.attributes.gen_ai.request.model
+```
+
+Aliases cannot be keywords such as `traces`, `count` or `limit`.
 
 ## 6. Trace-structural semantics
 
-LMQL introduces trace match expressions.
+`match` runs per trace, after `toTraces` or on `from traces(...)`.
 
 ```lmql
-match {
-  span(<predA>) -> span(<predB>) within 20s
-}
+from spans(project = "support")
+| toTraces
+| match {
+    llm: span(span.name matches "^chat")
+    -> failed: span(span.status matches "^error") within 10s
+  }
+| select trace.trace_id, llm.name, failed.name, failed.status
+| limit 20
 ```
 
 ### Structural operators
 
-- `parent_of(a, b)`
-- `child_of(a, b)`
-- `ancestor_of(a, b)`
-- `descendant_of(a, b)`
-- `before(a, b)` / `after(a, b)`
-
-These operate within trace scope unless otherwise specified.
-
-### Binding and evaluation rules
-
-1. `match` evaluates per trace candidate.
-2. Named bindings (`a: span(...)`) are immutable and can be referenced later in the same `match` block or downstream stages.
-3. Sequence operator `->` enforces timestamp order by default; explicit parent/child constraints are separate predicates.
-4. `within <duration>` applies to adjacent sequence terms unless grouped.
-5. A trace matches only if the full pattern is satisfied.
-6. Self-referential bindings (`a: span(... and a.field ...)`) are evaluated with the binding available within its own predicate scope for cross-field correlation.
-7. Bound span variables (`p`, `c`, etc.) provide direct access to span fields without the `span.` prefix (e.g., `p.name` instead of `p.span.name`).
-
-## 7. Reuse and parameterization
+- `a -> b`: `b` starts after `a`; `within <duration>` bounds the gap
+- `not span(...)`: the trace has no such span
+- `parent_of(a, b)`, `child_of(a, b)`, `ancestor_of(a, b)`, `descendant_of(a, b)`
 
 ```lmql
-let high_latency(threshold_ms) = span(name = "llm.completion" and duration_ms > threshold_ms);
-
-from traces(project = "support")
-| where exists high_latency(1500)
-| summarize count(*) as high_latency_trace_count
+from spans(project = "support")
+| toTraces
+| match {
+    parent_of(span(span.name matches "^invoke_agent"), span(span.status matches "^error"))
+  }
+| limit 20
 ```
 
-`let` bindings are immutable and lexically scoped.
+### Binding rules
+
+1. A trace matches only if the whole pattern is satisfied.
+2. Named bindings (`a: span(...)`) can be selected by downstream stages (`a.name`).
+3. A trace with several matching span combinations yields one row per combination.
+
+## 7. Let bindings
+
+`let` names a span pattern before the query; `exists <name>` keeps traces
+that contain such a span.
+
+```lmql
+let failed_tool = span(span.status matches "^error");
+from traces(project = "support")
+| where exists failed_tool
+| limit 20
+```
 
 ## 8. Windows and streaming
 
 ```lmql
-mode streaming
-from spans(project = "checkout")
-| where span.attributes.http.status_code >= 500
-| window hop(5m, 30s) on span.ts
-| summarize count(*) as err by resource.service.name
-| where err > 20
+streaming
+from spans(project = "support")
+| where span.status matches "^error"
+| window tumble(5m) on span.start_time
+| summarize failures = count() by span.attributes.gen_ai.tool.name
 ```
 
-Streaming semantics:
-- watermark controls late data tolerance,
-- windows are deterministic per watermark policy,
-- outputs can be configured as append or upsert.
+`window hop(5m, 1m) on span.start_time` gives overlapping windows.
 
-If no watermark is provided in `mode streaming`, the engine default watermark policy MUST be documented and surfaced in `EXPLAIN`.
+## 9. Comparing two result sets
 
-## 9. Projection and aggregation
+`diff` runs two queries and joins them on their group keys, adding
+`<column>_baseline`, `<column>_comparison`, `<column>_delta` and
+`<column>_delta_pct` columns.
 
 ```lmql
-from spans(project = "checkout")
-| where span.ts >= now() - 1d
-| to traces by trace_id
-| summarize
-    count(*) as traces,
-    p95(span.duration_ms) as p95
-  by resource.service.name, day(span.ts)
-| sort p95 desc
-| limit 100
+diff (
+  from spans() | where span.attributes.gen_ai.request.model = "gpt-4o"
+  | summarize p95_ms = p95(span.duration_ms) by span.service
+) vs (
+  from spans() | where span.attributes.gen_ai.request.model = "gpt-4o-mini"
+  | summarize p95_ms = p95(span.duration_ms) by span.service
+)
 ```
 
 ## 10. Explain and profile
 
-- `EXPLAIN <query>` returns logical and physical plans.
-- `PROFILE <query>` returns per-operator runtime metrics:
-  - rows in/out
-  - bytes scanned
-  - index hit ratio
-  - wall/CPU time
+`EXPLAIN` and `PROFILE` are not LMQL keywords. Ask for them alongside the
+query instead:
 
-`EXPLAIN` output MUST indicate:
-- shape transitions,
-- pushdown predicates,
-- index candidates considered and selected,
-- estimated scan bytes.
-
-## 11. Examples beyond BTQL-style querying
-
-### A. Ordered causal pattern
-
-```lmql
-from spans(project = "agent-prod")
-| to traces by trace_id
-| match {
-    span(name = "tool.call" and attributes.tool = "browser")
-    -> span(name = "llm.completion" and attributes.model = "fallback") within 20s
-  }
-| select trace_id, trace:duration
+```bash
+lmstore query --explain '<query>'     # logical plan, pushdown, optimizations
+lmstore query --profile '<query>'     # runs it with per-operator timings
+curl -X POST localhost:8080/query/explain -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" -d '{"query": "<query>"}'
 ```
 
-### B. Parent-child scoped failures
+The plan shows the shape of each stage and the predicates pushed into the
+segment scan (`pushdown=[...]`), including the time range.
 
-```lmql
-from spans(project = "payments")
-| to traces by trace_id
-| where exists span p where p.name = "agent.step" and p.attributes.tool = "payments"
-| where exists child c of p where c.status = "error"
-| select trace_id, p.span_id
-```
+## 11. Known limitations
 
-### C. Cross-span correlation
+- `sort` and `where` after `summarize` or `select` do not take effect yet;
+  sort spans before projecting them.
+- `summarize` directly after `match` returns zero rows; use `select` with the
+  bound spans.
+- OTLP/HTTP ingest (port 4318) is not implemented; send OTLP over gRPC.
 
-```lmql
-from spans(project = "checkout")
-| to traces by trace_id
-| match {
-    a: span(name = "tool.result" and a.attributes.status_code = 429)
-    -> b: span(name = "llm.completion" and b.attributes.model != a.attributes.model)
-  }
-| select trace_id, a.attributes.model as primary_model, b.attributes.model as fallback_model
-```
+## 12. Errors
 
-## 12. Determinism and ordering
-
-1. Unless a `sort` stage is present, row order is undefined.
-2. Pagination requires deterministic ordering keys.
-3. Snapshot timestamp or snapshot ID MUST be part of execution context for repeatable batch queries.
-
-## 13. Errors
-
-LMQL errors are classified as:
-- `E_PARSE_*`: syntax and tokenization failures.
-- `E_TYPE_*`: shape/type mismatch.
-- `E_PLAN_*`: impossible or disallowed plan.
-- `E_RUNTIME_*`: execution-time failures.
-
-Each error MUST include message, stage, and position when available.
+Parse errors give the line and column of the first unexpected token, for
+example `parse error at line 1, column 32: expected end of query, found contains`.
+Type errors name the stage and the stream shape it was given.

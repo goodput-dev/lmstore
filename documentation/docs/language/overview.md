@@ -38,18 +38,18 @@ LMQL uses three stream types to represent query state:
 A row-like stream of individual spans. This is the default stream type when querying `from spans()`.
 
 ```lmql
-from spans()                     -- SpanStream
-| where span.duration_ms > 100   -- Still SpanStream
+from spans()                     # SpanStream
+| where span.duration_ms > 100   # Still SpanStream
 | select span.name, span.duration_ms
 ```
 
 ### TraceStream
 
-A grouped stream keyed by `trace_id` with span collections. Created by `from traces()` or `to traces`.
+A grouped stream keyed by `trace_id` with span collections. Created by `from traces()` or the `toTraces` stage.
 
 ```lmql
 from spans()
-| to traces              -- Converts SpanStream to TraceStream
+| toTraces              # Converts SpanStream to TraceStream
 | where trace.span_count > 5
 ```
 
@@ -59,8 +59,8 @@ An aggregated/tabular projection. Created by `summarize`.
 
 ```lmql
 from spans()
-| summarize count() by span.name    -- Converts to TableStream
-| sort count desc
+| summarize spans_n = count() by span.name    # Converts to TableStream
+| sort spans_n desc
 ```
 
 ## Query Structure
@@ -68,12 +68,12 @@ from spans()
 LMQL uses left-to-right pipeline stages:
 
 ```lmql
-from spans(project = "myapp")    -- Source
-| where span.start_time > ago(1h) -- Filter
-| to traces                       -- Shape transition
-| summarize count() by trace.root_service  -- Aggregate
-| sort count desc                 -- Sort
-| limit 10                        -- Limit
+from spans(project = "myapp")    # Source
+| where span.start_time > ago(1h) # Filter
+| toTraces                       # Shape transition
+| summarize traces_n = count() by trace.root_service  # Aggregate
+| sort traces_n desc              # Sort
+| limit 10                        # Limit
 ```
 
 ### Pipeline Operators
@@ -84,11 +84,14 @@ from spans(project = "myapp")    -- Source
 | `from traces()` | - | TraceStream | Start with traces |
 | `where` | Any | Same | Filter rows |
 | `select` | Any | Same | Project columns |
-| `to traces` | SpanStream | TraceStream | Group by trace |
+| `toTraces` | SpanStream | TraceStream | Group by trace |
 | `summarize` | Span/Trace | TableStream | Aggregate |
 | `sort` | Any | Same | Order rows |
 | `limit` | Any | Same | Limit rows |
+| `window` | SpanStream | SpanStream | Tumbling / hopping time windows |
 | `match` | TraceStream | TraceStream | Pattern match |
+
+Name aggregates with `alias = agg(expr)`; without an alias, `count()` produces a column named `count`, which is a keyword and cannot be referenced in later stages such as `sort`. The `having` and `anomaly` stages are parsed but not supported by the engine yet.
 
 ## Next Steps
 

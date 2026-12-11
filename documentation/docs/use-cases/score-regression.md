@@ -15,20 +15,22 @@ Evaluation scores drop, but why? You need to correlate score changes with specif
 Find which models produce low-quality outputs:
 
 ```lmql
+let low_score = span(span.name = "evaluation.score" and span.attributes.score < 0.7);
 from spans(project = "agent-prod")
-| where span.ts >= now() - 7d
-| where span.name = "evaluation.score"
-| where span.attributes.score < 0.7
-| to traces by trace_id
+| where span.start_time >= now() - 7d
+| toTraces
+| where exists low_score
 | match {
-    llm: span(name = "llm.completion")
+    llm: span(span.name = "llm.completion")
   }
-| summarize
-    count(*) as low_score_traces,
-    avg(span.attributes.score) as avg_score
+| summarize low_score_matches = count(*)
   by llm.attributes.model
-| sort low_score_traces desc
+| sort low_score_matches desc
 ```
+
+The low-score filter is applied at the trace level with `exists`, so the trace keeps its
+LLM spans for the `match`. (Filtering spans down to `evaluation.score` before `toTraces`
+would drop the LLM spans.)
 
 **What this finds:** Models most frequently associated with low evaluation scores.
 
@@ -38,16 +40,15 @@ Does complexity (more spans) correlate with lower scores?
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 7d
-| to traces by trace_id
+| where span.start_time >= now() - 7d
+| toTraces
 | match {
-    score: span(name = "evaluation.score")
+    score: span(span.name = "evaluation.score")
   }
 | summarize
-    avg(score.attributes.score) as avg_score,
-    count(*) as traces
-  by trace:span_count
-| sort trace:span_count
+    avg_score = avg(score.attributes.score),
+    trace_count = count(*)
+  by trace.span_count
 ```
 
 **What this finds:** Relationship between trace complexity and quality scores.
@@ -57,15 +58,15 @@ from spans(project = "agent-prod")
 Find if specific tools correlate with score drops:
 
 ```lmql
+let low_score = span(span.name = "evaluation.score" and span.attributes.score < 0.5);
 from spans(project = "agent-prod")
-| where span.ts >= now() - 7d
-| to traces by trace_id
-| where exists span(name = "evaluation.score" and attributes.score < 0.5)
-| where exists span(name = "tool.call")
+| where span.start_time >= now() - 7d
+| toTraces
+| where exists low_score
 | match {
-    tool: span(name = "tool.call")
+    tool: span(span.name = "tool.call")
   }
-| summarize count(*) as low_score_with_tool
+| summarize low_score_with_tool = count(*)
   by tool.attributes.tool
 | sort low_score_with_tool desc
 ```
@@ -78,14 +79,13 @@ Track score trends by day and model version:
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 30d
+| where span.start_time >= now() - 30d
 | where span.name = "evaluation.score"
 | summarize
-    avg(span.attributes.score) as avg_score,
-    p50(span.attributes.score) as median_score,
-    count(*) as evaluations
-  by day(span.ts), span.attributes.model_version
-| sort day desc
+    avg_score = avg(span.attributes.score),
+    median_score = p50(span.attributes.score),
+    evaluations = count(*)
+  by day(span.start_time), span.attributes.model_version
 ```
 
 **What this finds:** Daily score trends per model version, useful for detecting regressions.
@@ -95,18 +95,18 @@ from spans(project = "agent-prod")
 Find if fallbacks correlate with quality drops:
 
 ```lmql
+let low_score = span(span.name = "evaluation.score" and span.attributes.score < 0.6);
 from spans(project = "agent-prod")
-| where span.ts >= now() - 7d
-| to traces by trace_id
+| where span.start_time >= now() - 7d
+| toTraces
+| where exists low_score
 | match {
-    primary: span(name = "llm.completion" and status = "error")
-    -> fallback: span(name = "llm.completion" and status = "ok")
+    primary: span(span.name = "llm.completion" and span.status matches "^error")
+    -> fallback: span(span.name = "llm.completion" and not (span.status matches "^error"))
     within 30s
   }
-| where exists span(name = "evaluation.score" and attributes.score < 0.6)
-| summarize count(*) as low_score_fallback_traces
-  by primary.attributes.model as primary_model,
-     fallback.attributes.model as fallback_model
+| summarize low_score_fallback_traces = count(*)
+  by primary.attributes.model, fallback.attributes.model
 | sort low_score_fallback_traces desc
 ```
 
@@ -117,27 +117,29 @@ from spans(project = "agent-prod")
 Compare characteristics of high vs low scoring traces:
 
 ```lmql
--- Low scoring traces
+# Low scoring traces
+let low_score = span(span.name = "evaluation.score" and span.attributes.score < 0.5);
 from spans(project = "agent-prod")
-| where span.ts >= now() - 7d
-| to traces by trace_id
-| where exists span(name = "evaluation.score" and attributes.score < 0.5)
+| where span.start_time >= now() - 7d
+| toTraces
+| where exists low_score
 | summarize
-    count(*) as traces,
-    avg(trace:span_count) as avg_spans,
-    avg(trace:duration) as avg_duration
-| select "low" as score_bucket, traces, avg_spans, avg_duration
+    trace_count = count(*),
+    avg_spans = avg(trace.span_count),
+    avg_duration = avg(trace.duration_ms)
+```
 
--- Compare to high scoring traces
+```lmql
+# Compare to high scoring traces
+let high_score = span(span.name = "evaluation.score" and span.attributes.score >= 0.8);
 from spans(project = "agent-prod")
-| where span.ts >= now() - 7d
-| to traces by trace_id
-| where exists span(name = "evaluation.score" and attributes.score >= 0.8)
+| where span.start_time >= now() - 7d
+| toTraces
+| where exists high_score
 | summarize
-    count(*) as traces,
-    avg(trace:span_count) as avg_spans,
-    avg(trace:duration) as avg_duration
-| select "high" as score_bucket, traces, avg_spans, avg_duration
+    trace_count = count(*),
+    avg_spans = avg(trace.span_count),
+    avg_duration = avg(trace.duration_ms)
 ```
 
 ## Query 7: Score by Error Presence
@@ -146,15 +148,15 @@ Do traces with errors score lower?
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 7d
-| to traces by trace_id
+| where span.start_time >= now() - 7d
+| toTraces
 | match {
-    score: span(name = "evaluation.score")
+    score: span(span.name = "evaluation.score")
   }
 | summarize
-    avg(score.attributes.score) as avg_score,
-    count(*) as traces
-  by trace.has_error
+    avg_score = avg(score.attributes.score),
+    trace_count = count(*)
+  by trace.error_count > 0
 ```
 
 **What this finds:** Average score comparison between traces with and without errors.
@@ -165,12 +167,12 @@ Compare scores across different evaluation criteria:
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 7d
+| where span.start_time >= now() - 7d
 | where span.name = "evaluation.score"
 | summarize
-    avg(span.attributes.score) as avg_score,
-    p50(span.attributes.score) as median,
-    count(*) as evaluations
+    avg_score = avg(span.attributes.score),
+    median_score = p50(span.attributes.score),
+    evaluations = count(*)
   by span.attributes.evaluator
 | sort avg_score
 ```
@@ -183,54 +185,52 @@ from spans(project = "agent-prod")
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 14d
+| where span.start_time >= now() - 14d
 | where span.name = "evaluation.score"
 | summarize
-    avg(span.attributes.score) as avg_score,
-    p10(span.attributes.score) as p10_score,
-    p50(span.attributes.score) as median_score,
-    count(*) as evaluations,
-    count(case when span.attributes.score < 0.5 then 1 end) as low_score_count
-  by day(span.ts)
-| select
-    day,
-    avg_score,
-    median_score,
-    evaluations,
-    low_score_count,
-    100.0 * low_score_count / evaluations as low_score_rate
-| sort day desc
+    avg_score = avg(span.attributes.score),
+    median_score = p50(span.attributes.score),
+    evaluations = count(*),
+    low_score_count = count(case when span.attributes.score < 0.5 then 1 end)
+  by day(span.start_time)
 ```
+
+The low-score rate is `low_score_count / evaluations`. Low percentiles such as p10 are not
+available; the supported percentiles are p50, p90, p95 and p99.
 
 ### Score by Model and Evaluator
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 7d
-| to traces by trace_id
+| where span.start_time >= now() - 7d
+| toTraces
 | match {
-    score: span(name = "evaluation.score"),
-    llm: span(name = "llm.completion")
+    llm: span(span.name = "llm.completion")
+    -> score: span(span.name = "evaluation.score")
   }
 | summarize
-    avg(score.attributes.score) as avg_score,
-    count(*) as samples
+    avg_score = avg(score.attributes.score),
+    samples = count(*)
   by llm.attributes.model, score.attributes.evaluator
 | where samples > 10
 | sort avg_score
 ```
 
+A `match` block holds a single pattern (a `->` sequence or a hierarchy operator such as
+`parent_of`); listing unordered patterns separated by commas is not supported, so this
+pairs each LLM completion with an evaluation that follows it in the same trace.
+
 ## Streaming Alert: Score Drop
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
 | where span.name = "evaluation.score"
-| window tumble(15m) on span.ts
+| window tumble(15m) on span.start_time
 | summarize
-    avg(span.attributes.score) as avg_score,
-    count(*) as evaluations,
-    count(case when span.attributes.score < 0.5 then 1 end) as low_scores
+    avg_score = avg(span.attributes.score),
+    evaluations = count(*),
+    low_scores = count(case when span.attributes.score < 0.5 then 1 end)
   by span.attributes.evaluator
 | where avg_score < 0.6 and evaluations > 20
 ```

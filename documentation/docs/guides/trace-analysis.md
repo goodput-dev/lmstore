@@ -6,12 +6,12 @@ This guide covers analyzing complete traces, finding patterns, and understanding
 
 ### From Spans to Traces
 
-Spans are individual operations. Traces are collections of related spans that form a complete request. Use `to traces` to work with complete traces:
+Spans are individual operations. Traces are collections of related spans that form a complete request. Use `toTraces` to work with complete traces:
 
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| to traces
+| toTraces
 ```
 
 ### Stream Types
@@ -19,21 +19,23 @@ from spans()
 LMQL uses explicit stream types:
 
 - **SpanStream** - Individual spans (default from `from spans()`)
-- **TraceStream** - Complete traces (after `to traces`)
+- **TraceStream** - Complete traces (after `toTraces`)
 - **TableStream** - Aggregated results (after `summarize`)
 
 ### Trace Intrinsics
 
-After `to traces`, you can access trace-level properties:
+After `toTraces`, you can access trace-level properties (`trace.trace_id`,
+`trace.duration_ms`, `trace.span_count`, `trace.error_count`,
+`trace.service_count`, `trace.root_service`, `trace.root_span_name`):
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | select
     trace.trace_id,
-    trace.duration_ms,     -- Total trace duration
-    trace.span_count,      -- Number of spans in trace
-    trace.root_service     -- Service of the root span
+    trace.duration_ms,     # Total trace duration
+    trace.span_count,      # Number of spans in trace
+    trace.root_service     # Service of the root span
 ```
 
 ## Basic Trace Queries
@@ -43,7 +45,7 @@ from spans()
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| to traces
+| toTraces
 | where trace.duration_ms > 1000
 | select trace.trace_id, trace.duration_ms, trace.span_count
 | sort trace.duration_ms desc
@@ -55,8 +57,8 @@ from spans()
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| to traces
-| where trace.has_error = true
+| toTraces
+| where trace.error_count > 0
 | select trace.trace_id, trace.duration_ms
 ```
 
@@ -65,13 +67,15 @@ from spans()
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| to traces
+| toTraces
 | where trace.root_service = "api-gateway"
 ```
 
 ## Pattern Matching
 
 Pattern matching finds structural relationships within traces using the `match` operator.
+`match` runs on a TraceStream, so it always comes after `toTraces` (or `from traces()`).
+Fields inside `span(...)` predicates are written with the `span.` prefix, just like in `where`.
 
 ### Single Span Patterns
 
@@ -79,9 +83,9 @@ Find traces containing a specific span:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "http.request")
+    span(span.name = "http.request")
   }
 ```
 
@@ -91,9 +95,9 @@ Find spans that occur in order using `->`:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "api.call") -> span(name = "db.query")
+    span(span.name = "api.call") -> span(span.name = "db.query")
   }
 ```
 
@@ -105,9 +109,9 @@ Use `within` to constrain time between spans:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "tool.call") -> span(name = "llm.completion") within 5s
+    span(span.name = "tool.call") -> span(span.name = "llm.completion") within 5s
   }
 ```
 
@@ -119,9 +123,9 @@ Bind matched spans to names for later use:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    a: span(name = "request") -> b: span(name = "response")
+    a: span(span.name = "request") -> b: span(span.name = "response")
   }
 | select
     trace.trace_id,
@@ -135,11 +139,11 @@ Match longer sequences:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "api.request")
-    -> span(name = "auth.validate")
-    -> span(name = "db.query")
+    span(span.name = "api.request")
+    -> span(span.name = "auth.validate")
+    -> span(span.name = "db.query")
   }
 ```
 
@@ -149,24 +153,31 @@ Find traces that do NOT contain a pattern:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    not span(status = "error")
+    not span(span.status matches "^error")
   }
 ```
 
 ### Missing Steps
 
-Find traces where an expected span is missing:
+Find traces where an expected span is missing by chaining a positive `match`
+with a negative one:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "checkout.start")
-    and not span(name = "payment.complete") within 30s
+    span(span.name = "checkout.start")
+  }
+| match {
+    not span(span.name = "payment.complete")
   }
 ```
+
+Combining patterns with `and` inside one `match` block, or bounding an absence
+with `within` (e.g. "no `payment.complete` within 30s of `checkout.start`"), is
+not supported yet.
 
 ## Use Cases
 
@@ -177,10 +188,10 @@ Find traces with error cascades:
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| to traces
+| toTraces
 | match {
-    a: span(status = "error")
-    -> b: span(status = "error") within 1s
+    a: span(span.status matches "^error")
+    -> b: span(span.status matches "^error") within 1s
   }
 | select
     trace.trace_id,
@@ -195,10 +206,10 @@ from spans()
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| to traces
+| toTraces
 | where trace.duration_ms > 2000
 | match {
-    slow: span(duration_ms > 1000)
+    slow: span(span.duration_ms > 1000)
   }
 | select
     trace.trace_id,
@@ -215,10 +226,10 @@ Find tool call patterns:
 ```lmql
 from spans(project = "ai-agent")
 | where span.start_time > ago(24h)
-| to traces
+| toTraces
 | match {
-    tool: span(name = "tool.call")
-    -> llm: span(name = "llm.completion") within 20s
+    tool: span(span.name = "tool.call")
+    -> llm: span(span.name = "llm.completion") within 20s
   }
 | select
     trace.trace_id,
@@ -231,10 +242,10 @@ Find fallback patterns:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "llm.completion" and attributes.model = "gpt-4" and status = "error")
-    -> span(name = "llm.completion" and attributes.model = "gpt-3.5-turbo")
+    span(span.name = "llm.completion" and span.attributes.model = "gpt-4" and span.status matches "^error")
+    -> span(span.name = "llm.completion" and span.attributes.model = "gpt-3.5-turbo")
   }
 ```
 
@@ -245,14 +256,14 @@ Find cross-service traces:
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| to traces
+| toTraces
 | match {
-    a: span(resource.service_name = "api")
-    -> b: span(resource.service_name = "database")
+    a: span(span.resource.service_name = "api")
+    -> b: span(span.resource.service_name = "database")
   }
 | summarize
-    count() as traces,
-    avg(b.duration_ms) as avg_db_time
+    trace_count = count(),
+    avg_db_time = avg(b.duration_ms)
   by a.name
 ```
 
@@ -260,10 +271,10 @@ from spans()
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    request: span(name = "http.request")
-    -> timeout: span(attributes.error_type = "timeout")
+    request: span(span.name = "http.request")
+    -> timeout: span(span.attributes.error_type = "timeout")
   }
 | select
     trace.trace_id,
@@ -277,12 +288,12 @@ from spans()
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "http.request"
-         and attributes.method = "POST"
-         and duration_ms > 500)
-    -> span(name = "db.query" and duration_ms > 100)
+    span(span.name = "http.request"
+         and span.attributes.method = "POST"
+         and span.duration_ms > 500)
+    -> span(span.name = "db.query" and span.duration_ms > 100)
   }
 ```
 
@@ -293,13 +304,13 @@ After matching, aggregate the results:
 ```lmql
 from spans()
 | where span.start_time > ago(24h)
-| to traces
+| toTraces
 | match {
-    span(name = "checkout.complete")
+    span(span.name = "checkout.complete")
   }
 | summarize
-    count() as checkouts,
-    p95(trace.duration_ms) as p95_latency
+    checkouts = count(),
+    p95_latency = p95(trace.duration_ms)
   by trace.root_service
 ```
 
@@ -308,10 +319,12 @@ from spans()
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| to traces
+| toTraces
 | match {
-    start: span(name = "workflow.start")
-    and not span(name = "workflow.complete") within 5m
+    start: span(span.name = "workflow.start")
+  }
+| match {
+    not span(span.name = "workflow.complete")
   }
 | select
     trace.trace_id,
@@ -324,21 +337,23 @@ from spans()
 
 ### Filter Before Trace Conversion
 
-Apply `where` clauses on spans before `to traces`:
+Apply `where` clauses on spans before `toTraces`:
 
 ```lmql
--- Good: filter spans first
+# Good: filter spans first
 from spans()
 | where span.start_time > ago(1h)
 | where span.resource.service_name = "api"
-| to traces
-| match { ... }
+| toTraces
+| match { span(span.name = "db.query") }
+```
 
--- Less efficient: broader initial scan
+```lmql
+# Less efficient: broader initial scan
 from spans()
 | where span.start_time > ago(24h)
-| to traces
-| match { ... }
+| toTraces
+| match { span(span.name = "db.query") }
 ```
 
 ### Use Time Constraints
@@ -346,14 +361,20 @@ from spans()
 The `within` clause helps prune the search space:
 
 ```lmql
--- More efficient with timing constraint
+# More efficient with timing constraint
+from spans()
+| toTraces
 | match {
-    span(name = "a") -> span(name = "b") within 5s
+    span(span.name = "a") -> span(span.name = "b") within 5s
   }
+```
 
--- Less efficient without
+```lmql
+# Less efficient without
+from spans()
+| toTraces
 | match {
-    span(name = "a") -> span(name = "b")
+    span(span.name = "a") -> span(span.name = "b")
   }
 ```
 
@@ -362,27 +383,27 @@ The `within` clause helps prune the search space:
 Complex patterns with many spans are slower. Break them down if needed:
 
 ```lmql
--- Start with simpler patterns to narrow results
+# Start with simpler patterns to narrow results
 from spans()
 | where span.start_time > ago(1h)
-| to traces
-| where trace.has_error = true
+| toTraces
+| where trace.error_count > 0
 | match {
-    span(status = "error")
+    span(span.status matches "^error")
   }
 ```
 
 ### Use EXPLAIN
 
-Check pattern matching plans:
+`EXPLAIN` is not an LMQL stage; check pattern matching plans with the CLI's
+`--explain` flag (or `POST /query/explain`):
 
-```lmql
-explain
-from spans()
-| to traces
+```bash
+lmstore query --explain 'from spans()
+| toTraces
 | match {
-    span(name = "a") -> span(name = "b") within 5s
-  }
+    span(span.name = "a") -> span(span.name = "b") within 5s
+  }'
 ```
 
 ## Next Steps

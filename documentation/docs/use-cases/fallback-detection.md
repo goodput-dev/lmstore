@@ -15,18 +15,18 @@ Detect when GPT-4 failures trigger GPT-3.5 fallbacks:
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 24h
-| to traces by trace_id
+| where span.start_time >= now() - 24h
+| toTraces
 | match {
-    primary: span(name = "llm.completion"
-                  and attributes.model = "gpt-4"
-                  and status = "error")
-    -> fallback: span(name = "llm.completion"
-                      and attributes.model = "gpt-3.5-turbo")
+    primary: span(span.name = "llm.completion"
+                  and span.attributes.model = "gpt-4"
+                  and span.status matches "^error")
+    -> fallback: span(span.name = "llm.completion"
+                      and span.attributes.model = "gpt-3.5-turbo")
     within 10s
   }
 | select
-    trace_id,
+    trace.trace_id,
     primary.attributes.error_type as failure_reason,
     fallback.duration_ms as fallback_latency,
     fallback.attributes.completion_tokens as fallback_tokens
@@ -40,16 +40,16 @@ Understand why fallbacks happen:
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 7d
-| to traces by trace_id
+| where span.start_time >= now() - 7d
+| toTraces
 | match {
-    primary: span(name = "llm.completion" and status = "error")
-    -> fallback: span(name = "llm.completion" and status = "ok")
+    primary: span(span.name = "llm.completion" and span.status matches "^error")
+    -> fallback: span(span.name = "llm.completion" and not (span.status matches "^error"))
     within 30s
   }
 | summarize
-    count(*) as fallback_count,
-    avg(fallback.duration_ms) as avg_fallback_latency
+    fallback_count = count(*),
+    avg_fallback_latency = avg(fallback.duration_ms)
   by primary.attributes.model, primary.attributes.error_type
 | sort fallback_count desc
 ```
@@ -62,21 +62,16 @@ Calculate how much fallbacks cost you:
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 7d
+| where span.start_time >= now() - 7d
 | where span.name = "llm.completion"
 | summarize
-    sum(span.attributes.cost_usd) as total_cost,
-    sum(case when span.attributes.is_fallback = true
-        then span.attributes.cost_usd else 0 end) as fallback_cost
-  by day(span.ts)
-| select
-    day,
-    total_cost,
-    fallback_cost,
-    100.0 * fallback_cost / total_cost as fallback_cost_percent
+    total_cost = sum(span.attributes.cost_usd),
+    fallback_cost = sum(case when span.attributes.is_fallback = true
+        then span.attributes.cost_usd else 0 end)
+  by day(span.start_time)
 ```
 
-**What this finds:** Daily breakdown of total LLM cost vs. fallback cost. High fallback cost percentage indicates unreliable primary models.
+**What this finds:** Daily breakdown of total LLM cost vs. fallback cost (divide `fallback_cost` by `total_cost` for the fallback cost percentage). High fallback cost percentage indicates unreliable primary models.
 
 ## Query 4: Multi-Tier Fallback Chains
 
@@ -84,21 +79,21 @@ Detect cascading fallbacks (primary -> secondary -> tertiary):
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 24h
-| to traces by trace_id
+| where span.start_time >= now() - 24h
+| toTraces
 | match {
-    tier1: span(name = "llm.completion"
-                and attributes.model in ("gpt-4", "claude-3-opus")
-                and status = "error")
-    -> tier2: span(name = "llm.completion"
-                   and attributes.model in ("gpt-3.5-turbo", "claude-3-sonnet")
-                   and status = "error")
+    tier1: span(span.name = "llm.completion"
+                and span.attributes.model in ("gpt-4", "claude-3-opus")
+                and span.status matches "^error")
+    -> tier2: span(span.name = "llm.completion"
+                   and span.attributes.model in ("gpt-3.5-turbo", "claude-3-sonnet")
+                   and span.status matches "^error")
     within 20s
-    -> tier3: span(name = "llm.completion" and status = "ok")
+    -> tier3: span(span.name = "llm.completion" and not (span.status matches "^error"))
     within 20s
   }
 | select
-    trace_id,
+    trace.trace_id,
     tier1.attributes.model as primary,
     tier2.attributes.model as secondary,
     tier3.attributes.model as final,
@@ -114,12 +109,12 @@ Compare latency of primary vs. fallback completions:
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 24h
+| where span.start_time >= now() - 24h
 | where span.name = "llm.completion"
 | summarize
-    p50(span.duration_ms) as p50_latency,
-    p95(span.duration_ms) as p95_latency,
-    count(*) as calls
+    p50_latency = p50(span.duration_ms),
+    p95_latency = p95(span.duration_ms),
+    calls = count(*)
   by span.attributes.model, span.attributes.is_fallback
 | sort span.attributes.model, span.attributes.is_fallback
 ```
@@ -132,15 +127,15 @@ Identify if fallbacks correlate with time (e.g., peak hours):
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 7d
+| where span.start_time >= now() - 7d
 | where span.name = "llm.completion"
 | summarize
-    count(*) as total,
-    count(case when span.attributes.is_fallback = true then 1 end) as fallbacks,
-    100.0 * count(case when span.attributes.is_fallback = true then 1 end) / count(*) as fallback_rate
-  by hour_of_day(span.ts)
-| sort hour_of_day
+    total = count(*),
+    fallbacks = count(case when span.attributes.is_fallback = true then 1 end)
+  by hour(span.start_time)
 ```
+
+The fallback rate per hour of day is `fallbacks / total`.
 
 ## Monitoring Aggregations
 
@@ -148,52 +143,45 @@ from spans(project = "agent-prod")
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 30d
+| where span.start_time >= now() - 30d
 | where span.name = "llm.completion"
 | summarize
-    count(*) as total_completions,
-    count(case when span.attributes.is_fallback = true then 1 end) as fallbacks,
-    sum(span.attributes.cost_usd) as total_cost,
-    sum(case when span.attributes.is_fallback = true
-        then span.attributes.cost_usd else 0 end) as fallback_cost
-  by day(span.ts)
-| select
-    day,
-    total_completions,
-    fallbacks,
-    100.0 * fallbacks / total_completions as fallback_rate,
-    fallback_cost
-| sort day desc
+    total_completions = count(*),
+    fallbacks = count(case when span.attributes.is_fallback = true then 1 end),
+    total_cost = sum(span.attributes.cost_usd),
+    fallback_cost = sum(case when span.attributes.is_fallback = true
+        then span.attributes.cost_usd else 0 end)
+  by day(span.start_time)
 ```
 
 ### Fallback by Model Pair
 
 ```lmql
 from spans(project = "agent-prod")
-| where span.ts >= now() - 7d
-| to traces by trace_id
+| where span.start_time >= now() - 7d
+| toTraces
 | match {
-    primary: span(name = "llm.completion" and status = "error")
-    -> fallback: span(name = "llm.completion" and status = "ok")
+    primary: span(span.name = "llm.completion" and span.status matches "^error")
+    -> fallback: span(span.name = "llm.completion" and not (span.status matches "^error"))
     within 30s
   }
 | summarize
-    count(*) as transitions,
-    avg(fallback.duration_ms) as avg_latency
-  by primary.attributes.model as from_model, fallback.attributes.model as to_model
+    transitions = count(*),
+    avg_latency = avg(fallback.duration_ms)
+  by primary.attributes.model, fallback.attributes.model
 | sort transitions desc
 ```
 
 ## Streaming Alert: Excessive Fallbacks
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
 | where span.name = "llm.completion"
-| window tumble(5m) on span.ts
+| window tumble(5m) on span.start_time
 | summarize
-    count(*) as total,
-    count(case when span.attributes.is_fallback = true then 1 end) as fallbacks
+    total = count(*),
+    fallbacks = count(case when span.attributes.is_fallback = true then 1 end)
 | where fallbacks > 20 and (100.0 * fallbacks / total) > 25
 ```
 
