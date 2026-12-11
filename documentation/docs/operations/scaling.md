@@ -86,7 +86,7 @@ Recommendations:    2
      export LMQL_STORAGE_BACKEND=s3
      export LMQL_S3_BUCKET=your-bucket
      export LMQL_S3_REGION=us-east-1
-     lmstore-server --config config.toml
+     lmstore server --config config.toml
 ```
 
 ## Stage Transitions
@@ -106,16 +106,14 @@ Steps:
 ```bash
 # Update config
 cat >> config.toml << EOF
-[storage]
-backend = "s3"
-
-[storage.s3]
+[storage.backend]
+type = "S3"
 bucket = "lmql-data"
 region = "us-east-1"
 EOF
 
 # Restart
-lmstore-server --config config.toml
+lmstore server --config config.toml
 ```
 
 ### Stage 1 → Stage 2 (Add Workers)
@@ -131,32 +129,38 @@ Steps:
 3. Add ingest and query workers
 
 ```bash
+# Shared settings (plus S3 storage: LMQL_STORAGE_BACKEND=s3, LMQL_S3_BUCKET, ...)
+export LMQL_DISTRIBUTED_ENABLED=true
+export LMQL_DISTRIBUTED_REDIS_URL=redis://redis:6379
+
 # Start coordinator
-lmstore-server --mode full --distributed --redis-url redis://redis:6379
+LMQL_DISTRIBUTED_NODE_MODE=full lmstore server
 
 # Add ingest workers
-lmstore-server --mode ingest-only --distributed --redis-url redis://redis:6379
+LMQL_DISTRIBUTED_NODE_MODE=ingest_only lmstore server
 
 # Add query workers
-lmstore-server --mode query-only --distributed --redis-url redis://redis:6379
+LMQL_DISTRIBUTED_NODE_MODE=query_only lmstore server
 ```
 
 ### Adding Workers
 
 **Add Ingest Worker:**
 ```bash
-lmstore-server --mode ingest-only \
-  --distributed \
-  --redis-url redis://redis:6379 \
-  --s3-bucket lmql-data
+LMQL_DISTRIBUTED_ENABLED=true \
+LMQL_DISTRIBUTED_NODE_MODE=ingest_only \
+LMQL_DISTRIBUTED_REDIS_URL=redis://redis:6379 \
+LMQL_STORAGE_BACKEND=s3 LMQL_S3_BUCKET=lmql-data \
+  lmstore server
 ```
 
 **Add Query Worker:**
 ```bash
-lmstore-server --mode query-only \
-  --distributed \
-  --redis-url redis://redis:6379 \
-  --s3-bucket lmql-data
+LMQL_DISTRIBUTED_ENABLED=true \
+LMQL_DISTRIBUTED_NODE_MODE=query_only \
+LMQL_DISTRIBUTED_REDIS_URL=redis://redis:6379 \
+LMQL_STORAGE_BACKEND=s3 LMQL_S3_BUCKET=lmql-data \
+  lmstore server
 ```
 
 ### Removing Workers

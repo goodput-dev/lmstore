@@ -34,7 +34,7 @@
 ┌────────────────────────────────────────────┐
 │                LMStore                      │
 │  • Parse and optimize LMQL queries          │
-│  • OTLP ingestion (gRPC/HTTP)               │
+│  • OTLP ingestion (gRPC)                    │
 │  • Storage (bf-tree, S3, WAL)               │
 │  • Execute and return results               │
 └────────────────────────────────────────────┘
@@ -53,17 +53,31 @@ cargo build --release
 ### 2. Start LMStore
 
 ```bash
-./target/release/lmstore server
+./target/release/lmstore server --api-key dev-secret
 ```
 
 LMStore exposes:
-- **HTTP API** on port 8080
+- **HTTP API** on port 8080 (`/query`, `/query/explain`, `/health`, `/status`, `/metrics`, `/admin/...`)
 - **OTLP gRPC** on port 4317
-- **OTLP HTTP** on port 4318
+- **Prometheus metrics** on port 9090
+
+Data is stored in `~/.lmql/data` (`--data-dir` to change). Configure with a
+TOML file (`--config`, see [`config/example.toml`](config/example.toml)) or
+`LMQL_*` environment variables; see `lmstore server --help` and the
+[configuration guide](documentation/docs/getting-started/configuration.md).
+OTLP/HTTP (port 4318) is not implemented yet: export over gRPC.
+
+Or with Docker:
+
+```bash
+docker build -t lmstore .
+docker run --rm -p 8080:8080 -p 4317:4317 -p 9090:9090 \
+  -e LMQL_AUTH_API_KEYS=dev-secret lmstore
+```
 
 ### 3. Send traces
 
-Point your OpenTelemetry collector to LMStore:
+Point your OpenTelemetry SDK or collector at LMStore over OTLP gRPC:
 
 ```yaml
 # otel-collector-config.yaml
@@ -79,9 +93,25 @@ service:
       exporters: [otlp]
 ```
 
+Or send a test trace (Linux; elsewhere drop `--network host` and use `host.docker.internal:4317`):
+
+```bash
+docker run --rm --network host \
+  ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:latest \
+  traces --otlp-insecure --otlp-endpoint localhost:4317 --traces 1 --service quickstart-demo
+```
+
+Spans are queryable once written to a segment (every 10s by default).
+
 ### 4. Query your data
 
 ```bash
+curl -X POST http://localhost:8080/query \
+  -H "Authorization: Bearer dev-secret" \
+  -H "Content-Type: application/json" \
+  -d '{"query": "from spans() | where span.start_time > ago(1h) | limit 10"}'
+
+# or read the local data directory directly
 ./target/release/lmstore query "from spans() | where span.start_time > ago(1h) | limit 10"
 ```
 
@@ -92,7 +122,7 @@ service:
 - **Full-text + Sequence combo** — Combine text search with ordering constraints (unique to LMStore's LMQL)
 - **Trace-native semantics** — First-class support for parent/child relationships and structural patterns
 - **Typed stream shapes** — Explicit `SpanStream`, `TraceStream`, and `TableStream` transitions
-- **OpenTelemetry native** — OTLP gRPC and HTTP ingestion with semantic convention support
+- **OpenTelemetry native** — OTLP gRPC ingestion with semantic convention support (OTLP/HTTP planned)
 
 ## Why LMStore?
 

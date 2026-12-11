@@ -1,6 +1,6 @@
 # CLI Reference
 
-The `lmql` command-line tool provides commands for running LMQL queries and managing the LMStore server.
+The `lmstore` command-line tool provides commands for running LMQL queries and managing the LMStore server.
 
 ## Command Categories
 
@@ -22,7 +22,8 @@ cargo build --release
 
 ### lmstore server
 
-Start the LMStore server.
+Start the LMStore server: HTTP query API, OTLP gRPC ingest and Prometheus
+metrics. Stops gracefully on SIGINT/SIGTERM.
 
 ```bash
 lmstore server [OPTIONS]
@@ -32,23 +33,29 @@ lmstore server [OPTIONS]
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `--http-port <PORT>` | HTTP API port | `8080` |
-| `--otlp-grpc-port <PORT>` | OTLP gRPC port | `4317` |
-| `--otlp-http-port <PORT>` | OTLP HTTP port | `4318` |
-| `--data-dir <PATH>` | Data directory | `./data` |
-| `-v, --verbose` | Enable verbose logging | - |
+| `-c, --config <FILE>` | Config file (TOML, or JSON); env `LMQL_CONFIG` | - |
+| `-d, --data-dir <PATH>` | Data directory (WAL, indexes, local segments) | `~/.lmql/data` |
+| `--http-address <ADDR>` | HTTP API listen address | `0.0.0.0:8080` |
+| `--otlp-address <ADDR>` | OTLP gRPC listen address | `0.0.0.0:4317` |
+| `--metrics-address <ADDR>` | Prometheus metrics listen address (`""` disables) | `0.0.0.0:9090` |
+| `--api-key <KEY>` | Accepted API key (repeatable) | - |
+| `--no-auth` | Disable HTTP API authentication (development only) | - |
+
+Flags override `LMQL_*` environment variables, which override the config
+file; see [Configuration](../reference/configuration.md). Logging follows
+`RUST_LOG` (default `info`). OTLP/HTTP (port 4318) is not implemented.
 
 **Examples**
 
 ```bash
-# Start with defaults
-lmstore server
+# Start with defaults and one API key
+lmstore server --api-key dev-secret
 
-# Custom ports
-lmstore server --http-port 9000 --otlp-grpc-port 4320
+# Custom addresses
+lmstore server --http-address 0.0.0.0:9000 --otlp-address 0.0.0.0:4320 --api-key dev-secret
 
-# With verbose logging
-lmstore server -v
+# From a config file, with debug logging
+RUST_LOG=debug lmstore server --config config/example.toml
 ```
 
 ### lmstore query

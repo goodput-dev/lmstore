@@ -131,6 +131,7 @@ export LMQL_DISTRIBUTED_ENABLED=true
 export LMQL_DISTRIBUTED_REDIS_URL=redis://redis:6379
 
 # S3 storage (required)
+export LMQL_STORAGE_BACKEND=s3
 export LMQL_S3_ENDPOINT=https://s3.amazonaws.com
 export LMQL_S3_BUCKET=lmql-traces
 export LMQL_S3_REGION=us-west-2
@@ -143,14 +144,14 @@ export LMQL_DISTRIBUTED_NODE_MODE=full  # or ingest_only, query_only
 
 ```bash
 # WAL flush interval (lower = faster visibility, higher = better throughput)
-export LMQL_DISTRIBUTED_WAL_FLUSH_INTERVAL_MS=100
+export LMQL_DISTRIBUTED_WAL_FLUSH_INTERVAL=100ms
 
 # Hot window (how long spans stay in hot WAL before compaction)
-export LMQL_DISTRIBUTED_HOT_WINDOW_SECS=30
+export LMQL_DISTRIBUTED_HOT_WINDOW=30s
 
 # Enable/disable compaction
 export LMQL_DISTRIBUTED_COMPACTION_ENABLED=true
-export LMQL_DISTRIBUTED_COMPACTION_INTERVAL_SECS=10
+export LMQL_DISTRIBUTED_COMPACTION_INTERVAL=10s
 ```
 
 ## Deployment Patterns
@@ -167,7 +168,8 @@ docker run -d --name redis -p 6379:6379 redis:7-alpine
 docker run -d --name minio -p 9000:9000 \
   -e MINIO_ROOT_USER=minioadmin \
   -e MINIO_ROOT_PASSWORD=minioadmin \
-  minio/minio server /data
+  -e MINIO_DEFAULT_BUCKETS=lmql \
+  bitnamilegacy/minio:2025.7.23-debian-12-r5
 
 # Start LMQL in full mode
 export LMQL_DISTRIBUTED_ENABLED=true
@@ -176,7 +178,7 @@ export LMQL_S3_ENDPOINT=http://localhost:9000
 export LMQL_S3_BUCKET=lmql
 export LMQL_S3_ACCESS_KEY=minioadmin
 export LMQL_S3_SECRET_KEY=minioadmin
-export LMQL_S3_ALLOW_HTTP=true
+export LMQL_STORAGE_BACKEND=s3
 lmstore server
 ```
 

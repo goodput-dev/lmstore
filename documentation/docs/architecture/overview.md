@@ -16,7 +16,7 @@ LMStore implements the LMQL query engine and provides all the infrastructure for
 ```
                     ┌─────────────────────────────────────┐
                     │         OTLP Collectors             │
-                    │   (gRPC :4317 / HTTP :4318)         │
+                    │   (OTLP gRPC :4317)                 │
                     └─────────────────┬───────────────────┘
                                       │
                     ┌─────────────────▼───────────────────┐
@@ -55,7 +55,7 @@ LMStore implements the LMQL query engine and provides all the infrastructure for
 Receives telemetry data via OTLP protocol:
 
 - **OTLP/gRPC** (port 4317): High-performance binary protocol
-- **OTLP/HTTP** (port 4318): JSON-based protocol for compatibility
+- **OTLP/HTTP** (port 4318): planned, not implemented yet
 
 The ingest tier:
 - Validates trace IDs and span IDs
