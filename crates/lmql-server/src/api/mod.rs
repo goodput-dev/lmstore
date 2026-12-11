@@ -9,6 +9,7 @@ pub mod health;
 pub mod otlp_http;
 pub mod query;
 pub mod storage;
+pub mod ui;
 
 use axum::{
     routing::{get, post},
@@ -71,6 +72,8 @@ pub fn router_with_auth(
         .with_state(state)
         // Accounts: login, orgs, projects, keys
         .merge(accounts::accounts_router(accounts))
+        // Web UI at /ui/
+        .merge(ui::ui_router())
         // Add middleware layers (order matters: auth first, then rate limit)
         .layer(RateLimitLayer::new(rate_limit_config))
         .layer(axum::middleware::from_fn_with_state(

@@ -13,7 +13,7 @@
 //!
 //! With authentication disabled every request is [`Principal::Open`].
 //! Requests to public paths (`auth.public_paths`, the login endpoints and
-//! the UI's static files) go through without credentials.
+//! the UI's static files under `/ui/`) go through without credentials.
 
 use axum::{
     body::Body,
@@ -219,6 +219,7 @@ impl Authenticator {
             .iter()
             .any(|p| !p.is_empty() && path.starts_with(p.as_str()))
             || BUILTIN_PUBLIC.iter().any(|p| path.starts_with(p))
+            || crate::api::ui::is_ui_path(path)
     }
 
     fn resolve(&self, headers: &HeaderMap) -> Result<Principal, Failure> {

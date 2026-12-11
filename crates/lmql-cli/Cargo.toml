@@ -12,6 +12,10 @@ homepage.workspace = true
 name = "lmstore"
 path = "src/main.rs"
 
+[features]
+# Embed the web UI in `lmstore server` (build ui/ first: npm --prefix ui ci && npm --prefix ui run build)
+ui = ["lmql-server/ui"]
+
 [dependencies]
 lmql-core = { workspace = true }
 lmql-storage = { workspace = true }

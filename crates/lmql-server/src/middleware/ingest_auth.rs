@@ -140,13 +140,6 @@ impl IngestAuth {
                 }
             })
             .collect();
-        if config.enabled && project_keys.is_empty() && admin_keys.is_empty() {
-            warn!(
-                "Authentication is enabled but no ingest or API keys are configured: \
-                 every OTLP export will be rejected. Configure auth.ingest_keys \
-                 (or --ingest-key PROJECT=KEY), or use --no-auth for local development."
-            );
-        }
         Self {
             inner: Arc::new(Inner {
                 enabled: config.enabled,
@@ -167,6 +160,23 @@ impl IngestAuth {
                 project_keys: inner.project_keys.clone(),
                 admin_keys: inner.admin_keys.clone(),
             }),
+        }
+    }
+
+    /// Warn at startup when authentication is on but no key could ever be
+    /// accepted: none configured and no identity store to create them in.
+    pub fn warn_if_unusable(&self) {
+        let inner = &self.inner;
+        if inner.enabled
+            && inner.store.is_none()
+            && inner.project_keys.is_empty()
+            && inner.admin_keys.is_empty()
+        {
+            warn!(
+                "Authentication is enabled but no ingest or API keys are configured: \
+                 every OTLP export will be rejected. Configure auth.ingest_keys \
+                 (or --ingest-key PROJECT=KEY), or use --no-auth for local development."
+            );
         }
     }
 
