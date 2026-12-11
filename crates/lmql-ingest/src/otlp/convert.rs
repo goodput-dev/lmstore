@@ -195,6 +195,10 @@ fn convert_any_value(value: &otlp_common::AnyValue) -> Option<AttributeValue> {
         Some(Value::BoolValue(b)) => Some(AttributeValue::Bool(*b)),
         Some(Value::ArrayValue(arr)) => convert_array_value(arr),
         Some(Value::KvlistValue(_)) => None, // Nested maps not supported
+        // StringValueStrindex references the ProfilesDictionary string_table,
+        // which is exclusive to the Profiling signal. Per the OTLP spec,
+        // non-Profiling receivers must process as if the value were absent.
+        Some(Value::StringValueStrindex(_)) => None,
         Some(Value::BytesValue(b)) => {
             // Convert bytes to hex string
             Some(AttributeValue::String(hex::encode(b)))
@@ -423,18 +427,21 @@ mod tests {
         let attrs = vec![
             otlp_common::KeyValue {
                 key: "string_key".to_string(),
+                key_strindex: 0,
                 value: Some(otlp_common::AnyValue {
                     value: Some(Value::StringValue("test".to_string())),
                 }),
             },
             otlp_common::KeyValue {
                 key: "int_key".to_string(),
+                key_strindex: 0,
                 value: Some(otlp_common::AnyValue {
                     value: Some(Value::IntValue(42)),
                 }),
             },
             otlp_common::KeyValue {
                 key: "bool_key".to_string(),
+                key_strindex: 0,
                 value: Some(otlp_common::AnyValue {
                     value: Some(Value::BoolValue(true)),
                 }),
