@@ -6,8 +6,10 @@
 # =============================================================================
 FROM rust:1.95-bookworm AS builder
 
-# Install build dependencies
+# Install build dependencies (libclang: bindgen in vortex's custom-labels)
 RUN apt-get update && apt-get install -y \
+    clang \
+    libclang-dev \
     cmake \
     protobuf-compiler \
     libssl-dev \
