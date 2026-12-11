@@ -7,12 +7,13 @@ LMQL streaming mode enables real-time pattern detection and alerting on trace da
 Streaming mode uses windowed aggregations to continuously evaluate conditions:
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "my-project")
-| window tumble(5m) on span.ts
-| summarize count(*) as errors
+| where span.status matches "^error"
+| window tumble(5m) on span.start_time
+| summarize errors = count(*)
   by span.resource.service_name
-| where errors > threshold
+| where errors > 20  # alert threshold
 ```
 
 ## Window Types
@@ -22,7 +23,8 @@ from spans(project = "my-project")
 Non-overlapping, fixed-size windows:
 
 ```lmql
-| window tumble(5m) on span.ts
+from spans()
+| window tumble(5m) on span.start_time
 ```
 
 Evaluates every 5 minutes with no overlap.
@@ -32,7 +34,8 @@ Evaluates every 5 minutes with no overlap.
 Overlapping windows for smoother detection:
 
 ```lmql
-| window hop(5m, 1m) on span.ts
+from spans()
+| window hop(5m, 1m) on span.start_time
 ```
 
 5-minute windows evaluated every 1 minute.
@@ -42,12 +45,12 @@ Overlapping windows for smoother detection:
 Alert when error rate exceeds threshold:
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
-| window tumble(1m) on span.ts
+| window tumble(1m) on span.start_time
 | summarize
-    count(*) as total,
-    count(case when span.status = "error" then 1 end) as errors
+    total = count(*),
+    errors = count(case when span.status matches "^error" then 1 end)
   by span.resource.service_name
 | where errors > 10 and (100.0 * errors / total) > 5
 ```
@@ -59,13 +62,13 @@ from spans(project = "agent-prod")
 Alert when p95 latency exceeds acceptable threshold:
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
 | where span.name = "llm.completion"
-| window hop(5m, 1m) on span.ts
+| window hop(5m, 1m) on span.start_time
 | summarize
-    p95(span.duration_ms) as p95_latency,
-    count(*) as sample_count
+    p95_latency = p95(span.duration_ms),
+    sample_count = count(*)
   by span.attributes.model
 | where p95_latency > 10000 and sample_count > 100
 ```
@@ -77,13 +80,13 @@ from spans(project = "agent-prod")
 Alert when fallback rate is too high:
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
 | where span.name = "llm.completion"
-| window tumble(5m) on span.ts
+| window tumble(5m) on span.start_time
 | summarize
-    count(*) as total,
-    count(case when span.attributes.is_fallback = true then 1 end) as fallbacks
+    total = count(*),
+    fallbacks = count(case when span.attributes.is_fallback = true then 1 end)
 | where fallbacks > 20 and (100.0 * fallbacks / total) > 25
 ```
 
@@ -94,11 +97,11 @@ from spans(project = "agent-prod")
 Alert when a specific tool starts failing frequently:
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
-| where span.name = "tool.call" and span.status = "error"
-| window tumble(1m) on span.ts
-| summarize count(*) as failures
+| where span.name = "tool.call" and span.status matches "^error"
+| window tumble(1m) on span.start_time
+| summarize failures = count(*)
   by span.attributes.tool
 | where failures > 10
 ```
@@ -110,13 +113,13 @@ from spans(project = "agent-prod")
 Alert on unusual token consumption:
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
 | where span.name = "llm.completion"
-| window tumble(5m) on span.ts
+| window tumble(5m) on span.start_time
 | summarize
-    count(*) as total,
-    count(case when span.attributes.completion_tokens > 3000 then 1 end) as high_token
+    total = count(*),
+    high_token = count(case when span.attributes.completion_tokens > 3000 then 1 end)
   by span.attributes.model
 | where high_token > 5
 ```
@@ -128,13 +131,13 @@ from spans(project = "agent-prod")
 Alert when models return empty responses:
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
 | where span.name = "llm.completion"
-| window tumble(5m) on span.ts
+| window tumble(5m) on span.start_time
 | summarize
-    count(*) as total,
-    count(case when span.attributes.completion_tokens = 0 then 1 end) as empty
+    total = count(*),
+    empty = count(case when span.attributes.completion_tokens = 0 then 1 end)
   by span.attributes.model
 | where empty > 3 and (100.0 * empty / total) > 5
 ```
@@ -146,13 +149,13 @@ from spans(project = "agent-prod")
 Alert when evaluation scores drop:
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
 | where span.name = "evaluation.score"
-| window tumble(15m) on span.ts
+| window tumble(15m) on span.start_time
 | summarize
-    avg(span.attributes.score) as avg_score,
-    count(*) as evaluations
+    avg_score = avg(span.attributes.score),
+    evaluations = count(*)
   by span.attributes.evaluator
 | where avg_score < 0.6 and evaluations > 20
 ```
@@ -164,16 +167,18 @@ from spans(project = "agent-prod")
 Alert when overall request latency increases:
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
-| to traces by trace_id
-| window tumble(5m) on span.ts
+| window tumble(5m) on span.start_time
+| toTraces
 | summarize
-    p95(trace:duration) as p95_duration,
-    count(*) as traces
+    p95_duration = p95(trace.duration_ms),
+    trace_count = count(*)
   by trace.root_service
-| where p95_duration > 30000 and traces > 50
+| where p95_duration > 30000 and trace_count > 50
 ```
+
+The window is applied to spans before `toTraces`; `window` is not allowed on trace rows.
 
 **Triggers when:** p95 trace duration exceeds 30 seconds.
 
@@ -182,13 +187,13 @@ from spans(project = "agent-prod")
 Alert when traffic drops unexpectedly (potential outage upstream):
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
 | where span.parent_id is null
-| window tumble(5m) on span.ts
-| summarize count(*) as requests
+| window tumble(5m) on span.start_time
+| summarize requests = count(*)
   by span.resource.service_name
-| where requests < 10  -- Expect at least 10 requests per 5 minutes
+| where requests < 10  # Expect at least 10 requests per 5 minutes
 ```
 
 **Triggers when:** Traffic drops below expected baseline.
@@ -198,11 +203,11 @@ from spans(project = "agent-prod")
 Alert when excessive retries indicate degraded service:
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
 | where span.attributes.is_retry = true
-| window tumble(5m) on span.ts
-| summarize count(*) as retries
+| window tumble(5m) on span.start_time
+| summarize retries = count(*)
   by span.name
 | where retries > 50
 ```
@@ -214,15 +219,15 @@ from spans(project = "agent-prod")
 Combine multiple conditions for precise alerting:
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
 | where span.name = "llm.completion"
-| window tumble(5m) on span.ts
+| window tumble(5m) on span.start_time
 | summarize
-    count(*) as total,
-    count(case when span.status = "error" then 1 end) as errors,
-    count(case when span.attributes.is_fallback = true then 1 end) as fallbacks,
-    p95(span.duration_ms) as p95_latency
+    total = count(*),
+    errors = count(case when span.status matches "^error" then 1 end),
+    fallbacks = count(case when span.attributes.is_fallback = true then 1 end),
+    p95_latency = p95(span.duration_ms)
   by span.attributes.model
 | where
     (errors > 5 and (100.0 * errors / total) > 10)
@@ -239,25 +244,27 @@ from spans(project = "agent-prod")
 Define different thresholds for different severities:
 
 ```lmql
--- Critical: Immediate attention needed
-mode streaming
+# Critical: Immediate attention needed
+streaming
 from spans(project = "agent-prod")
-| window tumble(1m) on span.ts
+| window tumble(1m) on span.start_time
 | summarize
-    count(case when span.status = "error" then 1 end) as errors
+    errors = count(case when span.status matches "^error" then 1 end)
   by span.resource.service_name
 | where errors > 50
--- Label: severity=critical
+# Label: severity=critical
+```
 
--- Warning: Investigate soon
-mode streaming
+```lmql
+# Warning: Investigate soon
+streaming
 from spans(project = "agent-prod")
-| window tumble(5m) on span.ts
+| window tumble(5m) on span.start_time
 | summarize
-    count(case when span.status = "error" then 1 end) as errors
+    errors = count(case when span.status matches "^error" then 1 end)
   by span.resource.service_name
 | where errors > 20
--- Label: severity=warning
+# Label: severity=warning
 ```
 
 ### Service-Specific Thresholds
@@ -265,13 +272,13 @@ from spans(project = "agent-prod")
 Different services may have different baselines:
 
 ```lmql
-mode streaming
+streaming
 from spans(project = "agent-prod")
 | where span.name = "llm.completion"
-| window tumble(5m) on span.ts
+| window tumble(5m) on span.start_time
 | summarize
-    p95(span.duration_ms) as p95_latency,
-    count(*) as calls
+    p95_latency = p95(span.duration_ms),
+    calls = count(*)
   by span.attributes.model
 | where
     (span.attributes.model = "gpt-4" and p95_latency > 15000)
@@ -294,13 +301,24 @@ from spans(project = "agent-prod")
 Always include sample size requirements to avoid false positives:
 
 ```lmql
-| where errors > 5 and total > 100  -- At least 100 samples
+streaming
+from spans()
+| window tumble(5m) on span.start_time
+| summarize
+    total = count(*),
+    errors = count(case when span.status matches "^error" then 1 end)
+  by span.resource.service_name
+| where errors > 5 and total > 100  # At least 100 samples
 ```
 
 ### 3. Use Hopping Windows for Faster Detection
 
 ```lmql
-| window hop(5m, 1m)  -- Check every minute
+streaming
+from spans()
+| window hop(5m, 1m) on span.start_time  # 5m window, re-evaluated every minute
+| summarize errors = count(case when span.status matches "^error" then 1 end)
+  by span.resource.service_name
 ```
 
 ### 4. Group by Relevant Dimensions
@@ -308,17 +326,20 @@ Always include sample size requirements to avoid false positives:
 Alert on specific services, models, or tools rather than globally:
 
 ```lmql
-| summarize ... by span.attributes.model, span.resource.service_name
+streaming
+from spans()
+| window tumble(5m) on span.start_time
+| summarize p95_latency = p95(span.duration_ms)
+  by span.attributes.model, span.resource.service_name
 ```
 
 ## Integration
 
-LMQL streaming alerts integrate with:
-
-- **Webhooks**: POST alert payloads to your endpoints
-- **PagerDuty**: Direct integration for on-call routing
-- **Slack**: Channel notifications
-- **Prometheus**: Export metrics for Alertmanager
+LMQL does not ship built-in alert delivery yet: there are no native webhook, PagerDuty,
+Slack, or Alertmanager integrations. To alert today, run these queries from your own
+scheduler or alerting system (via `POST /query` on the server or `lmstore query`) and fire
+a notification when a query returns rows. The server's `/metrics` endpoint exposes
+operational metrics about lmstore itself, not query results.
 
 ## Related Use Cases
 

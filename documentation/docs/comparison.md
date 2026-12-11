@@ -34,7 +34,7 @@ LMQL provides all of this as a first-class language design.
 | Typed stream shapes | Explicit transitions | Implicit | No | No | No |
 | Reusable patterns (`let`) | Yes | No | Views | Saved | Derived |
 | Parent/child predicates | Built-in | Limited | Manual | Limited | Yes |
-| EXPLAIN/PROFILE | Language primitives | No | Yes | No | No |
+| EXPLAIN/PROFILE | Built in (CLI `--explain`/`--profile`, `POST /query/explain`) | No | Yes | No | No |
 
 ### LMStore Engine Features
 
@@ -65,18 +65,22 @@ The difference becomes clear when you compare actual queries.
 
 ### Example: Find Tool Call Retries
 
-**LMQL (4 lines):**
+**LMQL:**
 
 ```lmql
 from spans(project = "agent")
-| to traces by trace_id
+| toTraces
 | match {
-    fail: span(name = "tool.call" and status = "error")
-    -> retry: span(name = "tool.call" and attributes.tool = fail.attributes.tool)
+    fail: span(span.name = "tool.call" and span.attributes.tool = "search" and span.status matches "^error")
+    -> retry: span(span.name = "tool.call" and span.attributes.tool = "search")
     within 60s
   }
-| select trace_id, fail.attributes.tool, fail.attributes.error_type
+| select trace.trace_id, fail.attributes.tool, fail.attributes.error_type
 ```
+
+Referencing an earlier binding inside a later predicate (e.g.
+`span.attributes.tool = fail.attributes.tool`) is not supported yet, so the
+tool is named explicitly; the SQL below instead joins on any matching tool.
 
 **ClickHouse SQL (25+ lines):**
 
@@ -162,13 +166,13 @@ BTQL provides:
 
 BTQL lacks structural pattern matching. Consider finding "tool error followed by model fallback within 30 seconds":
 
-**LMQL (4 lines):**
+**LMQL:**
 ```lmql
 from spans()
-| to traces by trace_id
+| toTraces
 | match {
-    span(name = "tool.call" and status = "error")
-    -> span(name = "llm.completion" and attributes.is_fallback = true)
+    span(span.name = "tool.call" and span.status matches "^error")
+    -> span(span.name = "llm.completion" and span.attributes.is_fallback = true)
     within 30s
   }
 ```
@@ -192,8 +196,8 @@ WHERE ANY_SPAN(name = 'tool.call' AND error IS NOT NULL)
 | **Timing constraints** | `within 30s` | Not supported |
 | **Full-text + Sequence combo** | Yes | Not supported |
 | **Typed stream transitions** | `SpanStream` → `TraceStream` → `TableStream` | Implicit |
-| **Streaming alerts** | `mode streaming` with windows | Not supported |
-| **Query introspection** | `EXPLAIN` / `PROFILE` | Not supported |
+| **Streaming alerts** | `streaming` queries with windows | Not supported |
+| **Query introspection** | `lmstore query --explain` / `--profile`, `POST /query/explain` | Not supported |
 | **Open source** | Yes | No |
 
 #### Killer Queries: What LMQL Can Do That BTQL Cannot
@@ -216,14 +220,17 @@ WHERE ANY_SPAN(name = 'tool.call' AND error IS NOT NULL)
 **LMQL (correct semantics):**
 ```lmql
 from spans(project = "agent")
-| to traces
+| toTraces
 | match {
-    fail: span(name = "tool.call" and status = "error")
-    -> success: span(name = "tool.call" and attributes.tool = fail.attributes.tool and status = "ok")
+    fail: span(span.name = "tool.call" and span.attributes.tool = "search" and span.status matches "^error")
+    -> success: span(span.name = "tool.call" and span.attributes.tool = "search" and span.status = "ok")
     within 60s
   }
-| select trace_id, fail.attributes.tool, fail.timestamp, success.timestamp
+| select trace.trace_id, fail.attributes.tool, fail.start_time, success.start_time
 ```
+
+(The tool is named explicitly because cross-binding references such as
+`fail.attributes.tool` inside a later predicate are not supported yet.)
 
 ##### 2. Cascading Error Detection
 
@@ -240,14 +247,14 @@ WHERE ANY_SPAN(resource.service.name = 'service-a' AND error IS NOT NULL)
 **LMQL (proves causation chain):**
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    cause: span(resource.service.name = "service-a" and status = "error")
-    -> effect: span(resource.service.name = "service-b" and status = "error")
+    cause: span(span.resource.service_name = "service-a" and span.status matches "^error")
+    -> effect: span(span.resource.service_name = "service-b" and span.status matches "^error")
     within 5s
   }
-| select trace_id, cause.name, effect.name,
-    effect.timestamp - cause.timestamp as propagation_delay_ms
+| select trace.trace_id, cause.name, effect.name,
+    effect.start_time - cause.start_time as propagation_delay
 ```
 
 ##### 3. Agent Loop Detection
@@ -265,15 +272,32 @@ HAVING COUNT(*) >= 5
 -- PROBLEM: Counts ALL calls, not CONSECUTIVE calls
 ```
 
-**LMQL (precise loop detection):**
-```lmql
+**LMQL (planned, not supported yet):** repetition quantifiers such as `[5+]`
+and `where` clauses inside `match` are not implemented. The intended form is
+illustrative only and does not parse today:
+
+```text
 from spans(project = "agent")
-| to traces
+| toTraces
 | match {
-    loop: span(name = "tool.call")[5+]
+    loop: span(span.name = "tool.call")[5+]
     where all(loop.attributes.tool = loop[0].attributes.tool)
   }
-| select trace_id, loop[0].attributes.tool as stuck_tool, count(loop) as iterations
+```
+
+Today a fixed-length run can be spelled out as an explicit sequence:
+
+```lmql
+from spans(project = "agent")
+| toTraces
+| match {
+    first: span(span.name = "tool.call" and span.attributes.tool = "search")
+    -> span(span.name = "tool.call" and span.attributes.tool = "search")
+    -> span(span.name = "tool.call" and span.attributes.tool = "search")
+    -> span(span.name = "tool.call" and span.attributes.tool = "search")
+    -> span(span.name = "tool.call" and span.attributes.tool = "search")
+  }
+| select trace.trace_id, first.attributes.tool as stuck_tool
 ```
 
 ##### 4. Full-Text Search + Sequence (LMQL Unique Combo)
@@ -291,14 +315,13 @@ WHERE ANY_SPAN(MATCH(error_message, 'rate limit'))
 **LMQL (full-text + sequence in one query):**
 ```lmql
 from spans(project = "agent")
-| where span.attributes.error_message match "rate limit"
-| to traces
+| toTraces
 | match {
-    rate_limited: span(status = "error")
-    -> fallback: span(name = "llm.completion" and attributes.is_fallback = true)
+    rate_limited: span(span.status matches "^error" and span.attributes.error_message match "rate limit")
+    -> fallback: span(span.name = "llm.completion" and span.attributes.is_fallback = true)
     within 10s
   }
-| summarize count() as rate_limit_fallbacks by rate_limited.resource.service_name
+| select trace.trace_id, rate_limited.resource.service_name, fallback.attributes.model
 ```
 
 **This is the killer feature:** LMQL combines Tantivy-powered full-text search with sequence operators. BTQL has full-text search OR trace filtering, but cannot combine them with ordering constraints.
@@ -350,15 +373,15 @@ from spans(project = "agent")
 
 - **No complex JOINs** for structural patterns - native `match {}` syntax
 - **Typed stream shapes** catch errors early
-- **EXPLAIN/PROFILE as language primitives** for query optimization
+- **Built-in EXPLAIN/PROFILE** (`lmstore query --explain/--profile`, `POST /query/explain`) for query optimization
 - **Trace-aware indexing** optimized for span/trace lookups
 
 **Query complexity comparison:**
 
 | Pattern | LMQL | ClickHouse |
 |---------|------|------------|
-| Sequence detection | `match { a -> b }` | Self-join + window functions |
-| Parent/child | `child of parent` | Recursive CTE or multiple JOINs |
+| Sequence detection | `match { span(...) -> span(...) }` | Self-join + window functions |
+| Parent/child | `match { parent_of(p: span(...), c: span(...)) }` | Recursive CTE or multiple JOINs |
 | Timing constraints | `within 30s` | Manual timestamp arithmetic |
 | Typed results | Compile-time checking | Runtime errors |
 
@@ -435,12 +458,12 @@ Query translation guide:
 | `SELECT ... FROM spans WHERE ...` | `from spans() \| where ...` |
 | `GROUP BY` | `summarize ... by ...` |
 | `ORDER BY ... LIMIT` | `sort ... \| limit ...` |
-| Self-join for sequences | `match { a -> b }` |
-| Window functions for traces | `to traces by trace_id` |
+| Self-join for sequences | `match { span(...) -> span(...) }` |
+| Window functions for traces | `toTraces` |
 
 ### From Datadog/Honeycomb
 
-1. **Configure OTLP export** to send traces to LMQL alongside existing platform
+1. **Configure OTLP export** (OTLP/gRPC on port 4317; OTLP/HTTP on 4318 is not implemented yet) to send traces to LMStore alongside your existing platform
 2. **Use LMQL for deep analysis** while keeping existing platform for dashboards
 3. **Optionally migrate** dashboards to Grafana with LMQL as data source
 

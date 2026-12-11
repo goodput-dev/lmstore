@@ -37,7 +37,7 @@ Filtering spans with selective predicates:
 ```lmql
 from spans()
 | where span.start_time > ago(24h)
-| where span.status = "error"
+| where span.status matches "^error"
 | where span.resource.service_name = "api"
 | limit 100
 ```
@@ -56,16 +56,16 @@ Pattern matching on traces:
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| to traces
+| toTraces
 | match {
-    span(name = "request") -> span(name = "db.query") within 5s
+    span(span.name = "request") -> span(span.name = "db.query") within 5s
   }
 ```
 
 **Target:** p95 < 5s
 
 **Optimization factors:**
-- Filter spans before `to traces` conversion
+- Filter spans before `toTraces` conversion
 - Use `within` clause to limit search space
 - Simpler patterns are faster
 
@@ -77,8 +77,8 @@ Wide-window aggregations:
 from spans()
 | where span.start_time > ago(7d)
 | summarize
-    count() as requests,
-    p95(span.duration_ms) as p95_latency
+    requests = count(),
+    p95_latency = p95(span.duration_ms)
   by span.resource.service_name
 ```
 
@@ -94,11 +94,10 @@ from spans()
 Continuous queries for alerting:
 
 ```lmql
-stream
-from spans()
-| where span.status = "error"
-| window tumbling 1m
-| summarize count() as errors by span.resource.service_name
+streaming from spans()
+| where span.status matches "^error"
+| window tumble(1m) on span.start_time
+| summarize errors = count() by span.resource.service_name
 | where errors > 10
 ```
 
@@ -109,14 +108,14 @@ from spans()
 
 ## Using EXPLAIN
 
-The `EXPLAIN` command shows the query execution plan:
+`EXPLAIN` is not an LMQL stage. Request the query execution plan with the
+CLI's `--explain` flag (or `POST /query/explain`):
 
-```lmql
-explain
-from spans()
+```bash
+lmstore query --explain 'from spans()
 | where span.start_time > ago(1h)
 | where span.resource.service_name = "api"
-| summarize count() by span.name
+| summarize spans_count = count() by span.name'
 ```
 
 **Output includes:**
@@ -130,7 +129,7 @@ from spans()
 
 ```
 Logical Plan:
-  Summarize(count() by span.name)
+  Summarize(spans_count = count() by span.name)
     Filter(span.resource.service_name = "api")
       Filter(span.start_time > ago(1h))
         Scan(spans)
@@ -144,14 +143,14 @@ Physical Plan:
 
 ## Using PROFILE
 
-The `PROFILE` command shows actual execution metrics:
+`PROFILE` is not an LMQL stage either. Run the query with the CLI's
+`--profile` flag to execute it and show actual execution metrics:
 
-```lmql
-profile
-from spans()
+```bash
+lmstore query --profile 'from spans()
 | where span.start_time > ago(1h)
-| where span.status = "error"
-| limit 100
+| where span.status matches "^error"
+| limit 100'
 ```
 
 **Output includes:**
@@ -160,30 +159,34 @@ from spans()
 |--------|-------------|
 | Per-operator time | Time spent in each operator |
 | Rows in/out | Row counts at each stage |
-| Bytes scanned | Data volume read from storage |
-| Remote reads | Object store read operations |
-| Cache hit ratio | Hot cache utilization |
-| Index hit ratio | Index lookup efficiency |
+| Selectivity | Fraction of rows a filter keeps |
+| Segments scanned/skipped | Segments read vs. pruned (by stats or trace index) |
+| Segment hit ratio | Share of scanned segments that produced rows |
 
 ### Interpreting PROFILE Output
 
 ```
-Operator              Rows In    Rows Out    Time      Bytes
-IndexScan             -          50000       120ms     15MB
-  cache_hit_ratio: 0.85
-  index_hit_ratio: 0.95
-Filter(status=error)  50000      1200        5ms       -
-Limit(100)            1200       100         <1ms      -
+Summary:
+  Rows Output:      11
+  Rows Processed:   11
+  Segments Scanned: 1
+  Segments Skipped: 0
+  Execution Time:   227ms
 
-Total: 126ms
-Bytes scanned: 15MB
-Remote reads: 3
+Efficiency:
+  Overall Selectivity: 100.0%
+  Segment Hit Ratio:   100.0%
+
+Operator Breakdown:
+Operator           Rows In   Rows Out  Time (ms) Details
+SpanScan                 0        188     214.83 segments: 1 scanned, 0 skipped (0 by stats, 0 by trace index)
+Filter                 188         11      12.09 selectivity: 5.9%
+Limit                   11         11       0.00 limit: 100
 ```
 
 **Key indicators:**
-- High `cache_hit_ratio` (> 0.8) indicates good caching
-- High `index_hit_ratio` (> 0.9) indicates efficient index use
-- Low bytes scanned relative to time window indicates good filtering
+- Many segments skipped relative to scanned indicates effective time/stats pruning
+- Low filter selectivity close to the scan means most rows read were discarded; narrow the time range or add more selective predicates
 
 ## Optimization Guidelines
 
@@ -192,11 +195,13 @@ Remote reads: 3
 Narrow time windows reduce scan volume:
 
 ```lmql
--- Fast: 1 hour window
+# Fast: 1 hour window
 from spans()
 | where span.start_time > ago(1h)
+```
 
--- Slower: 7 day window (168x more data)
+```lmql
+# Slower: 7 day window (168x more data)
 from spans()
 | where span.start_time > ago(7d)
 ```
@@ -206,12 +211,14 @@ from spans()
 Most selective predicates should come first:
 
 ```lmql
--- Good: time first, then selective predicate
+# Good: time first, then selective predicate
 from spans()
 | where span.start_time > ago(1h)
 | where span.trace_id = "abc123"
+```
 
--- Less optimal: broader predicate first
+```lmql
+# Less optimal: broader predicate first
 from spans()
 | where span.name = "http.request"
 | where span.start_time > ago(1h)
@@ -227,7 +234,7 @@ Use indexed fields when possible:
 - `span.resource.service_name` - Service index (if configured)
 
 ```lmql
--- Uses indexes effectively
+# Uses indexes effectively
 from spans()
 | where span.start_time > ago(1h)
 | where span.trace_id = "abc123"
@@ -237,28 +244,39 @@ from spans()
 
 For `match` queries:
 
-1. Filter spans before `to traces`:
+1. Filter spans before `toTraces`:
 ```lmql
 from spans()
-| where span.start_time > ago(1h)  -- Filter first
-| to traces
-| match { ... }
+| where span.start_time > ago(1h)  # Filter first
+| toTraces
+| match { span(span.name = "db.query") }
 ```
 
 2. Use `within` clauses:
 ```lmql
+from spans()
+| toTraces
 | match {
-    span(name = "a") -> span(name = "b") within 5s  -- Limits search
+    span(span.name = "a") -> span(span.name = "b") within 5s  # Limits search
   }
 ```
 
 3. Keep patterns simple:
 ```lmql
--- Faster: simple sequence
-| match { span(a) -> span(b) }
+# Faster: simple sequence
+from spans()
+| toTraces
+| match { span(span.name = "a") -> span(span.name = "b") }
+```
 
--- Slower: long chain
-| match { span(a) -> span(b) -> span(c) -> span(d) }
+```lmql
+# Slower: long chain
+from spans()
+| toTraces
+| match {
+    span(span.name = "a") -> span(span.name = "b")
+    -> span(span.name = "c") -> span(span.name = "d")
+  }
 ```
 
 ### Aggregation Optimization
@@ -267,26 +285,37 @@ from spans()
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| where span.resource.service_name = "api"  -- Reduce input
-| summarize count() by span.name
+| where span.resource.service_name = "api"  # Reduce input
+| summarize spans_count = count() by span.name
 ```
 
 2. Limit group cardinality:
 ```lmql
--- High cardinality (slow)
-| summarize count() by span.attributes.request_id
+# High cardinality (slow)
+from spans()
+| summarize spans_count = count() by span.attributes.request_id
+```
 
--- Low cardinality (fast)
-| summarize count() by span.resource.service_name
+```lmql
+# Low cardinality (fast)
+from spans()
+| summarize spans_count = count() by span.resource.service_name
 ```
 
 3. Use appropriate percentiles:
 ```lmql
--- Faster
-| summarize count(), avg(span.duration_ms)
+# Faster
+from spans()
+| summarize requests = count(), avg_ms = avg(span.duration_ms)
+```
 
--- Slower (percentile calculation)
-| summarize p50(span.duration_ms), p95(span.duration_ms), p99(span.duration_ms)
+```lmql
+# Slower (percentile calculation)
+from spans()
+| summarize
+    p50_ms = p50(span.duration_ms),
+    p95_ms = p95(span.duration_ms),
+    p99_ms = p99(span.duration_ms)
 ```
 
 ## Capacity Planning

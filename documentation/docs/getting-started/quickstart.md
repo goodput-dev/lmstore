@@ -134,8 +134,9 @@ from spans()
 
 ```lmql
 from spans()
-| where span.duration_ms > 1000
+| where span.start_time > ago(1h)
 | toTraces
+| where trace.duration_ms > 1000
 | select trace.trace_id, trace.duration_ms, trace.span_count
 | sort trace.duration_ms desc
 | limit 20
