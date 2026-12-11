@@ -25,6 +25,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Run the LMStore server: HTTP query API, OTLP gRPC ingest, metrics
+    ///
+    /// Configuration comes from the config file (if any), then `LMQL_*`
+    /// environment variables (`LMQL_<SECTION>_<KEY>`, e.g.
+    /// LMQL_SERVER_HTTP_ADDRESS, LMQL_AUTH_API_KEYS), then these flags.
+    /// Stops gracefully on SIGINT/SIGTERM.
+    Server(ServerArgs),
+
     /// Run a query
     Query {
         /// The LMQL query to execute
@@ -78,6 +86,42 @@ enum Commands {
         #[command(subcommand)]
         command: AdminCommands,
     },
+}
+
+#[derive(clap::Args)]
+struct ServerArgs {
+    /// Config file (TOML, or JSON with a .json extension); see
+    /// config/example.toml
+    #[arg(long, short = 'c', env = "LMQL_CONFIG")]
+    config: Option<PathBuf>,
+
+    /// Data directory for WAL, indexes and local segments (default: the
+    /// config file's storage.data_dir, else LMQL_STORAGE_DATA_DIR, else
+    /// ~/.lmql/data, the directory `lmstore query` reads)
+    #[arg(long, short = 'd')]
+    data_dir: Option<PathBuf>,
+
+    /// HTTP API listen address [default: 0.0.0.0:8080]
+    #[arg(long)]
+    http_address: Option<String>,
+
+    /// OTLP gRPC listen address [default: 0.0.0.0:4317]
+    #[arg(long)]
+    otlp_address: Option<String>,
+
+    /// Separate Prometheus metrics listen address ("" to disable; /metrics
+    /// is also served on the HTTP API) [default: 0.0.0.0:9090]
+    #[arg(long)]
+    metrics_address: Option<String>,
+
+    /// API key accepted by the HTTP API (repeatable; added to
+    /// auth.api_keys / LMQL_AUTH_API_KEYS)
+    #[arg(long = "api-key", value_name = "KEY")]
+    api_keys: Vec<String>,
+
+    /// Disable HTTP API authentication (local development only)
+    #[arg(long, conflicts_with = "api_keys")]
+    no_auth: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -254,6 +298,62 @@ fn default_data_dir() -> PathBuf {
     dirs::home_dir()
         .map(|h| h.join(".lmql").join("data"))
         .unwrap_or_else(|| PathBuf::from("./data"))
+}
+
+/// Build the server configuration (file, then env, then flags) and run the
+/// server until SIGINT/SIGTERM.
+async fn run_server(args: ServerArgs) -> anyhow::Result<()> {
+    let mut config = match &args.config {
+        Some(path) => lmql_server::config_from_file(path)?,
+        None => {
+            let mut config = lmql_core::Config::default();
+            config.storage.data_dir = default_data_dir();
+            config
+        }
+    };
+    let applied = lmql_server::apply_env_overrides(&mut config, std::env::vars())?;
+    if !applied.is_empty() {
+        tracing::info!(variables = ?applied, "Applied environment overrides");
+    }
+
+    if let Some(dir) = args.data_dir {
+        config.storage.data_dir = dir;
+    }
+    if let Some(addr) = args.http_address {
+        config.server.http_address = addr;
+    }
+    if let Some(addr) = args.otlp_address {
+        config.server.otlp_address = addr;
+    }
+    if let Some(addr) = args.metrics_address {
+        config.server.metrics_address = addr;
+    }
+    if !args.api_keys.is_empty() {
+        config.auth.enabled = true;
+        config.auth.api_keys.extend(args.api_keys);
+    }
+    if args.no_auth {
+        config.auth.enabled = false;
+    }
+
+    std::fs::create_dir_all(&config.storage.data_dir).map_err(|e| {
+        anyhow::anyhow!(
+            "cannot create data directory {}: {}",
+            config.storage.data_dir.display(),
+            e
+        )
+    })?;
+
+    let bound = lmql_server::Server::new(config).bind().await?;
+    let addr = |a: Option<std::net::SocketAddr>| a.map_or("-".to_string(), |a| a.to_string());
+    tracing::info!(
+        http = %addr(bound.http_addr()),
+        otlp_grpc = %addr(bound.otlp_addr()),
+        metrics = %addr(bound.metrics_addr()),
+        "LMStore server ready"
+    );
+    bound.run(lmql_server::shutdown_signal()).await?;
+    Ok(())
 }
 
 /// Execute a query against local storage
@@ -1625,14 +1725,21 @@ fn format_bytes(bytes: u64) -> String {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // Initialize tracing
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env())
-        .init();
-
     let cli = Cli::parse();
 
+    // Initialize tracing: RUST_LOG wins; the server logs at info by default.
+    let default_level = if matches!(cli.command, Commands::Server(_)) {
+        "info"
+    } else {
+        "error"
+    };
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+
     match cli.command {
+        Commands::Server(args) => run_server(args).await?,
+
         Commands::Query {
             query,
             data_dir,

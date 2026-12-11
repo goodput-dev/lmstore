@@ -17,6 +17,7 @@ lmql-core = { workspace = true }
 lmql-storage = { workspace = true }
 lmql-index = { workspace = true }
 lmql-query = { workspace = true }
+lmql-server = { workspace = true }
 
 # Async
 tokio = { workspace = true }
@@ -47,5 +48,4 @@ mimalloc = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 bytes = { workspace = true }
-lmql-server = { workspace = true }
 axum = { workspace = true }

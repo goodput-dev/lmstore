@@ -215,7 +215,7 @@ impl RecommendationEngine {
                         priority,
                         commands: vec![
                             "# Add a query worker to distribute query load".to_string(),
-                            "lmql-server --mode query-only --coordinator-url ...".to_string(),
+                            "LMQL_DISTRIBUTED_ENABLED=true LMQL_DISTRIBUTED_NODE_MODE=query_only LMQL_DISTRIBUTED_REDIS_URL=redis://... lmstore server".to_string(),
                         ],
                         impact: format!(
                             "Adding a query worker should reduce P95 latency by ~{:.0}%.",
@@ -237,7 +237,7 @@ impl RecommendationEngine {
                         priority,
                         commands: vec![
                             "# Add an ingest worker to handle incoming spans".to_string(),
-                            "lmql-server --mode ingest-only --coordinator-url ...".to_string(),
+                            "LMQL_DISTRIBUTED_ENABLED=true LMQL_DISTRIBUTED_NODE_MODE=ingest_only LMQL_DISTRIBUTED_REDIS_URL=redis://... lmstore server".to_string(),
                         ],
                         impact: format!(
                             "Adding an ingest worker should reduce queue depth by ~{:.0}%.",
@@ -329,7 +329,7 @@ impl RecommendationEngine {
                     "export LMQL_STORAGE_BACKEND=s3".to_string(),
                     "export LMQL_S3_BUCKET=your-bucket".to_string(),
                     "export LMQL_S3_REGION=us-east-1".to_string(),
-                    "lmql-server --config config.toml".to_string(),
+                    "lmstore server --config config.toml".to_string(),
                 ],
                 impact: "Stage 1 provides durable storage and prepares for multi-node deployment."
                     .to_string(),
@@ -352,11 +352,11 @@ impl RecommendationEngine {
                 commands: vec![
                     "# Deploy Redis for coordination".to_string(),
                     "# Start coordinator node".to_string(),
-                    "lmql-server --mode full --distributed --redis-url redis://...".to_string(),
+                    "LMQL_DISTRIBUTED_ENABLED=true LMQL_DISTRIBUTED_NODE_MODE=full LMQL_DISTRIBUTED_REDIS_URL=redis://... lmstore server".to_string(),
                     "# Add workers as needed".to_string(),
-                    "lmql-server --mode ingest-only --distributed --redis-url redis://..."
+                    "LMQL_DISTRIBUTED_ENABLED=true LMQL_DISTRIBUTED_NODE_MODE=ingest_only LMQL_DISTRIBUTED_REDIS_URL=redis://... lmstore server"
                         .to_string(),
-                    "lmql-server --mode query-only --distributed --redis-url redis://..."
+                    "LMQL_DISTRIBUTED_ENABLED=true LMQL_DISTRIBUTED_NODE_MODE=query_only LMQL_DISTRIBUTED_REDIS_URL=redis://... lmstore server"
                         .to_string(),
                 ],
                 impact:
@@ -379,7 +379,7 @@ impl RecommendationEngine {
                         "# Enable sharding for larger scale".to_string(),
                         "# Configure shard count based on data volume".to_string(),
                         "export LMQL_SHARD_COUNT=4".to_string(),
-                        "lmql-server --distributed --sharded ...".to_string(),
+                        "lmstore server  # sharding is not implemented yet".to_string(),
                     ],
                     impact: "Stage 3 enables data sharding for very large deployments.".to_string(),
                 })
