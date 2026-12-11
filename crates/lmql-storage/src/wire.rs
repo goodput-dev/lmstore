@@ -617,7 +617,7 @@ mod tests {
 
     #[test]
     fn test_wire_segment_serialization() {
-        let spans = vec![create_test_span(), create_test_span()];
+        let spans = [create_test_span(), create_test_span()];
         let wire_spans: Vec<WireSpan> = spans.iter().map(WireSpan::from).collect();
 
         let file = WireSegmentFile {
@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn test_zero_copy_access() {
-        let spans = vec![create_test_span()];
+        let spans = [create_test_span()];
         let wire_spans: Vec<WireSpan> = spans.iter().map(WireSpan::from).collect();
 
         let file = WireSegmentFile {

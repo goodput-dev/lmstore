@@ -20,22 +20,30 @@ jobs:
     runs-on: ubuntu-latest
 
     services:
+      # MinIO no longer publishes images to Docker Hub (minio/minio is gone),
+      # and service containers cannot pass `server /data` to the upstream
+      # image anyway. The Bitnami build starts the server and creates the
+      # bucket from env vars alone.
       minio:
-        image: minio/minio:latest
+        image: bitnamilegacy/minio:2025.7.23-debian-12-r5
         ports:
           - 9000:9000
         env:
           MINIO_ROOT_USER: lmql-bench
           MINIO_ROOT_PASSWORD: lmql-bench-secret
+          MINIO_DEFAULT_BUCKETS: lmql-bench
         options: >-
           --health-cmd "curl -f http://localhost:9000/minio/health/live"
           --health-interval 10s
           --health-timeout 5s
-          --health-retries 5
-        volumes:
-          - /tmp/minio-data:/data
+          --health-retries 10
 
     steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Checkout code
         uses: actions/checkout@v4
 
@@ -55,16 +63,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-bench-
             ${{ runner.os }}-cargo-
-
-      - name: Create MinIO bucket
-        run: |
-          # Install MinIO client
-          curl -sL https://dl.min.io/client/mc/release/linux-amd64/mc -o /tmp/mc
-          chmod +x /tmp/mc
-
-          # Configure and create bucket
-          /tmp/mc alias set lmql http://localhost:9000 lmql-bench lmql-bench-secret
-          /tmp/mc mb lmql/lmql-bench --ignore-existing
 
       - name: Build benchmarks
         run: cargo build --package lmql-bench --release

@@ -482,9 +482,11 @@ mod tests {
         let storage = Arc::new(MemoryBackend::new());
         let manifest = Arc::new(ManifestManager::new(storage.clone()).await.unwrap());
 
-        let mut policy = CompactionPolicy::default();
-        policy.min_segments_to_merge = 2; // Lower threshold for testing
-        policy.age_threshold = std::time::Duration::from_secs(0); // No age threshold for testing
+        let policy = CompactionPolicy {
+            min_segments_to_merge: 2, // Lower threshold for testing
+            age_threshold: std::time::Duration::from_secs(0), // No age threshold for testing
+            ..Default::default()
+        };
 
         let compactor = Compactor::with_policy(storage.clone(), manifest.clone(), policy);
 

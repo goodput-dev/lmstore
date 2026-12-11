@@ -974,11 +974,13 @@ mod tests {
 
     #[test]
     fn test_policy_thresholds() {
-        let mut config = RetentionConfig::default();
-        config.default = RetentionPolicy {
-            hot_days: Some(7),
-            archive_days: Some(30),
-            delete_after_days: None,
+        let mut config = RetentionConfig {
+            default: RetentionPolicy {
+                hot_days: Some(7),
+                archive_days: Some(30),
+                delete_after_days: None,
+            },
+            ..Default::default()
         };
         config.overrides.insert(
             "keep".into(),
