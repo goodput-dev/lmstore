@@ -6,6 +6,7 @@ use std::time::Duration;
 
 /// TLS configuration for HTTPS and gRPC TLS
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TlsConfig {
     /// Whether TLS is enabled
     pub enabled: bool,
@@ -33,6 +34,7 @@ impl Default for TlsConfig {
 
 /// Authentication configuration
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AuthConfig {
     /// Whether authentication is enabled (defaults to true for production)
     pub enabled: bool,
@@ -60,7 +62,10 @@ impl Default for AuthConfig {
 }
 
 /// Main configuration for LMQL server
+/// Every section and field is optional when deserializing: missing ones take
+/// their defaults, so a config file only needs the settings it changes.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Config {
     /// Server configuration
     pub server: ServerConfig,
@@ -180,6 +185,7 @@ impl Default for MaintenanceConfig {
 
 /// Server configuration
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ServerConfig {
     /// gRPC listen address for OTLP ingestion
     pub otlp_address: String,
@@ -203,6 +209,7 @@ impl Default for ServerConfig {
 
 /// Storage configuration
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StorageConfig {
     /// Storage backend type
     pub backend: StorageBackend,
@@ -263,6 +270,7 @@ pub enum StorageBackend {
 
 /// Ingest configuration
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct IngestConfig {
     /// Maximum batch size for OTLP ingestion
     pub max_batch_size: usize,
@@ -301,6 +309,7 @@ pub enum WalSyncMode {
 
 /// Index configuration
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct IndexConfig {
     /// Time bucket granularity for partitioning
     #[serde(with = "humantime_serde")]
@@ -325,6 +334,7 @@ impl Default for IndexConfig {
 
 /// Compaction configuration
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CompactionConfig {
     /// Whether compaction is enabled
     pub enabled: bool,
@@ -382,6 +392,7 @@ pub enum NodeMode {
 /// Enables distributed hot WAL with S3 storage and Redis coordination
 /// for sub-second visibility of ingested spans.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DistributedConfig {
     /// Enable distributed mode (requires Redis and S3)
     pub enabled: bool,
@@ -440,7 +451,7 @@ mod humantime_serde {
         S: Serializer,
     {
         let millis = duration.as_millis();
-        if millis < 1000 {
+        if millis < 1000 || !millis.is_multiple_of(1000) {
             format!("{}ms", millis).serialize(serializer)
         } else {
             format!("{}s", duration.as_secs()).serialize(serializer)
@@ -494,6 +505,31 @@ mod tests {
         assert_eq!(parsed.server.otlp_address, config.server.otlp_address);
         assert_eq!(parsed.tls.enabled, config.tls.enabled);
         assert_eq!(parsed.auth.enabled, config.auth.enabled);
+    }
+
+    #[test]
+    fn test_partial_config_uses_defaults() {
+        let parsed: Config =
+            serde_json::from_str(r#"{"server": {"http_address": "127.0.0.1:1"}}"#).unwrap();
+        assert_eq!(parsed.server.http_address, "127.0.0.1:1");
+        assert_eq!(parsed.server.otlp_address, "0.0.0.0:4317");
+        assert!(parsed.auth.enabled);
+        assert_eq!(
+            parsed.storage.segment_flush_interval,
+            Duration::from_secs(10)
+        );
+    }
+
+    #[test]
+    fn test_duration_round_trip_keeps_millis() {
+        let mut config = Config::default();
+        config.storage.segment_flush_interval = Duration::from_millis(1500);
+        let json = serde_json::to_string(&config).unwrap();
+        let parsed: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed.storage.segment_flush_interval,
+            Duration::from_millis(1500)
+        );
     }
 
     #[test]

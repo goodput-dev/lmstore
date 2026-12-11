@@ -113,11 +113,8 @@ docker run -d --name minio \
   -p 9000:9000 -p 9001:9001 \
   -e MINIO_ROOT_USER=minioadmin \
   -e MINIO_ROOT_PASSWORD=minioadmin \
-  minio/minio server /data --console-address ":9001"
-
-# Create test bucket
-docker exec minio mc alias set local http://localhost:9000 minioadmin minioadmin
-docker exec minio mc mb local/lmql-test
+  -e MINIO_DEFAULT_BUCKETS=lmql-test \
+  bitnamilegacy/minio:2025.7.23-debian-12-r5
 
 # Run integration tests
 cargo test --package lmql-server --test integration_test

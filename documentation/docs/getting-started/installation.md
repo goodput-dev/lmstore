@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Rust 1.75 or later
+- Rust 1.95 or later
 - Linux, macOS, or Windows
 
 ## Install from Source
@@ -17,7 +17,7 @@ cargo build --release
 
 The binaries will be available in `target/release/`:
 
-- `lmql` - CLI for running LMQL queries and managing the LMStore server
+- `lmstore` - the LMStore server (`lmstore server`) and CLI for running LMQL queries
 
 ## Verify Installation
 
@@ -25,11 +25,22 @@ The binaries will be available in `target/release/`:
 ./target/release/lmstore --version
 ```
 
-## Install via Cargo (Coming Soon)
+## Install via Cargo
+
+From the repository checkout:
 
 ```bash
 cargo install --path crates/lmql-cli   # installs the `lmstore` binary
 ```
+
+## Docker
+
+```bash
+docker build -t lmstore .
+docker run --rm -p 8080:8080 -p 4317:4317 -e LMQL_AUTH_API_KEYS=dev-secret lmstore
+```
+
+The image runs `lmstore server` with its data in `/var/lib/lmql/data`.
 
 ## Next Steps
 

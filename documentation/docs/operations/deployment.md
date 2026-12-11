@@ -16,8 +16,8 @@ The simplest deployment uses local file storage.
 # Build from source
 cargo build --release
 
-# Or use the pre-built binary
-./lmstore-server --config config.toml
+# Run the server
+./target/release/lmstore server --config config.toml
 ```
 
 ### Configuration
@@ -199,8 +199,6 @@ readinessProbe:
 ## Docker Compose Example
 
 ```yaml
-version: '3.8'
-
 services:
   redis:
     image: redis:7
@@ -208,17 +206,16 @@ services:
       - "6379:6379"
 
   minio:
-    image: minio/minio
-    command: server /data
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
     environment:
       MINIO_ROOT_USER: minio
       MINIO_ROOT_PASSWORD: minio123
+      MINIO_DEFAULT_BUCKETS: lmql-data
     ports:
       - "9000:9000"
 
   lmql-coordinator:
     build: .
-    command: lmstore-server --config /etc/lmql/config.toml
     depends_on:
       - redis
       - minio
@@ -228,21 +225,29 @@ services:
       LMQL_STORAGE_BACKEND: "s3"
       LMQL_S3_BUCKET: "lmql-data"
       LMQL_S3_ENDPOINT: "http://minio:9000"
+      LMQL_S3_ACCESS_KEY: "minio"
+      LMQL_S3_SECRET_KEY: "minio123"
+      LMQL_AUTH_API_KEYS: "change-me"
     ports:
       - "8080:8080"
       - "4317:4317"
 
   lmql-ingest-worker:
     build: .
-    command: lmstore-server --mode ingest-only
     depends_on:
       - redis
       - minio
       - lmql-coordinator
     environment:
       LMQL_DISTRIBUTED_ENABLED: "true"
+      LMQL_DISTRIBUTED_NODE_MODE: "ingest_only"
       LMQL_DISTRIBUTED_REDIS_URL: "redis://redis:6379"
       LMQL_STORAGE_BACKEND: "s3"
+      LMQL_S3_BUCKET: "lmql-data"
+      LMQL_S3_ENDPOINT: "http://minio:9000"
+      LMQL_S3_ACCESS_KEY: "minio"
+      LMQL_S3_SECRET_KEY: "minio123"
+      LMQL_AUTH_API_KEYS: "change-me"
     deploy:
       replicas: 2
 ```

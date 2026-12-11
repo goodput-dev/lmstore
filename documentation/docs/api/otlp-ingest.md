@@ -14,18 +14,18 @@ Service: `opentelemetry.proto.collector.trace.v1.TraceService`
 
 ### HTTP
 
-```
-POST http://localhost:4318/v1/traces
-```
+OTLP/HTTP (`POST /v1/traces` on port 4318) is **not implemented yet**. Use
+gRPC; an OpenTelemetry Collector can receive OTLP/HTTP from applications and
+forward it over gRPC (below).
 
 ## Configuration
 
-### Environment Variables
+| Setting | Environment variable | Flag | Default |
+|---------|----------------------|------|---------|
+| `server.otlp_address` | `LMQL_SERVER_OTLP_ADDRESS` | `--otlp-address` | `0.0.0.0:4317` |
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `LMQL_OTLP_GRPC_PORT` | gRPC port | `4317` |
-| `LMQL_OTLP_HTTP_PORT` | HTTP port | `4318` |
+TLS for the receiver follows `[tls]` (`LMQL_TLS_ENABLED`). The receiver does
+not check API keys.
 
 ## OpenTelemetry Collector
 
@@ -43,7 +43,7 @@ receivers:
 
 exporters:
   otlp/lmql:
-    endpoint: "lmstore-server:4317"
+    endpoint: "lmstore:4317"
     tls:
       insecure: true
 
@@ -180,11 +180,11 @@ resource = Resource.create({
 Ensure LMQL server is running and ports are accessible:
 
 ```bash
-# Check gRPC port
+# Check the gRPC port
 nc -zv localhost 4317
 
-# Check HTTP port
-curl http://localhost:4318/v1/traces -X POST -d '{}'
+# Check the server
+curl http://localhost:8080/health
 ```
 
 ### TLS Issues

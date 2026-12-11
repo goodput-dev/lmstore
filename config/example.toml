@@ -1,7 +1,8 @@
 # LMQL Server Configuration
 # ==========================
 # This is an example configuration file for LMQL server.
-# Copy this file and modify as needed for your deployment.
+# Copy this file and modify as needed for your deployment, then run:
+#   lmstore server --config config/example.toml
 #
 # Environment variables can override any setting using the format:
 #   LMQL_<SECTION>_<KEY>=value

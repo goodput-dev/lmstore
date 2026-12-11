@@ -1,71 +1,99 @@
 # LMStore Configuration Reference
 
-Complete reference for all LMStore configuration options.
+Complete reference for the `lmstore server` configuration.
 
-**Note:** Environment variables use the `LMQL_` prefix for historical reasons and backward compatibility.
+**Note:** Environment variables use the `LMQL_` prefix, and the default data
+paths (`~/.lmql/data`, `/var/lib/lmql/data` in the container image) keep their
+pre-rename names, for backward compatibility.
 
 ## Configuration Methods
 
-LMQL can be configured through:
+In increasing priority:
 
-1. **Environment variables** - Primary configuration method
-2. **Command-line flags** - Override environment variables
-3. **Configuration file** - For complex deployments (coming soon)
+1. **Defaults** (below)
+2. **Configuration file** — `lmstore server --config <file>` (or `LMQL_CONFIG`).
+   TOML, or JSON when the file ends in `.json`. Every section and key is
+   optional. See [`config/example.toml`](https://github.com/goodput-dev/lmstore/blob/main/config/example.toml).
+3. **Environment variables** — `LMQL_<SECTION>_<KEY>` for `[section] key`
+   (e.g. `LMQL_SERVER_HTTP_ADDRESS`). Lists are comma separated; durations
+   take `ms`, `s`, `m`, `h` or `d`.
+4. **Command-line flags** — see [lmstore server](#lmstore-server).
 
-## Environment Variables
+## Settings
 
-### Server Configuration
+### `[server]`
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `LMQL_HTTP_PORT` | HTTP API port | `8080` |
-| `LMQL_OTLP_GRPC_PORT` | OTLP gRPC ingestion port | `4317` |
-| `LMQL_OTLP_HTTP_PORT` | OTLP HTTP ingestion port | `4318` |
-| `LMQL_LOG_LEVEL` | Log level (trace, debug, info, warn, error) | `info` |
+| Key | Environment variable | Default |
+|-----|----------------------|---------|
+| `http_address` | `LMQL_SERVER_HTTP_ADDRESS` | `0.0.0.0:8080` |
+| `otlp_address` (OTLP gRPC) | `LMQL_SERVER_OTLP_ADDRESS` | `0.0.0.0:4317` |
+| `metrics_address` (`""` disables; `/metrics` is also on the HTTP API) | `LMQL_SERVER_METRICS_ADDRESS` | `0.0.0.0:9090` |
 
-### Storage Configuration
+OTLP/HTTP (port 4318) is not implemented.
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `LMQL_STORAGE_PATH` | Local storage directory | `./data` |
-| `LMQL_S3_ENDPOINT` | S3-compatible endpoint URL | - |
-| `LMQL_S3_BUCKET` | S3 bucket name | - |
-| `LMQL_S3_ACCESS_KEY` | S3 access key | - |
-| `LMQL_S3_SECRET_KEY` | S3 secret key | - |
-| `LMQL_S3_REGION` | S3 region | `us-east-1` |
-| `LMQL_S3_ALLOW_HTTP` | Allow HTTP (non-TLS) S3 connections | `false` |
+### `[storage]`
 
-### Ingestion Configuration
+| Key | Environment variable | Default |
+|-----|----------------------|---------|
+| `data_dir` | `LMQL_STORAGE_DATA_DIR` | `./data` in the file format, `~/.lmql/data` for `lmstore server` without a config file |
+| `segment_flush_interval` | `LMQL_STORAGE_SEGMENT_FLUSH_INTERVAL` | `10s` |
+| `max_segment_size_bytes` | `LMQL_STORAGE_MAX_SEGMENT_SIZE_BYTES` | `67108864` |
+| `hot_retention` | `LMQL_STORAGE_HOT_RETENTION` | `12h` |
+| `warm_retention` | `LMQL_STORAGE_WARM_RETENTION` | `7d` |
+| `[storage.backend] type` | `LMQL_STORAGE_BACKEND` (`local`, `s3`, `memory`) | `LocalFs` |
+| `[storage.backend] bucket` | `LMQL_STORAGE_S3_BUCKET` / `LMQL_S3_BUCKET` | - |
+| `[storage.backend] region` | `LMQL_STORAGE_S3_REGION` / `LMQL_S3_REGION` | `us-east-1` |
+| `[storage.backend] endpoint` | `LMQL_STORAGE_S3_ENDPOINT` / `LMQL_S3_ENDPOINT` | - |
+| `[storage.backend] access_key_id` | `LMQL_STORAGE_S3_ACCESS_KEY_ID` / `LMQL_S3_ACCESS_KEY` / `AWS_ACCESS_KEY_ID` | - |
+| `[storage.backend] secret_access_key` | `LMQL_STORAGE_S3_SECRET_ACCESS_KEY` / `LMQL_S3_SECRET_KEY` / `AWS_SECRET_ACCESS_KEY` | - |
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `LMQL_SEGMENT_SIZE` | Target segment size in bytes | `67108864` (64MB) |
-| `LMQL_FLUSH_INTERVAL_MS` | Segment flush interval in milliseconds | `60000` (1 min) |
-| `LMQL_WAL_SYNC_MODE` | WAL sync mode (sync, async) | `sync` |
+With the local backend, segments are stored under `data_dir`. With S3,
+segments go to the bucket while the WAL (`data_dir/wal`) and indexes
+(`data_dir/indexes`) stay local. An `http://` endpoint allows plain HTTP.
 
-### Query Configuration
+### `[ingest]`
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `LMQL_QUERY_TIMEOUT_MS` | Query timeout in milliseconds | `300000` (5 min) |
-| `LMQL_MAX_RESULT_ROWS` | Maximum rows returned per query | `10000` |
-| `LMQL_QUERY_MEMORY_LIMIT` | Memory limit per query | `1GB` |
+| Key | Environment variable | Default |
+|-----|----------------------|---------|
+| `max_batch_size` | `LMQL_INGEST_MAX_BATCH_SIZE` | `10000` |
+| `channel_buffer_size` | `LMQL_INGEST_CHANNEL_BUFFER_SIZE` | `100000` |
+| `wal_sync_mode` (`Always`, `Periodic`, `Never`) | `LMQL_INGEST_WAL_SYNC_MODE` | `Periodic` |
+| `max_wal_size_bytes` | `LMQL_INGEST_MAX_WAL_SIZE_BYTES` | `268435456` |
 
-### Distributed Mode Configuration
+### `[auth]`
 
-Enable distributed mode for horizontal scaling with separate ingest and query nodes.
+| Key | Environment variable | Default |
+|-----|----------------------|---------|
+| `enabled` | `LMQL_AUTH_ENABLED` | `true` |
+| `api_keys` (plain or `sha256:<hex>`) | `LMQL_AUTH_API_KEYS` | - |
+| `public_paths` | `LMQL_AUTH_PUBLIC_PATHS` | `/health,/metrics` |
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `LMQL_DISTRIBUTED_ENABLED` | Enable distributed mode (requires S3 + Redis) | `false` |
-| `LMQL_DISTRIBUTED_REDIS_URL` | Redis URL for coordination | `redis://127.0.0.1:6379` |
-| `LMQL_DISTRIBUTED_NODE_MODE` | Node mode: `full`, `ingest_only`, `query_only` | `full` |
-| `LMQL_DISTRIBUTED_NODE_ID` | Unique node identifier (auto-generated if not set) | - |
-| `LMQL_DISTRIBUTED_WAL_FLUSH_INTERVAL_MS` | Hot WAL flush interval in milliseconds | `100` |
-| `LMQL_DISTRIBUTED_HOT_WINDOW_SECS` | Hot WAL retention window in seconds | `30` |
-| `LMQL_DISTRIBUTED_WAL_PREFIX` | S3 prefix for WAL files | `hot-wal` |
-| `LMQL_DISTRIBUTED_COMPACTION_ENABLED` | Enable background compaction | `true` |
-| `LMQL_DISTRIBUTED_COMPACTION_INTERVAL_SECS` | Compaction interval in seconds | `10` |
+Authentication applies to the HTTP API. The OTLP gRPC receiver does not check
+API keys.
+
+### `[tls]`
+
+| Key | Environment variable | Default |
+|-----|----------------------|---------|
+| `enabled` (HTTP and gRPC) | `LMQL_TLS_ENABLED` | `false` |
+| `cert_path` | `LMQL_TLS_CERT_PATH` | `/etc/lmql/certs/server.crt` |
+| `key_path` | `LMQL_TLS_KEY_PATH` | `/etc/lmql/certs/server.key` |
+| `ca_cert_path` | `LMQL_TLS_CA_CERT_PATH` | - |
+| `require_client_cert` | `LMQL_TLS_REQUIRE_CLIENT_CERT` | `false` |
+
+### `[distributed]`
+
+| Key | Environment variable | Default |
+|-----|----------------------|---------|
+| `enabled` (requires S3 + Redis) | `LMQL_DISTRIBUTED_ENABLED` | `false` |
+| `redis_url` | `LMQL_DISTRIBUTED_REDIS_URL` | `redis://127.0.0.1:6379` |
+| `node_mode` (`full`, `ingest_only`, `query_only`) | `LMQL_DISTRIBUTED_NODE_MODE` | `full` |
+| `node_id` | `LMQL_DISTRIBUTED_NODE_ID` | random UUID |
+| `wal_flush_interval` | `LMQL_DISTRIBUTED_WAL_FLUSH_INTERVAL` | `100ms` |
+| `hot_window` | `LMQL_DISTRIBUTED_HOT_WINDOW` | `30s` |
+| `wal_prefix` | `LMQL_DISTRIBUTED_WAL_PREFIX` | `hot-wal` |
+| `compaction_enabled` | `LMQL_DISTRIBUTED_COMPACTION_ENABLED` | `true` |
+| `compaction_interval` | `LMQL_DISTRIBUTED_COMPACTION_INTERVAL` | `10s` |
 
 #### Node Modes
 
@@ -75,293 +103,139 @@ Enable distributed mode for horizontal scaling with separate ingest and query no
 | `ingest_only` | Yes | No | Dedicated ingest nodes behind OTLP load balancer |
 | `query_only` | No | Yes | Dedicated query nodes for read scaling |
 
-## Storage Backends
+### `[compaction]`, `[index]`, `[maintenance]`
 
-### Local Filesystem
-
-Default storage for development and small deployments:
-
-```bash
-export LMQL_STORAGE_PATH=/var/lib/lmql/data
-lmstore server
-```
-
-Data is stored in:
-- `$LMQL_STORAGE_PATH/segments/` - Columnar segment files
-- `$LMQL_STORAGE_PATH/wal/` - Write-ahead log
-- `$LMQL_STORAGE_PATH/index/` - Index files
-
-### AWS S3
-
-For production deployments:
-
-```bash
-export LMQL_S3_ENDPOINT=https://s3.amazonaws.com
-export LMQL_S3_BUCKET=lmql-traces
-export LMQL_S3_ACCESS_KEY=AKIAIOSFODNN7EXAMPLE
-export LMQL_S3_SECRET_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
-export LMQL_S3_REGION=us-west-2
-lmstore server
-```
-
-### MinIO (S3-Compatible)
-
-For local S3-compatible storage:
-
-```bash
-# Start MinIO
-docker run -p 9000:9000 -p 9001:9001 \
-  -e MINIO_ROOT_USER=minioadmin \
-  -e MINIO_ROOT_PASSWORD=minioadmin \
-  minio/minio server /data --console-address ":9001"
-
-# Create bucket
-mc alias set local http://localhost:9000 minioadmin minioadmin
-mc mb local/lmql
-
-# Configure LMQL
-export LMQL_S3_ENDPOINT=http://localhost:9000
-export LMQL_S3_BUCKET=lmql
-export LMQL_S3_ACCESS_KEY=minioadmin
-export LMQL_S3_SECRET_KEY=minioadmin
-export LMQL_S3_ALLOW_HTTP=true
-lmstore server
-```
-
-### Google Cloud Storage
-
-```bash
-export LMQL_S3_ENDPOINT=https://storage.googleapis.com
-export LMQL_S3_BUCKET=lmql-traces
-export GOOGLE_APPLICATION_CREDENTIALS=/path/to/credentials.json
-lmstore server
-```
+See the comments in `config/example.toml` and
+[segment format v2](https://github.com/goodput-dev/lmstore/blob/main/docs/segment-format-v2.md)
+for `[maintenance]`. Each key has an `LMQL_<SECTION>_<KEY>` variable, e.g.
+`LMQL_MAINTENANCE_ENABLED=false`.
 
 ## Command-Line Reference
 
 ### lmstore server
 
-Start the LMQL server:
-
-```bash
+```text
 lmstore server [OPTIONS]
 
-Options:
-  --http-port <PORT>       HTTP API port [default: 8080]
-  --otlp-grpc-port <PORT>  OTLP gRPC port [default: 4317]
-  --otlp-http-port <PORT>  OTLP HTTP port [default: 4318]
-  --data-dir <PATH>        Data directory [default: ./data]
-  -v, --verbose            Enable verbose logging
-  -h, --help               Print help
+  -c, --config <CONFIG>          Config file [env: LMQL_CONFIG]
+  -d, --data-dir <DATA_DIR>      Data directory
+      --http-address <ADDR>      HTTP API listen address
+      --otlp-address <ADDR>      OTLP gRPC listen address
+      --metrics-address <ADDR>   Prometheus metrics listen address ("" disables)
+      --api-key <KEY>            Accepted API key (repeatable)
+      --no-auth                  Disable HTTP API authentication
 ```
+
+The server stops gracefully on SIGINT or SIGTERM: it stops accepting
+requests, ingests the spans already received, writes pending spans to a
+segment and flushes the indexes. Logging follows `RUST_LOG` (default `info`).
 
 ### lmstore query
 
-Execute a query:
+Runs a query against a local data directory (not through the server):
 
-```bash
+```text
 lmstore query [OPTIONS] <QUERY>
 
-Arguments:
-  <QUERY>  The LMQL query to execute
-
-Options:
-  --format <FORMAT>    Output format: table, json, csv [default: table]
-  --max-rows <N>       Maximum rows to display [default: 100]
-  --server <URL>       Server URL [default: http://localhost:8080]
-  --timeout <MS>       Query timeout in milliseconds [default: 30000]
-  -h, --help           Print help
-
-Examples:
-  lmstore query "from spans() | limit 10"
-  lmstore query --format json "from spans() | where span.status = 'error'"
-  lmstore query --server http://lmql.example.com:8080 "from spans() | limit 5"
+  -d, --data-dir <DATA_DIR>   Data directory [default: ~/.lmql/data]
+      --explain               Show the plan without executing
+      --profile               Execute with detailed timing
+      --estimate              Estimate cost without executing
+  -f, --format <FORMAT>       table, json or csv [default: table]
+      --max-rows <MAX_ROWS>   [default: 100]
 ```
 
-### lmstore explain
-
-Show query execution plan:
-
-```bash
-lmstore explain [OPTIONS] <QUERY>
-
-Arguments:
-  <QUERY>  The LMQL query to explain
-
-Options:
-  --server <URL>       Server URL [default: http://localhost:8080]
-  -h, --help           Print help
-
-Examples:
-  lmstore explain "from spans() | where span.duration_ms > 100"
-```
+To query a running server, use the [REST API](../api/rest-api.md).
 
 ### lmstore admin
 
-Administrative commands:
-
-```bash
-lmstore admin <COMMAND>
-
-Commands:
-  status      Show server status
-  compact     Trigger segment compaction
-  stats       Show storage statistics
-  health      Health check endpoint
-```
+`lmstore admin <status|list-workers|stats|...> --server http://localhost:8080`
+calls the server's admin API. Run `lmstore admin --help` for the list.
 
 ## Sample Configurations
 
 ### Development
 
-Minimal configuration for local development:
-
 ```bash
-export LMQL_LOG_LEVEL=debug
-export LMQL_STORAGE_PATH=./data
-lmstore server
+RUST_LOG=debug lmstore server --data-dir ./data --no-auth
 ```
 
 ### Production (AWS)
 
 ```bash
-export LMQL_HTTP_PORT=8080
-export LMQL_OTLP_GRPC_PORT=4317
-export LMQL_OTLP_HTTP_PORT=4318
-export LMQL_LOG_LEVEL=info
-
-export LMQL_S3_ENDPOINT=https://s3.us-west-2.amazonaws.com
-export LMQL_S3_BUCKET=mycompany-lmql-traces
-export LMQL_S3_REGION=us-west-2
-# Use IAM role for credentials in production
-
-export LMQL_SEGMENT_SIZE=134217728  # 128MB segments
-export LMQL_QUERY_TIMEOUT_MS=600000  # 10 minute timeout
-
-lmstore server
+export LMQL_AUTH_API_KEYS=sha256:<hex>          # ./scripts/generate-api-key.sh --hash
+export LMQL_STORAGE_BACKEND=s3
+export LMQL_STORAGE_S3_BUCKET=mycompany-lmql-traces
+export LMQL_STORAGE_S3_REGION=us-west-2
+# Credentials from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
+export LMQL_STORAGE_MAX_SEGMENT_SIZE_BYTES=134217728  # 128MB segments
+lmstore server --data-dir /var/lib/lmql/data
 ```
 
 ### Docker Compose
 
 ```yaml
-version: '3.8'
 services:
-  lmql:
-    image: lmql/lmql:latest
+  lmstore:
+    build: .
     ports:
       - "8080:8080"
       - "4317:4317"
-      - "4318:4318"
+      - "9090:9090"
     environment:
-      LMQL_LOG_LEVEL: info
+      LMQL_AUTH_API_KEYS: dev-secret
+      LMQL_STORAGE_BACKEND: s3
       LMQL_S3_ENDPOINT: http://minio:9000
       LMQL_S3_BUCKET: lmql
       LMQL_S3_ACCESS_KEY: minioadmin
       LMQL_S3_SECRET_KEY: minioadmin
-      LMQL_S3_ALLOW_HTTP: "true"
     depends_on:
-      - minio
+      minio:
+        condition: service_healthy
 
   minio:
-    image: minio/minio
-    command: server /data --console-address ":9001"
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
     ports:
       - "9000:9000"
       - "9001:9001"
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_DEFAULT_BUCKETS: lmql
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      retries: 10
 ```
 
-### Distributed Mode (Docker Compose)
-
-Scalable deployment with separate ingest and query nodes:
-
-```yaml
-version: '3.8'
-services:
-  # Ingest nodes - scale horizontally for write throughput
-  ingest:
-    image: lmql/lmql:latest
-    deploy:
-      replicas: 3
-    ports:
-      - "4317"  # OTLP gRPC (load balanced)
-    environment:
-      LMQL_DISTRIBUTED_ENABLED: "true"
-      LMQL_DISTRIBUTED_NODE_MODE: ingest_only
-      LMQL_DISTRIBUTED_REDIS_URL: redis://redis:6379
-      LMQL_S3_ENDPOINT: http://minio:9000
-      LMQL_S3_BUCKET: lmql
-      LMQL_S3_ACCESS_KEY: minioadmin
-      LMQL_S3_SECRET_KEY: minioadmin
-      LMQL_S3_ALLOW_HTTP: "true"
-    depends_on:
-      - redis
-      - minio
-
-  # Query nodes - scale horizontally for read throughput
-  query:
-    image: lmql/lmql:latest
-    deploy:
-      replicas: 2
-    ports:
-      - "8080"  # HTTP API (load balanced)
-    environment:
-      LMQL_DISTRIBUTED_ENABLED: "true"
-      LMQL_DISTRIBUTED_NODE_MODE: query_only
-      LMQL_DISTRIBUTED_REDIS_URL: redis://redis:6379
-      LMQL_S3_ENDPOINT: http://minio:9000
-      LMQL_S3_BUCKET: lmql
-      LMQL_S3_ACCESS_KEY: minioadmin
-      LMQL_S3_SECRET_KEY: minioadmin
-      LMQL_S3_ALLOW_HTTP: "true"
-    depends_on:
-      - redis
-      - minio
-
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-
-  minio:
-    image: minio/minio
-    command: server /data --console-address ":9001"
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
-```
+The repository's `docker-compose.yml` runs the full stack (LMStore, Redis,
+MinIO, Prometheus, Grafana).
 
 ## Security Configuration
 
 ### TLS
 
-Enable TLS for the HTTP API:
-
 ```bash
-export LMQL_TLS_CERT=/path/to/cert.pem
-export LMQL_TLS_KEY=/path/to/key.pem
+export LMQL_TLS_ENABLED=true
+export LMQL_TLS_CERT_PATH=/path/to/cert.pem
+export LMQL_TLS_KEY_PATH=/path/to/key.pem
 lmstore server
 ```
 
 ### Authentication
 
-Enable API key authentication:
-
 ```bash
-export LMQL_AUTH_ENABLED=true
 export LMQL_AUTH_API_KEYS=key1,key2,key3
 lmstore server
 ```
 
-Clients must include the API key in requests:
+Clients send a key with each request:
 
 ```bash
-curl -H "Authorization: Bearer key1" http://localhost:8080/api/query
+curl -X POST http://localhost:8080/query \
+  -H "Authorization: Bearer key1" \
+  -H "Content-Type: application/json" \
+  -d '{"query": "from spans() | limit 10"}'
 ```
 
 ## Next Steps

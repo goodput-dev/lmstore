@@ -5,8 +5,26 @@ LMStore provides a REST API for executing LMQL queries and managing the server.
 ## Base URL
 
 ```
-http://localhost:8080/api
+http://localhost:8080
 ```
+
+Routes are at the root (`/query`, `/query/explain`, `/health`, `/status`,
+`/metrics`, `/admin/...`); there is no `/api` prefix. The listen address is
+`server.http_address` (`LMQL_SERVER_HTTP_ADDRESS`, `--http-address`).
+
+## Authentication
+
+API key authentication is on by default. Configure keys with
+`LMQL_AUTH_API_KEYS=key1,key2` (or `lmstore server --api-key <key>`) and send
+one with every request:
+
+```bash
+curl -H "Authorization: Bearer <key>" ...   # or: -H "X-API-Key: <key>"
+```
+
+`/health` and `/metrics` are public. Without any configured key every other
+route answers `401`; `LMQL_AUTH_ENABLED=false` (or `--no-auth`) turns
+authentication off for local development.
 
 ## Endpoints
 
@@ -17,13 +35,17 @@ Execute an LMQL query.
 **Request**
 
 ```http
-POST /api/query HTTP/1.1
+POST /query HTTP/1.1
+Authorization: Bearer <key>
 Content-Type: application/json
 
 {
-  "query": "from spans() | where span.start_time > ago(1h) | limit 10"
+  "query": "from spans() | where span.start_time > ago(1h) | limit 10",
+  "timeout_ms": 30000
 }
 ```
+
+`timeout_ms` is optional (default 30000).
 
 **Response**
 
@@ -48,12 +70,15 @@ Content-Type: application/json
 
 ```json
 {
-  "error": {
-    "code": "PARSE_ERROR",
-    "message": "Unexpected token at line 1, column 15"
-  }
+  "error": "Parse error",
+  "code": "PARSE_ERROR",
+  "details": "parse error at line 1, column 15: ..."
 }
 ```
+
+### POST /query/explain
+
+Return the query plan without executing it. Same request body as `/query`.
 
 ### GET /health
 
@@ -125,24 +150,6 @@ lmql_spans_received_total 1250000
 lmql_segments_total 42
 ```
 
-## Query Parameters
-
-### format
-
-Output format: `json` (default), `csv`
-
-```http
-POST /api/query?format=csv
-```
-
-### timeout
-
-Query timeout in milliseconds (default: 30000)
-
-```http
-POST /api/query?timeout=60000
-```
-
 ## Error Codes
 
 | Code | Description |
@@ -159,19 +166,16 @@ POST /api/query?timeout=60000
 
 ```bash
 # Simple query
-curl -X POST http://localhost:8080/api/query \
+curl -X POST http://localhost:8080/query \
+  -H "Authorization: Bearer $LMSTORE_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"query": "from spans() | limit 10"}'
 
-# Query with timeout
-curl -X POST "http://localhost:8080/api/query?timeout=60000" \
+# Query with a longer timeout
+curl -X POST http://localhost:8080/query \
+  -H "Authorization: Bearer $LMSTORE_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"query": "from spans() | summarize count() by span.name"}'
-
-# CSV output
-curl -X POST "http://localhost:8080/api/query?format=csv" \
-  -H "Content-Type: application/json" \
-  -d '{"query": "from spans() | select span.name, span.duration_ms | limit 100"}'
+  -d '{"query": "from spans() | summarize count() by span.name", "timeout_ms": 60000}'
 ```
 
 ### Python
@@ -180,8 +184,9 @@ curl -X POST "http://localhost:8080/api/query?format=csv" \
 import requests
 
 response = requests.post(
-    "http://localhost:8080/api/query",
-    json={"query": "from spans() | limit 10"}
+    "http://localhost:8080/query",
+    headers={"Authorization": f"Bearer {api_key}"},
+    json={"query": "from spans() | limit 10"},
 )
 
 result = response.json()
@@ -192,9 +197,12 @@ for row in result["rows"]:
 ### JavaScript
 
 ```javascript
-const response = await fetch("http://localhost:8080/api/query", {
+const response = await fetch("http://localhost:8080/query", {
   method: "POST",
-  headers: { "Content-Type": "application/json" },
+  headers: {
+    "Authorization": `Bearer ${apiKey}`,
+    "Content-Type": "application/json",
+  },
   body: JSON.stringify({
     query: "from spans() | limit 10"
   })

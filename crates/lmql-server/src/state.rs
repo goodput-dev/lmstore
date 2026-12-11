@@ -356,9 +356,7 @@ impl ServerState {
     )> {
         info!("Initializing query-only local mode");
 
-        // Initialize local storage backend
-        let storage: Arc<dyn ObjectStorage> =
-            Arc::new(lmql_storage::LocalFsBackend::new(&config.storage.data_dir).await?);
+        let storage = Self::create_local_mode_storage(config).await?;
 
         Ok((storage, PipelineMode::None, None))
     }
@@ -374,9 +372,7 @@ impl ServerState {
     )> {
         info!("Initializing local mode pipeline");
 
-        // Initialize local storage backend
-        let storage: Arc<dyn ObjectStorage> =
-            Arc::new(lmql_storage::LocalFsBackend::new(&config.storage.data_dir).await?);
+        let storage = Self::create_local_mode_storage(config).await?;
 
         // Initialize WAL
         let wal_path = std::path::PathBuf::from(&config.storage.data_dir).join("wal");
@@ -453,6 +449,24 @@ impl ServerState {
             PipelineMode::Distributed(Arc::new(RwLock::new(pipeline))),
             Some(hot_wal),
         ))
+    }
+
+    /// Segment storage for local (single-node) mode: the data directory for
+    /// the `LocalFs` backend, otherwise the configured object store. The WAL
+    /// and indexes stay in the data directory either way.
+    async fn create_local_mode_storage(
+        config: &Arc<Config>,
+    ) -> lmql_core::Result<Arc<dyn ObjectStorage>> {
+        match &config.storage.backend {
+            StorageBackend::LocalFs { .. } => Ok(Arc::new(
+                lmql_storage::LocalFsBackend::new(&config.storage.data_dir).await?,
+            )),
+            StorageBackend::S3 { bucket, .. } => {
+                info!(bucket = %bucket, "Using S3 segment storage");
+                Self::create_s3_storage(config)
+            }
+            StorageBackend::Memory => Ok(Arc::new(lmql_storage::MemoryBackend::new())),
+        }
     }
 
     /// Create S3 storage from configuration

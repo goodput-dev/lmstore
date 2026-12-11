@@ -8,8 +8,9 @@
 
 **Check:**
 ```bash
-# Validate configuration
-lmstore-server --config config.toml --dry-run
+# Start in the foreground: configuration errors (invalid TOML, bad LMQL_*
+# values, ports in use) are reported before it serves
+RUST_LOG=info lmstore server --config config.toml
 
 # Check file permissions
 ls -la /var/lib/lmql/data
@@ -195,7 +196,7 @@ level = "debug"
 ### Log Locations
 
 - Systemd: `journalctl -u lmstore-server`
-- Docker: `docker logs lmstore-server`
+- Docker: `docker logs <container>`
 - File: Check `logging.file` config
 
 ## Recovery Procedures

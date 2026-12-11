@@ -1,5 +1,3 @@
-version: '3.8'
-
 # LMStore Full Stack Deployment
 # ==========================
 #
@@ -89,39 +87,24 @@ services:
   # MinIO (S3-compatible object storage)
   # ==========================================================================
   minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+    # MinIO no longer publishes images to Docker Hub (minio/minio, minio/mc);
+    # the Bitnami build creates the bucket from MINIO_DEFAULT_BUCKETS.
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
     ports:
       - "9000:9000"   # S3 API
       - "9001:9001"   # Web console
     environment:
       MINIO_ROOT_USER: "${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}"
       MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}"
+      MINIO_DEFAULT_BUCKETS: "lmql-data"
     volumes:
-      - minio-data:/data
+      - minio-data:/bitnami/minio/data
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 10s
       timeout: 5s
       retries: 5
     restart: unless-stopped
-
-  # MinIO bucket initialization
-  minio-init:
-    image: minio/mc:latest
-    depends_on:
-      minio:
-        condition: service_healthy
-    environment:
-      MINIO_ROOT_USER: "${MINIO_ROOT_USER}"
-      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD}"
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set lmql http://minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD} &&
-      mc mb lmql/lmql-data --ignore-existing &&
-      echo 'LMQL bucket created successfully'
-      "
-    restart: "no"
 
   # ==========================================================================
   # Prometheus (Metrics collection)
