@@ -23,8 +23,9 @@ Complete reference for the LMQL (Language for Monitoring Query Language) query s
 
 LMQL queries use a left-to-right pipeline syntax:
 
-```lmql
-from <source>
+```text
+[let <name> = span(<predicate>); ...]
+[batch | streaming] from <source>
 | <stage>
 | <stage>
 ...
@@ -36,22 +37,26 @@ from <source>
 from spans(project = "myapp")
 | where span.start_time > ago(1h)
 | where span.duration_ms > 100
-| to traces
-| summarize count() as request_count by trace.root_service
+| toTraces
+| summarize request_count = count() by trace.root_service
 | sort request_count desc
 | limit 10
 ```
 
 ### Query Modes
 
-Queries can specify an execution mode:
+Queries can specify an execution mode by putting `batch` or `streaming` before `from` (there is no `mode` keyword):
 
 ```lmql
--- Batch mode (default): process all data at once
-batch from spans() | ...
+# Batch mode (default): process all data at once
+batch from spans()
+| where span.duration_ms > 100
+```
 
--- Streaming mode: continuous processing
-streaming from spans() | ...
+```lmql
+# Streaming mode: continuous processing
+streaming from spans()
+| where span.duration_ms > 100
 ```
 
 ---
@@ -64,8 +69,17 @@ Query individual spans:
 
 ```lmql
 from spans()
+```
+
+```lmql
 from spans(project = "myapp")
-from spans(project = "myapp", service = "api")
+```
+
+The only source argument is `project`. To narrow by service, filter with `where`:
+
+```lmql
+from spans(project = "myapp")
+| where span.resource.service_name = "api"
 ```
 
 ### traces()
@@ -74,28 +88,20 @@ Query complete traces (pre-grouped spans):
 
 ```lmql
 from traces()
+```
+
+```lmql
 from traces(project = "myapp")
 ```
 
-### File Sources
+### File Sources and Table References
 
-Read from CSV or Parquet files:
+Not supported in LMQL syntax yet: `from` accepts only `spans()` and `traces()`. The following forms are planned but are rejected by the parser today:
 
-```lmql
-from csv('path/to/file.csv')
-| where column_name > 100
-
-from parquet('path/to/file.parquet')
-| select col1, col2, col3
-```
-
-### Table References
-
-Query registered tables:
-
-```lmql
-from my_table
-| where id > 100
+```text
+from csv('path/to/file.csv') | where column_name > 100
+from parquet('path/to/file.parquet') | select col1, col2, col3
+from my_table | where id > 100
 ```
 
 ---
@@ -109,8 +115,10 @@ Filter rows based on predicates:
 ```lmql
 from spans()
 | where span.name = "http.request"
-| where span.duration_ms > 100 and span.status = "error"
+| where span.duration_ms > 100 and span.status matches "^error"
 ```
+
+`span.status` is rendered as `ok`, `unset`, or `error: <message>`, so match errors with the regex `^error` rather than `= "error"`.
 
 ### SELECT - Projection
 
@@ -119,26 +127,30 @@ Project specific fields with optional aliases:
 ```lmql
 from spans()
 | select span.name, span.duration_ms
+```
 
--- With aliases
+```lmql
+# With aliases
 from spans()
 | select
     span.name as operation,
     span.duration_ms / 1000.0 as latency_sec
+```
 
--- Select distinct values
+```lmql
+# Select distinct values
 from spans()
 | select distinct span.name
 ```
 
-### TO TRACES - Stream Conversion
+### toTraces - Stream Conversion
 
 Convert SpanStream to TraceStream:
 
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| to traces
+| toTraces
 | where trace.span_count > 5
 ```
 
@@ -147,29 +159,35 @@ from spans()
 Aggregate data with optional grouping:
 
 ```lmql
--- Global aggregation
+# Global aggregation
 from spans()
-| summarize count() as total, avg(span.duration_ms) as avg_latency
+| summarize total = count(), avg_latency = avg(span.duration_ms)
+```
 
--- With grouping
+```lmql
+# With grouping
 from spans()
 | summarize
-    count() as requests,
-    p95(span.duration_ms) as p95_latency
+    requests = count(),
+    p95_latency = p95(span.duration_ms)
   by span.resource.service_name
-
--- Multiple group keys
-from spans()
-| summarize count() by span.resource.service_name, span.name
 ```
+
+```lmql
+# Multiple group keys
+from spans()
+| summarize spans_n = count() by span.resource.service_name, span.name
+```
+
+Aliases are written `alias = agg(expr)` (not `agg(expr) as alias`). Without an alias the column gets a default name such as `count` or `avg_duration_ms`. Group-by keys cannot be aliased.
 
 ### HAVING - Post-Aggregation Filtering
 
-Filter after aggregation:
+Not supported yet: the parser accepts a `having` stage, but the engine rejects it at execution time on every stream type.
 
-```lmql
+```text
 from spans()
-| summarize count() as cnt by span.name
+| summarize cnt = count() by span.name
 | having cnt > 100
 ```
 
@@ -180,8 +198,10 @@ Sort results:
 ```lmql
 from spans()
 | sort span.duration_ms desc
+```
 
--- Multiple sort keys
+```lmql
+# Multiple sort keys
 from spans()
 | sort span.start_time asc, span.name
 ```
@@ -211,14 +231,20 @@ from spans()
 | `span.start_time` | timestamp | Start timestamp |
 | `span.end_time` | timestamp | End timestamp |
 | `span.duration_ms` | int | Duration in milliseconds |
-| `span.status` | string | Status (ok, error, unset) |
+| `span.duration_ns` | int | Duration in nanoseconds |
+| `span.status` | string | Status: `ok`, `unset`, or `error: <message>` |
 | `span.kind` | string | Span kind (server, client, etc.) |
+| `span.project` | string | Project name |
+| `span.service` | string | Service name (same as `service.name`) |
 | `span.resource.service_name` | string | Service name |
-| `span.attributes.<key>` | any | Custom attribute |
+| `span.resource.<attr>` | any | Other resource attribute |
+| `span.attributes.<key>` | any | Custom attribute (dotted keys allowed, e.g. `span.attributes.gen_ai.operation.name`) |
+
+Fields must always carry the `span.` prefix, including inside `span(...)` match predicates. There is no `span.ts` (use `span.start_time`), and bare `resource.x`, `attributes.x` or `duration_ms` evaluate to null.
 
 ### Trace Intrinsics
 
-Available after `to traces`:
+Available after `toTraces` (or when querying `from traces()`):
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -251,53 +277,57 @@ Available after `to traces`:
 |----------|-------------|---------|
 | `and` | Logical AND | `a = 1 and b = 2` |
 | `or` | Logical OR | `a = 1 or a = 2` |
-| `not` | Logical NOT | `not span.status = "error"` |
+| `not` | Logical NOT | `not span.status matches "^error"` |
 
 Precedence: `not` > `and` > `or`
 
 ### Set Operators
 
-```lmql
--- IN
-span.name in ("http.request", "db.query")
+| Operator | Example |
+|----------|---------|
+| `in` | `span.name in ("http.request", "db.query")` |
+| `not in` | `span.name not in ("health.check")` |
 
--- NOT IN
-span.name not in ("health.check")
+```lmql
+from spans()
+| where span.name in ("http.request", "db.query")
 ```
 
 ### Text Operators
 
+| Operator / Function | Description | Example |
+|---------------------|-------------|---------|
+| `match` | Full-text search (Tantivy indexed) | `span.attributes.message match "error timeout"` |
+| `matches` | Regex match | `span.name matches "http\\..*"` |
+| `contains(s, x)` | Substring test | `contains(span.name, "http")` |
+| `starts_with(s, x)` | Prefix test | `starts_with(span.name, "db.")` |
+| `ends_with(s, x)` | Suffix test | `ends_with(span.name, ".query")` |
+
+There is no infix `contains`, `starts with`, `ends with` or `like`; use the functions.
+
 ```lmql
--- Full-text search (Tantivy indexed)
-span.message match "error timeout"
-
--- Regex matching
-span.name matches "http\\..*"
-
--- Substring contains
-span.name contains "http"
-
--- Prefix/suffix
-span.name starts with "db."
-span.name ends with ".query"
+from spans()
+| where starts_with(span.name, "db.") and span.name matches "\\.query$"
 ```
 
 ### Range Operators
 
-```lmql
--- BETWEEN
-span.duration_ms between 100 and 500
-span.start_time between ago(2h) and ago(1h)
+| Operator | Example |
+|----------|---------|
+| `between` | `span.duration_ms between 100 and 500` |
+| `not between` | `span.duration_ms not between 100 and 500` |
 
--- NOT BETWEEN
-span.duration_ms not between 100 and 500
+```lmql
+from spans()
+| where span.start_time between ago(2h) and ago(1h)
 ```
 
 ### Null Handling
 
 ```lmql
-span.parent_id is null       -- Root spans only
-span.attributes.user_id is not null
+from spans()
+| where span.parent_id is null       # Root spans only
+| where span.attributes.user_id is not null
 ```
 
 ### Arithmetic Operators
@@ -311,8 +341,10 @@ span.attributes.user_id is not null
 | `%` | Modulo |
 
 ```lmql
-span.duration_ms / 1000.0 as seconds
-(span.end_time - span.start_time) as duration
+from spans()
+| select
+    span.duration_ms / 1000.0 as seconds,
+    (span.end_time - span.start_time) as duration
 ```
 
 ---
@@ -323,9 +355,9 @@ span.duration_ms / 1000.0 as seconds
 
 | Function | Description |
 |----------|-------------|
-| `count()` | Count rows |
+| `count()` / `count(*)` | Count rows |
 | `count(<field>)` | Count non-null values |
-| `count_distinct(<field>)` | Count unique values |
+| `count(distinct <field>)` | Count unique values |
 | `sum(<field>)` | Sum values |
 | `avg(<field>)` | Average value |
 | `min(<field>)` | Minimum value |
@@ -335,20 +367,25 @@ span.duration_ms / 1000.0 as seconds
 | `p95(<field>)` | 95th percentile |
 | `p99(<field>)` | 99th percentile |
 
+No other aggregates exist (no `count_distinct`, `percentile`, `stddev`, `p75`, `rate`, `first`, ...).
+
 ### Time Functions
 
-```lmql
-now()                -- Current timestamp
-ago(1h)              -- 1 hour ago
-ago(24h)             -- 24 hours ago
-ago(7d)              -- 7 days ago
+| Function | Description |
+|----------|-------------|
+| `now()` | Current timestamp |
+| `ago(1h)` | Timestamp 1 hour ago (also `now() - 1h`) |
+| `date(ts)` | Extract date |
+| `year(ts)`, `month(ts)`, `day(ts)` | Extract date parts |
+| `hour(ts)`, `minute(ts)`, `second(ts)` | Extract time parts |
 
-date(span.start_time)    -- Extract date
-hour(span.start_time)    -- Extract hour
-day(span.start_time)     -- Extract day
+```lmql
+from spans()
+| where span.start_time > ago(24h)
+| summarize spans_n = count() by date(span.start_time), hour(span.start_time)
 ```
 
-**Duration literals:** `s` (seconds), `m` (minutes), `h` (hours), `d` (days)
+**Duration literals:** `ms` (milliseconds), `s` (seconds), `m` (minutes), `h` (hours), `d` (days)
 
 ### String Functions
 
@@ -360,9 +397,14 @@ day(span.start_time)     -- Extract day
 | `trim(s)` | Trim whitespace | `trim(span.message)` |
 | `ltrim(s)` | Left trim | `ltrim(span.name)` |
 | `rtrim(s)` | Right trim | `rtrim(span.name)` |
-| `substring(s, start, len)` | Substring | `substring(span.name, 0, 10)` |
-| `length(s)` | String length | `length(span.name)` |
+| `substring(s, start, len)` / `substr` | Substring (0-based start) | `substring(span.name, 0, 10)` |
+| `length(s)` / `len` | String length | `length(span.name)` |
 | `replace(s, old, new)` | Replace | `replace(span.name, ".", "_")` |
+| `split(s, delim)` | Split (parts rejoined with `,`) | `split(span.name, ".")` |
+| `contains(s, x)` | Substring test | `contains(span.name, "http")` |
+| `starts_with(s, x)` / `ends_with(s, x)` | Prefix / suffix test | `starts_with(span.name, "db.")` |
+| `regex_match(s, re)` | Regex test | `regex_match(span.name, "^chat")` |
+| `regex_extract(s, re[, group])` | Regex capture | `regex_extract(span.name, "^(\\w+)", 1)` |
 
 ### Math Functions
 
@@ -371,6 +413,8 @@ day(span.start_time)     -- Extract day
 | `abs(x)` | Absolute value |
 | `floor(x)` | Round down |
 | `ceil(x)` | Round up |
+| `round(x)` | Round to nearest |
+| `sqrt(x)` | Square root |
 | `pow(x, y)` | Exponentiation |
 | `log(x)` | Natural logarithm |
 | `log(x, base)` | Logarithm with base |
@@ -378,30 +422,29 @@ day(span.start_time)     -- Extract day
 ### Conditional Functions
 
 ```lmql
--- COALESCE: first non-null
-coalesce(span.attributes.user_id, "unknown")
-
--- NULLIF: return null if equal
-nullif(span.attributes.count, 0)
-
--- IF: conditional
-if(span.duration_ms > 500, "slow", "fast")
-
--- CASE expression
-case
-  when span.duration_ms < 100 then "fast"
-  when span.duration_ms < 500 then "normal"
-  else "slow"
-end
+from spans()
+| select
+    coalesce(span.attributes.user_id, "unknown") as user_id,       # first non-null
+    nullif(span.attributes.retry_count, 0) as retries,              # null if equal
+    if(span.duration_ms > 500, "slow", "fast") as speed,            # conditional
+    case
+      when span.duration_ms < 100 then "fast"
+      when span.duration_ms < 500 then "normal"
+      else "slow"
+    end as speed_category
 ```
 
 ### Type Conversion
 
+`to_int` / `int`, `to_float` / `float`, `to_string` / `str`, `to_bool` / `bool`:
+
 ```lmql
-int(span.attributes.count)
-float(span.duration_ms) / 1000.0
-string(span.attributes.user_id)
-bool(span.attributes.is_retry)
+from spans()
+| select
+    to_int(span.attributes.retry_count) as retries,
+    to_float(span.duration_ms) / 1000.0 as seconds,
+    to_string(span.attributes.user_id) as user_id,
+    to_bool(span.attributes.is_retry) as is_retry
 ```
 
 ---
@@ -410,13 +453,13 @@ bool(span.attributes.is_retry)
 
 ### Basic Patterns
 
-The `match` operator finds structural patterns within traces:
+The `match` stage finds structural patterns within traces. It runs on a TraceStream, so use `toTraces` (or `from traces()`) first. Inside `span(...)`, fields are written with the `span.` prefix just like everywhere else; a bare `name` evaluates to null and never matches.
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "http.request")
+    span(span.name = "http.request")
   }
 ```
 
@@ -426,9 +469,9 @@ Match spans in sequence (first span starts before second):
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "api.call") -> span(name = "db.query")
+    span(span.name = "api.call") -> span(span.name = "db.query")
   }
 ```
 
@@ -438,9 +481,9 @@ Constrain time between spans:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "tool.call") -> span(name = "llm.completion") within 5s
+    span(span.name = "tool.call") -> span(span.name = "llm.completion") within 5s
   }
 ```
 
@@ -450,9 +493,9 @@ Bind matched spans for later reference:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    a: span(name = "request") -> b: span(name = "response")
+    a: span(span.name = "request") -> b: span(span.name = "response")
   }
 | select a.duration_ms, b.duration_ms
 ```
@@ -463,9 +506,9 @@ Match traces that do NOT contain a pattern:
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    not span(status = "error")
+    not span(span.status matches "^error")
   }
 ```
 
@@ -473,11 +516,11 @@ from spans()
 
 ```lmql
 from spans()
-| to traces
+| toTraces
 | match {
-    span(name = "api.request")
-    -> span(name = "auth.validate")
-    -> span(name = "db.query")
+    span(span.name = "api.request")
+    -> span(span.name = "auth.validate")
+    -> span(span.name = "db.query")
   }
 ```
 
@@ -488,10 +531,10 @@ Combine full-text search with structural patterns:
 ```lmql
 from spans()
 | where span.attributes.error_message match "rate limit"
-| to traces
+| toTraces
 | match {
-    rate_limited: span(status = "error")
-    -> fallback: span(attributes.is_fallback = true)
+    rate_limited: span(span.status matches "^error")
+    -> fallback: span(span.attributes.is_fallback = true)
     within 10s
   }
 ```
@@ -507,7 +550,7 @@ Non-overlapping fixed-size windows:
 ```lmql
 from spans()
 | window tumble(1m) on span.start_time
-| summarize count() as requests_per_minute
+| summarize requests_per_minute = count()
 ```
 
 ### Hopping Windows
@@ -517,7 +560,7 @@ Overlapping windows with fixed size and slide:
 ```lmql
 from spans()
 | window hop(5m, 1m) on span.start_time
-| summarize avg(span.duration_ms) as moving_avg
+| summarize moving_avg = avg(span.duration_ms)
 ```
 
 Parameters:
@@ -530,16 +573,18 @@ Parameters:
 
 Detect outliers using z-score analysis:
 
-```lmql
+Not supported yet: the parser accepts an `anomaly` stage, but the engine rejects it at execution time on every stream type. The planned syntax is:
+
+```text
 from spans()
 | anomaly span.duration_ms threshold 3
 
--- Default threshold (2 standard deviations)
+# Default threshold (2 standard deviations)
 from spans()
 | anomaly span.duration_ms
 ```
 
-Output columns:
+Planned output columns:
 - `_anomaly_score`: z-score of the field value
 - `_is_anomaly`: true if |z-score| > threshold
 
@@ -549,27 +594,28 @@ Output columns:
 
 ### Let Bindings
 
-Define reusable patterns:
+Name span patterns up front with `let`, then test a trace for them with `exists` in a `where` stage on a TraceStream:
 
 ```lmql
-let slow_span = span(duration_ms > 1000);
-let error_span = span(status = "error");
-
+let slow_span = span(span.duration_ms > 1000);
+let error_span = span(span.status matches "^error");
 from spans()
-| to traces
-| match {
-    slow_span -> error_span
-  }
+| toTraces
+| where exists slow_span and exists error_span
 ```
+
+Referring to a `let` binding by name inside `match { ... }` (e.g. `slow_span -> error_span`) is not supported yet; write the `span(...)` patterns inline instead.
+
+The features in this section and the next two (CTEs, set operations, joins, source aliases) are **not supported in LMQL pipeline syntax yet**. Queries that start with `SELECT` or `WITH` are handed to the SQL front end, which accepts some of these forms; the pipeline-style sketches below are kept as planned syntax only.
 
 ### Common Table Expressions (CTEs)
 
-Name subqueries for reuse:
+Name subqueries for reuse (planned):
 
-```lmql
+```text
 with error_traces as (
     from spans()
-    | where span.status = "error"
+    | where span.status matches "^error"
     | select distinct span.trace_id
 )
 from spans()
@@ -578,50 +624,45 @@ from spans()
 
 ### Set Operations
 
-Combine query results:
+Combine query results (planned):
 
-```lmql
--- UNION (remove duplicates)
-from spans() | where span.status = "error"
+```text
+# UNION (remove duplicates) / UNION ALL (keep duplicates)
+from spans() | where span.status matches "^error"
 union
 from spans() | where span.duration_ms > 1000
 
--- UNION ALL (keep duplicates)
-from spans() | where span.status = "error"
-union all
-from spans() | where span.duration_ms > 1000
-
--- INTERSECT
-from spans() | where span.status = "error"
+# INTERSECT
+from spans() | where span.status matches "^error"
 intersect
 from spans() | where span.duration_ms > 1000
 
--- EXCEPT
-from spans() | where span.status = "error"
+# EXCEPT
+from spans() | where span.status matches "^error"
 except
 from spans() | where span.name = "health.check"
 ```
 
 ### JOINs
 
-Join data sources:
+Join data sources (planned):
 
-```lmql
+```text
 from spans as s
 inner join traces as t on s.trace_id = t.trace_id
 | select s.name, t.root_service
 
--- Join types
-inner join      -- Only matching rows
-left outer join -- All left, matching right
-right outer join -- All right, matching left
-full outer join -- All from both
-cross join      -- Cartesian product
+# Join types
+inner join      # Only matching rows
+left outer join # All left, matching right
+right outer join # All right, matching left
+full outer join # All from both
+cross join      # Cartesian product
 ```
 
 ### USING Clause
 
-```lmql
+```text
 from spans
 join traces using (trace_id)
 ```
@@ -634,23 +675,27 @@ Compare two time periods:
 diff (
   from spans()
   | where span.start_time between ago(2h) and ago(1h)
-  | summarize avg(span.duration_ms) as avg_latency by span.name
+  | summarize avg_latency = avg(span.duration_ms) by span.name
 ) vs (
   from spans()
   | where span.start_time >= ago(1h)
-  | summarize avg(span.duration_ms) as avg_latency by span.name
+  | summarize avg_latency = avg(span.duration_ms) by span.name
 )
-| where delta_pct > 50
+| where avg_latency_delta_pct > 50
 ```
 
-Output columns:
-- Original aggregate columns with `_baseline` and `_comparison` suffixes
-- `delta`: absolute change
-- `delta_pct`: percentage change
+Output columns, for each aggregate column `<agg>` (here `avg_latency`):
+- `<agg>_baseline` and `<agg>_comparison`: the value from each side
+- `<agg>_delta`: absolute change
+- `<agg>_delta_pct`: percentage change
+
+Group-by keys appear as `<key>_baseline` / `<key>_comparison` (e.g. `span.name_baseline`).
 
 ### Source Aliases
 
-```lmql
+Not supported yet (planned):
+
+```text
 from spans() as s
 | where s.duration_ms > 100
 ```
@@ -676,10 +721,10 @@ from spans()
 from spans()
 | where span.start_time > ago(24h)
 | summarize
-    count() as requests,
-    avg(span.duration_ms) as avg_latency,
-    p95(span.duration_ms) as p95_latency,
-    p99(span.duration_ms) as p99_latency
+    requests = count(),
+    avg_latency = avg(span.duration_ms),
+    p95_latency = p95(span.duration_ms),
+    p99_latency = p99(span.duration_ms)
   by span.resource.service_name
 | sort p95_latency desc
 ```
@@ -690,8 +735,8 @@ from spans()
 from spans()
 | where span.start_time > ago(1h)
 | summarize
-    count() as total,
-    sum(if(span.status = "error", 1, 0)) as errors
+    total = count(),
+    errors = sum(if(span.status matches "^error", 1, 0))
   by span.resource.service_name
 | select
     span.resource.service_name,
@@ -706,32 +751,31 @@ from spans()
 ```lmql
 from spans(project = "ai-agent")
 | where span.start_time > ago(24h)
-| to traces
+| toTraces
 | match {
-    tool: span(name starts with "tool.")
-    -> completion: span(name = "llm.completion")
+    tool: span(starts_with(span.name, "tool."))
+    -> completion: span(span.name = "llm.completion")
     within 30s
   }
-| summarize
-    count() as usage_count,
-    avg(completion.duration_ms) as avg_completion_time
-  by tool.attributes.tool_name
-| sort usage_count desc
+| select
+    tool.attributes.tool_name as tool_name,
+    completion.duration_ms as completion_ms
 ```
+
+Bound pattern variables (`tool`, `completion`) can be referenced in a following `select`.
 
 ### Find Error Cascades
 
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-| to traces
+| toTraces
 | match {
-    root_error: span(status = "error" and parent_id is null)
-    -> child_error: span(status = "error")
+    root_error: span(span.status matches "^error" and span.parent_id is null)
+    -> child_error: span(span.status matches "^error")
     within 5s
   }
-| summarize count() as cascade_count by root_error.name
-| sort cascade_count desc
+| select root_error.name as root_operation, child_error.name as child_operation
 ```
 
 ### Latency Degradation Detection
@@ -740,14 +784,14 @@ from spans()
 diff (
   from spans()
   | where span.start_time between ago(48h) and ago(24h)
-  | summarize p95(span.duration_ms) as p95 by span.name
+  | summarize p95_ms = p95(span.duration_ms) by span.name
 ) vs (
   from spans()
   | where span.start_time > ago(24h)
-  | summarize p95(span.duration_ms) as p95 by span.name
+  | summarize p95_ms = p95(span.duration_ms) by span.name
 )
-| where delta_pct > 20
-| sort delta_pct desc
+| where p95_ms_delta_pct > 20
+| sort p95_ms_delta_pct desc
 ```
 
 ---

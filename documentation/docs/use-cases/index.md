@@ -86,24 +86,31 @@ Find ordered sequences of events within traces:
 
 ```lmql
 from spans(project = "my-project")
-| to traces by trace_id
+| toTraces
 | match {
-    a: span(name = "first.event")
-    -> b: span(name = "second.event")
+    a: span(span.name = "first.event")
+    -> b: span(span.name = "second.event")
     within 30s
   }
 ```
 
 ### Pattern 2: Trace-Level Filtering
 
-Filter entire traces based on span properties:
+Filter entire traces based on span properties. `exists` takes the name of a
+`let` span binding (see Pattern 4) and keeps traces containing at least one matching span:
 
 ```lmql
+let has_error = span(span.status matches "^error");
 from spans()
-| to traces by trace_id
-| where exists span(status = "error")
+| toTraces
+| where exists has_error
 | where trace.span_count > 10
 ```
+
+`span.status` is rendered as `ok`, `unset`, or `error: <message>`. Match failures with
+`span.status matches "^error"` and successes with `not (span.status matches "^error")`
+(most SDKs leave successful spans `unset` rather than `ok`). All fields are written with
+their `span.` prefix, including inside `span(...)` patterns.
 
 ### Pattern 3: Aggregation by Time
 
@@ -111,24 +118,38 @@ Compute metrics over time windows:
 
 ```lmql
 from spans()
-| where span.ts >= now() - 24h
+| where span.start_time >= now() - 24h
 | summarize
-    count(*) as requests,
-    p95(span.duration_ms) as p95_latency
-  by hour(span.ts), span.resource.service_name
+    requests = count(*),
+    p95_latency = p95(span.duration_ms)
+  by hour(span.start_time), span.resource.service_name
 ```
 
 ### Pattern 4: Reusable Patterns with `let`
 
-Define reusable pattern fragments:
+Define named span predicates with `let` and test for them at the trace level
+with `exists`:
 
 ```lmql
-let slow_llm = span(name = "llm.completion" and duration_ms > 5000);
-let has_error = span(status = "error");
-
+let slow_llm = span(span.name = "llm.completion" and span.duration_ms > 5000);
+let has_error = span(span.status matches "^error");
 from spans()
-| to traces by trace_id
-| match { slow_llm -> has_error within 10s }
+| toTraces
+| where exists slow_llm and exists has_error
+```
+
+`let` bindings can only be referenced with `exists`; they cannot be used as
+patterns inside a `match { ... }` block yet. For ordered sequences, write the
+predicates inline:
+
+```lmql
+from spans()
+| toTraces
+| match {
+    span(span.name = "llm.completion" and span.duration_ms > 5000)
+    -> span(span.status matches "^error")
+    within 10s
+  }
 ```
 
 ## Instrumentation Best Practices

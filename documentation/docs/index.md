@@ -17,30 +17,25 @@
 - **Trace-Native Semantics** — First-class support for parent/child relationships, trace ordering, and structural patterns
 - **Stream Types** — Explicit `SpanStream`, `TraceStream`, and `TableStream` types for predictable query behavior
 - **Pattern Matching** — Powerful structural matching with sequence operators (`->`) and timing constraints (`within`)
-- **Query Introspection** — `EXPLAIN` and `PROFILE` as language primitives
+- **Query Introspection** — `EXPLAIN` and `PROFILE` via `lmstore query --explain` / `--profile` and `POST /query/explain`
 
 ## LMStore Engine Features
 
 - **Object-Storage Native** — S3/MinIO as source of truth with tiered hot/warm/cold storage
 - **Sub-Second Visibility** — Hot WAL architecture for querying recently ingested data
 - **Distributed Scaling** — Independent horizontal scaling of ingest and query nodes
-- **OpenTelemetry Compatible** — Native OTLP ingestion via gRPC and HTTP
+- **OpenTelemetry Compatible** — Native OTLP ingestion over gRPC (port 4317); OTLP/HTTP (4318) is not implemented yet
 
 ## Quick Example
 
 ```lmql
 from spans(project = "checkout")
 | where span.start_time > ago(1h)
-| where span.name matches "llm.*"
-| to traces
+| toTraces
 | match {
-    span(name = "tool.call") -> span(name = "llm.completion") within 5s
+    tool: span(span.name = "tool.call") -> llm: span(span.name = "llm.completion") within 5s
   }
-| summarize
-    count() as traces,
-    p95(span.duration_ms) as p95_latency
-  by span.resource.service_name
-| sort p95_latency desc
+| select trace.trace_id, trace.duration_ms, tool.attributes.tool, llm.duration_ms
 | limit 10
 ```
 

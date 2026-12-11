@@ -10,10 +10,10 @@ Filter spans from a specific time window:
 
 ```lmql
 from spans()
-| where span.start_time > ago(1h)      -- Last hour
-| where span.start_time > ago(24h)     -- Last 24 hours
-| where span.start_time > ago(7d)      -- Last 7 days
+| where span.start_time > ago(1h)      # Last hour
 ```
+
+Other common windows: `ago(24h)` for the last 24 hours, `ago(7d)` for the last 7 days.
 
 ### Time Ranges
 
@@ -50,14 +50,17 @@ from spans()
 
 ### Status
 
-Filter by span status:
+Filter by span status. Status values are rendered as `ok`, `unset`, or
+`error: <message>`, so match errors with a regex on the `error` prefix:
 
 ```lmql
--- Error spans only
+# Error spans only
 from spans()
-| where span.status = "error"
+| where span.status matches "^error"
+```
 
--- Successful spans
+```lmql
+# Successful spans
 from spans()
 | where span.status = "ok"
 ```
@@ -69,8 +72,10 @@ Find slow spans:
 ```lmql
 from spans()
 | where span.duration_ms > 500
+```
 
--- Very slow spans
+```lmql
+# Very slow spans
 from spans()
 | where span.duration_ms > 1000
 ```
@@ -80,7 +85,9 @@ from spans()
 ```lmql
 from spans()
 | where span.attributes.user_id = "user-123"
+```
 
+```lmql
 from spans()
 | where span.attributes.http_method = "POST"
 ```
@@ -96,24 +103,31 @@ from spans()
 
 ### Contains
 
-Substring matching:
+Substring matching uses the `contains(haystack, needle)` function (there is no
+infix `contains` operator):
 
 ```lmql
 from spans()
-| where span.name contains "http"
+| where contains(span.name, "http")
+```
 
+```lmql
 from spans()
-| where span.attributes.error_message contains "timeout"
+| where contains(span.attributes.error_message, "timeout")
 ```
 
 ### Starts With / Ends With
 
+Use the `starts_with` and `ends_with` functions:
+
 ```lmql
 from spans()
-| where span.name starts with "db."
+| where starts_with(span.name, "db.")
+```
 
+```lmql
 from spans()
-| where span.name ends with ".query"
+| where ends_with(span.name, ".query")
 ```
 
 ### Regular Expressions
@@ -123,7 +137,9 @@ Use `matches` for regex patterns:
 ```lmql
 from spans()
 | where span.name matches "http\\..*"
+```
 
+```lmql
 from spans()
 | where span.attributes.url matches ".*\\/api\\/v[0-9]+\\/.*"
 ```
@@ -137,7 +153,9 @@ Match against a set of values:
 ```lmql
 from spans()
 | where span.name in ("http.request", "http.response", "db.query")
+```
 
+```lmql
 from spans()
 | where span.resource.service_name in ("api", "web", "worker")
 ```
@@ -159,7 +177,7 @@ Both conditions must be true:
 
 ```lmql
 from spans()
-| where span.status = "error" and span.duration_ms > 100
+| where span.status matches "^error" and span.duration_ms > 100
 ```
 
 ### OR
@@ -177,7 +195,7 @@ Use parentheses for clarity:
 
 ```lmql
 from spans()
-| where (span.status = "error" and span.duration_ms > 500)
+| where (span.status matches "^error" and span.duration_ms > 500)
    or (span.name = "critical.operation")
 ```
 
@@ -187,10 +205,12 @@ Negate conditions:
 
 ```lmql
 from spans()
-| where not span.status = "error"
+| where not (span.status matches "^error")
+```
 
+```lmql
 from spans()
-| where not (span.name contains "health")
+| where not contains(span.name, "health")
 ```
 
 ## Null Handling
@@ -198,11 +218,13 @@ from spans()
 ### IS NULL / IS NOT NULL
 
 ```lmql
--- Root spans only (no parent)
+# Root spans only (no parent)
 from spans()
 | where span.parent_id is null
+```
 
--- Spans with user context
+```lmql
+# Spans with user context
 from spans()
 | where span.attributes.user_id is not null
 ```
@@ -219,13 +241,15 @@ from spans()
 Comparisons with null return false. Be explicit:
 
 ```lmql
--- This won't match spans where count is null
+# This won't match spans where retry_count is null
 from spans()
-| where span.attributes.count > 10
+| where span.attributes.retry_count > 10
+```
 
--- Include null values explicitly
+```lmql
+# Include null values explicitly
 from spans()
-| where span.attributes.count is null or span.attributes.count > 10
+| where span.attributes.retry_count is null or span.attributes.retry_count > 10
 ```
 
 ## Real-World Examples
@@ -235,7 +259,7 @@ from spans()
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-  and span.name starts with "db."
+  and starts_with(span.name, "db.")
   and span.duration_ms > 100
 | select
     span.trace_id,
@@ -265,7 +289,7 @@ from spans()
 ```lmql
 from spans()
 | where span.start_time > ago(1h)
-  and span.status = "error"
+  and span.status matches "^error"
 | select
     span.resource.service_name,
     span.name,
@@ -294,7 +318,7 @@ from spans()
 from spans()
 | where span.start_time > ago(1h)
   and span.name not in ("health.check", "readiness.probe", "liveness.probe")
-  and not span.attributes.url contains "/health"
+  and not contains(span.attributes.url, "/health")
 ```
 
 ## Performance Tips
@@ -304,17 +328,19 @@ from spans()
 Apply `where` clauses as early as possible:
 
 ```lmql
--- Good: filter before aggregation
+# Good: filter before aggregation
 from spans()
 | where span.start_time > ago(1h)
 | where span.resource.service_name = "api"
-| summarize count() by span.name
+| summarize spans_count = count() by span.name
+```
 
--- Less efficient: broader initial scan
+```lmql
+# Less efficient: broader initial scan
 from spans()
 | where span.start_time > ago(24h)
 | where span.resource.service_name = "api"
-| summarize count() by span.name
+| summarize spans_count = count() by span.name
 ```
 
 ### Use Indexed Fields
@@ -323,8 +349,8 @@ Time and trace_id are indexed. Filter on these first:
 
 ```lmql
 from spans()
-| where span.start_time > ago(1h)    -- Uses time index
-| where span.trace_id = "abc123"      -- Uses trace_id index
+| where span.start_time > ago(1h)    # Uses time index
+| where span.trace_id = "abc123"      # Uses trace_id index
 ```
 
 ### Narrow Time Windows
@@ -332,24 +358,26 @@ from spans()
 Smaller time windows scan less data:
 
 ```lmql
--- Scans 1 hour of data
+# Scans 1 hour of data
 from spans()
 | where span.start_time > ago(1h)
+```
 
--- Scans 7 days of data (7x more)
+```lmql
+# Scans 7 days of data (7x more)
 from spans()
 | where span.start_time > ago(7d)
 ```
 
 ### Use EXPLAIN
 
-Check how your filters are applied:
+`EXPLAIN` is not an LMQL stage; request a plan with the CLI's `--explain` flag
+(or `POST /query/explain`) to check how your filters are applied:
 
-```lmql
-explain
-from spans()
+```bash
+lmstore query --explain 'from spans()
 | where span.start_time > ago(1h)
-| where span.resource.service_name = "api"
+| where span.resource.service_name = "api"'
 ```
 
 ## Next Steps

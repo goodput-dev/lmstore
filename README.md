@@ -1,99 +1,45 @@
+<div align="center">
+
 # LMStore
 
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+**See what your models actually did: store every LLM and agent trace over OpenTelemetry, and ask it questions in LMQL.**
+
 [![Test](https://github.com/goodput-dev/lmstore/actions/workflows/test.yml/badge.svg)](https://github.com/goodput-dev/lmstore/actions/workflows/test.yml)
-[![Benchmarks](https://github.com/goodput-dev/lmstore/actions/workflows/benchmark.yml/badge.svg)](https://github.com/goodput-dev/lmstore/actions/workflows/benchmark.yml)
-[![Rust](https://img.shields.io/badge/rust-1.95+-orange.svg)](https://www.rust-lang.org)
-[![Docs](https://img.shields.io/badge/docs-lmstore.goodput.dev-blue)](https://lmstore.goodput.dev)
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue.svg)](Cargo.toml)
+[![Docs](https://img.shields.io/badge/docs-lmstore.goodput.dev-c6ef3a.svg)](https://lmstore.goodput.dev)
+[![Rust 1.95+](https://img.shields.io/badge/rust-1.95+-orange.svg)](https://www.rust-lang.org)
 
-**LMStore — the trace store and query engine for AI observability. Query it with LMQL.**
+[Website](https://lmstore.goodput.dev) · [Docs](documentation/docs/index.md) · [Quickstart](#quickstart-in-60-seconds) · [Part of Goodput OSS](https://github.com/goodput-dev)
 
-**LMStore** is the high-performance storage and server engine that ingests OpenTelemetry traces and executes queries over distributed trace data. **LMQL** is LMStore's trace-native query language.
+</div>
 
-| Component | Purpose | Analogy |
-|-----------|---------|---------|
-| **LMQL** | Query language: syntax, operators, type system | SQL |
-| **LMStore** | Storage engine: ingestion, storage, execution | PostgreSQL |
-| **`lmstore` CLI** | Command-line interface for both | psql |
+LMStore is an open-source trace store and query engine for AI observability. It ingests OpenTelemetry traces over OTLP gRPC, keeps them in columnar segments on local disk or object storage, and answers queries written in **LMQL**, its trace-native query language. LMQL reads left to right like a shell pipeline and knows what a trace is, so "an LLM call followed by a failed tool call within 10 seconds" is one `match` stage rather than a self-join.
 
-```
-┌────────────────────────────────────────────┐
-│               User Query                    │
-│  "from spans() | where status = 'error'"   │
-└────────────────────┬───────────────────────┘
-                     │
-                     ▼
-┌────────────────────────────────────────────┐
-│                  LMQL                       │
-│  • Syntax and grammar                       │
-│  • Type system (SpanStream, TraceStream)    │
-│  • Operators (where, match, summarize)      │
-└────────────────────┬───────────────────────┘
-                     │
-                     ▼
-┌────────────────────────────────────────────┐
-│                LMStore                      │
-│  • Parse and optimize LMQL queries          │
-│  • OTLP ingestion (gRPC)                    │
-│  • Storage (bf-tree, S3, WAL)               │
-│  • Execute and return results               │
-└────────────────────────────────────────────┘
-```
+<p align="center">
+  <img src="docs/assets/hero.png" alt="Terminal: lmstore server starts and reports its HTTP API, OTLP gRPC and metrics listeners; a Python script sends 40 agent traces with OpenTelemetry GenAI spans over OTLP gRPC; lmstore query then runs an LMQL match query that finds traces where a chat span is followed within 10 seconds by a failed tool call, and prints a table of trace IDs, the chat model span and the failed execute_tool refund_order span with status 'error: upstream timeout'" width="860">
+</p>
 
-## Quick Start
+## Why LMStore
 
-### 1. Build from source
+- **Answer "what happened in that agent run" in one query:** sequence (`->`, `within`) and parent/child patterns run per trace, and the spans they bind come back as columns.
+- **Keep every token count you already emit:** GenAI semantic-convention attributes (`gen_ai.request.model`, `gen_ai.usage.*`) are plain fields you can filter, group and sum, and the common ones are pushed down into the segment scan.
+- **Point your existing instrumentation at it:** any OpenTelemetry SDK or collector that exports OTLP over gRPC works unchanged; projects come from `service.namespace` or `service.name`.
+- **Run it yourself:** one Rust binary, data on local disk or S3-compatible storage, and no hosted service in the loop.
+- **See what a query will cost before it runs:** `--explain` and `POST /query/explain` show the plan, the time range and the predicates pushed into the scan.
+
+## Quickstart in 60 seconds
+
+Build from source (Rust 1.95+) and start the server with an API key for the HTTP API:
 
 ```bash
-git clone https://github.com/goodput-dev/lmstore.git
-cd lmstore
-cargo build --release
-```
-
-### 2. Start LMStore
-
-```bash
+git clone https://github.com/goodput-dev/lmstore && cd lmstore
+cargo build --release -p lmql-cli
 ./target/release/lmstore server --api-key dev-secret
 ```
 
-LMStore exposes:
-- **HTTP API** on port 8080 (`/query`, `/query/explain`, `/health`, `/status`, `/metrics`, `/admin/...`)
-- **OTLP gRPC** on port 4317
-- **Prometheus metrics** on port 9090
+It listens on **8080** (HTTP query API: `/query`, `/query/explain`, `/health`, `/status`, `/metrics`, `/admin/...`), **4317** (OTLP gRPC) and **9090** (Prometheus metrics), and stores data in `~/.lmql/data`. OTLP/HTTP on 4318 is not implemented yet: export over gRPC.
 
-Data is stored in `~/.lmql/data` (`--data-dir` to change). Configure with a
-TOML file (`--config`, see [`config/example.toml`](config/example.toml)) or
-`LMQL_*` environment variables; see `lmstore server --help` and the
-[configuration guide](documentation/docs/getting-started/configuration.md).
-OTLP/HTTP (port 4318) is not implemented yet: export over gRPC.
-
-Or with Docker:
-
-```bash
-docker build -t lmstore .
-docker run --rm -p 8080:8080 -p 4317:4317 -p 9090:9090 \
-  -e LMQL_AUTH_API_KEYS=dev-secret lmstore
-```
-
-### 3. Send traces
-
-Point your OpenTelemetry SDK or collector at LMStore over OTLP gRPC:
-
-```yaml
-# otel-collector-config.yaml
-exporters:
-  otlp:
-    endpoint: "localhost:4317"
-    tls:
-      insecure: true
-
-service:
-  pipelines:
-    traces:
-      exporters: [otlp]
-```
-
-Or send a test trace (Linux; elsewhere drop `--network host` and use `host.docker.internal:4317`):
+In a second terminal, send a test trace (Linux; elsewhere drop `--network host` and use `host.docker.internal:4317`):
 
 ```bash
 docker run --rm --network host \
@@ -101,165 +47,137 @@ docker run --rm --network host \
   traces --otlp-insecure --otlp-endpoint localhost:4317 --traces 1 --service quickstart-demo
 ```
 
-Spans are queryable once written to a segment (every 10s by default).
-
-### 4. Query your data
+Spans become queryable when the server writes them to a segment (every 10s by default). Query over HTTP, or read the data directory directly with the CLI:
 
 ```bash
 curl -X POST http://localhost:8080/query \
-  -H "Authorization: Bearer dev-secret" \
-  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer dev-secret" -H "Content-Type: application/json" \
   -d '{"query": "from spans() | where span.start_time > ago(1h) | limit 10"}'
 
-# or read the local data directory directly
-./target/release/lmstore query "from spans() | where span.start_time > ago(1h) | limit 10"
+./target/release/lmstore query 'from spans() | where span.start_time > ago(1h)
+  | select span.name, span.service, span.duration_ms | limit 10'
 ```
 
-## Features
-
-- **Full-text search** — Tantivy-powered sub-second search across error messages, span names, and attributes
-- **Sequence operators** — `->` and `within` for finding patterns like "error followed by fallback within 30s"
-- **Full-text + Sequence combo** — Combine text search with ordering constraints (unique to LMStore's LMQL)
-- **Trace-native semantics** — First-class support for parent/child relationships and structural patterns
-- **Typed stream shapes** — Explicit `SpanStream`, `TraceStream`, and `TableStream` transitions
-- **OpenTelemetry native** — OTLP gRPC ingestion with semantic convention support (OTLP/HTTP planned)
-
-## Why LMStore?
-
-**LMQL** is the query language built specifically for AI observability. **LMStore** is the storage engine that makes it fast. While general-purpose databases treat traces as logs or tables, LMQL understands trace structure natively, and LMStore provides sub-second query visibility over petabytes of trace data.
-
-### LMQL Language Features
-
-| Capability | LMQL | BTQL | Traditional SQL |
-|------------|------|------|-----------------|
-| **Full-text search** | `match "query"` (Tantivy) | `MATCH()` (Tantivy) | Custom |
-| **Sequence operators** | `a -> b within 30s` | Not supported | Complex JOINs |
-| **Full-text + Sequence** | Yes | Not supported | Not supported |
-| **Typed stream shapes** | Explicit transitions | Implicit | N/A |
-
-### LMStore Engine Features
-
-| Capability | LMStore | BrainStore | Traditional |
-|------------|---------|------------|-------------|
-| **Full-text search** | < 500ms p95 | < 500ms p95 | ~1s+ |
-| **Object-storage native** | Yes | Yes | Varies |
-| **Distributed scaling** | Independent ingest/query | Yes | Coupled |
-| **Open source** | Yes | No | Varies |
-
-### The Killer Feature: Full-Text + Sequence
-
-LMQL can combine Tantivy-powered full-text search with sequence operators. **No other query language can do this:**
+For LLM traffic, send real GenAI spans instead: [`scripts/screenshots/genai_spans.py`](scripts/screenshots/genai_spans.py) uses the OpenTelemetry Python SDK to emit agent runs with `chat` and `execute_tool` spans. Then ask for tokens by model:
 
 ```lmql
--- Find "rate limit" errors followed by model fallback within 10 seconds
-from spans(project = "agent")
-| where span.attributes.error_message match "rate limit"   -- Full-text search
-| to traces
-| match {
-    rate_limited: span(status = "error")
-    -> fallback: span(name = "llm.completion" and attributes.is_fallback = true)
-    within 10s
-  }
-| summarize count() as rate_limit_fallbacks by rate_limited.resource.service_name
-```
-
-BTQL has full-text search. BTQL has trace filtering. But BTQL **cannot combine them with ordering constraints** - you'd need post-processing.
-
-### Built for AI/LLM Debugging
-
-More examples of queries AI engineers need:
-
-```lmql
--- Find tool retry chains: failure -> same tool succeeds
-from spans(project = "agent")
-| to traces
-| match {
-    fail: span(name = "tool.call" and status = "error")
-    -> success: span(name = "tool.call" and attributes.tool = fail.attributes.tool and status = "ok")
-    within 60s
-  }
-```
-
-These queries are **4-6 lines in LMQL**. In SQL, they require complex self-joins, window functions, and careful timestamp handling — typically 25+ lines. In BTQL, they're simply not expressible.
-
-### Comparison with Alternatives
-
-Like Braintrust separates BTQL (language) from BrainStore (engine), we separate LMQL (language) from LMStore (engine):
-
-| vs. | LMStore (with LMQL) Advantage |
-|-----|--------------------------|
-| **Braintrust (BTQL + BrainStore)** | Sequence operators, full-text + sequence combo, **open source** |
-| **ClickHouse** | Trace-native semantics, no complex JOINs for patterns |
-| **Datadog** | Query depth, cost efficiency, open source |
-| **Honeycomb** | Deterministic patterns, explicit stream shapes |
-
-**Honest note:** Braintrust has advantages too - managed SaaS, evals/experiments ecosystem, enterprise adoption. Choose LMStore when you need sequence detection or prefer open source.
-
-See the full [Comparison Guide](https://lmstore.goodput.dev/compare/) for detailed analysis.
-
-## Use Cases
-
-LMStore ships ready-to-use LMQL queries for common AI/LLM debugging scenarios:
-
-- **[Tool Call Failures](https://lmstore.goodput.dev/use-cases/tool-call-failures/)** — Find failures, retries, and abandonment patterns
-- **[Model Fallbacks](https://lmstore.goodput.dev/use-cases/fallback-detection/)** — Detect GPT-4 → GPT-3.5 fallback chains
-- **[Latency Analysis](https://lmstore.goodput.dev/use-cases/latency-analysis/)** — Break down prompt-to-response time
-- **[Agent Root Cause](https://lmstore.goodput.dev/use-cases/agent-root-cause/)** — Debug complex agent failures
-
-Browse all [Use Cases](https://lmstore.goodput.dev/use-cases/).
-
-## Example
-
-Find traces where a browser tool call was followed by a fallback LLM completion:
-
-```lmql
-from spans(project = "checkout")
-| where span.ts >= now() - 24h
-| to traces by trace_id
-| match {
-    span(name = "tool.call" and attributes.tool = "browser")
-    -> span(name = "llm.completion" and attributes.model = "fallback") within 20s
-  }
+from spans(project = "support")
+| where span.attributes.gen_ai.operation.name = "chat"
 | summarize
-    count(*) as traces,
-    p95(span.duration_ms) as p95_latency
-  by resource.service.name
-| sort p95_latency desc
+    calls = count(),
+    input_tokens = sum(span.attributes.gen_ai.usage.input_tokens),
+    output_tokens = sum(span.attributes.gen_ai.usage.output_tokens),
+    p95_ms = p95(span.duration_ms)
+  by span.attributes.gen_ai.request.model
+```
+
+<p align="center">
+  <img src="docs/assets/tokens.png" alt="Terminal: lmstore query summarizing chat spans by gen_ai.request.model, returning calls, input_tokens, output_tokens and p95_ms for gpt-4o-mini, gpt-4o and claude-sonnet-4" width="760">
+</p>
+
+## LMQL at a glance
+
+A query starts with `from spans()` or `from traces()` and passes rows through `|` stages. Fields are `span.`-prefixed: `span.name`, `span.status`, `span.duration_ms`, `span.start_time`, `span.service`, `span.attributes.<key>`, `span.resource.<key>`.
+
+Failed tool calls in the last hour, slowest first:
+
+```lmql
+from spans(project = "support")
+| where span.start_time > ago(1h) and span.status matches "^error"
+| sort span.duration_ms desc
+| select span.trace_id, span.name, span.status, span.duration_ms
 | limit 20
 ```
 
-## Performance Targets
+Agent runs where a failed span sits directly under the agent span:
 
-| Query Class | SLO |
-|-------------|-----|
-| Trace-by-ID lookup | p95 < 1s |
-| Filtered span search | p95 < 5s |
-| Structural pattern match | p95 < 5s |
-| Aggregation (7-day window) | p95 < 15s |
+```lmql
+from spans(project = "support")
+| toTraces
+| match {
+    parent_of(span(span.name matches "^invoke_agent"), span(span.status matches "^error"))
+  }
+| limit 20
+```
 
-## Documentation
+Compare two models' latency side by side:
 
-Full documentation is available at [lmstore.goodput.dev](https://lmstore.goodput.dev) and in [`documentation/`](documentation/docs):
+```lmql
+diff (
+  from spans() | where span.attributes.gen_ai.request.model = "gpt-4o"
+  | summarize p95_ms = p95(span.duration_ms) by span.service
+) vs (
+  from spans() | where span.attributes.gen_ai.request.model = "gpt-4o-mini"
+  | summarize p95_ms = p95(span.duration_ms) by span.service
+)
+```
 
-- [Quickstart](https://lmstore.goodput.dev/quickstart/) — Installation and first query
-- [LMQL Language Reference](https://lmstore.goodput.dev/language/) — Query syntax and semantics
-- [LMStore Engine](https://lmstore.goodput.dev/engine/) — Storage and server design
-- [API Reference](documentation/docs/api) — REST and CLI usage
+Every ```lmql block in this README, [`docs/language.md`](docs/language.md) and `documentation/docs/` is parsed in CI (`crates/lmql-query/tests/doc_examples.rs`). The [language reference](docs/language.md) covers the grammar, fields, functions and current limitations.
 
-## Technical Stack
+`--explain` (or `POST /query/explain`) shows the plan before you run it, including the time range and the predicates pushed into the segment scan:
 
-LMStore is built on a carefully chosen foundation:
+<p align="center">
+  <img src="docs/assets/explain.png" alt="Terminal: curl POST /query/explain for a query filtering the last hour and gen_ai.request.model = gpt-4o, piped to jq; the plan shows Aggregate over Filter over SpanScan with project=support, a time_range and pushdown of start_time and request_model in (gpt-4o)" width="860">
+</p>
 
-- **[bf-tree](https://github.com/microsoft/bf-tree)** — Hot mutable indexing and candidate generation
-- **[sled](https://sled.rs)** — Local durable metadata and WAL
-- **[rkyv](https://rkyv.org)** — Zero-copy binary serialization (WAL, manifests, index entries)
-- **[Vortex](https://vortex.dev)** — Columnar segment files with ranged reads and scan pushdown ([format v2](docs/segment-format-v2.md))
-- **[async-nng](https://docs.rs/async-nng)** — Distributed messaging
+## Features
 
-## Contributing
+| Area | What exists today |
+|---|---|
+| **Ingest** | OTLP gRPC (`:4317`) with a write-ahead log; project from `service.namespace`, `lmql.project` or `service.name` (or the `x-lmql-project` header) |
+| **Query language** | `where`, `select`, `summarize ... by` (`count`, `count(distinct)`, `sum`, `avg`, `min`, `max`, `p50`/`p90`/`p95`/`p99`), `sort`, `limit`, `toTraces`, `match` with `->`/`within`, `not`, `parent_of`/`child_of`/`ancestor_of`/`descendant_of`, `let` + `exists`, `window tumble/hop`, `diff ... vs ...`, regex (`matches`) and full-text (`match`); SQL `SELECT` is also accepted |
+| **Query surfaces** | HTTP `POST /query` and `/query/explain` with API-key auth; `lmstore query` with `--explain`, `--profile`, `--estimate` and table, JSON or CSV output |
+| **Storage** | Vortex columnar segments with per-range checksums, scan pushdown (time, project, name, service, status, kind, GenAI model and token columns, attributes), local disk or S3-compatible object storage, hot/archive tiers and retention |
+| **Indexes** | Trace index, time buckets, numeric range and full-text (Tantivy) indexes |
+| **Operations** | Prometheus metrics, `/health` and `/status`, admin API, scheduled compaction, index repair, retention and blob GC; `lmstore storage verify / migrate / compact / delete-project ...` |
+| **Configuration** | TOML file (`--config`, see [`config/example.toml`](config/example.toml)), `LMQL_*` environment variables, flags |
 
-We welcome contributions to LMStore and its LMQL language! See our [development guide](documentation/docs/contributing/development.md) for setup instructions and guidelines.
+## Roadmap
 
-## License
+- Telemetry from coding agents (Claude Code, Codex, Gemini CLI, Copilot, …): one-command connection, OTLP logs and metrics, one schema across harnesses ([design](docs/design/coding-harness-telemetry.md))
+- OTLP over HTTP (port 4318)
+- Evals, datasets and experiments on top of stored traces: scores attached to traces, datasets built from queries, and experiment comparisons
+- A web UI for browsing traces and running LMQL
+- `sort` and `where` over aggregated rows, and null-safe comparisons on missing attributes ([known limitations](docs/language.md#11-known-limitations))
 
-Apache-2.0 — see [LICENSE](LICENSE) for details.
+Longer notes: [docs/roadmap.md](docs/roadmap.md).
+
+## How it fits
+
+LMStore is part of Goodput OSS. Each tool stands on its own; they work best together.
+
+| tool | what it does | site |
+|---|---|---|
+| **[ultrallm](https://github.com/goodput-dev/ultrallm)** | Run every LLM provider behind one gateway your security team will approve: OpenAI-compatible, virtual keys, budgets, caching, guardrails, tamper-evident audit and signed builds. | [ultrallm.goodput.dev](https://ultrallm.goodput.dev) |
+| **LMStore** (this repo) | See what your models actually did: store every trace over OTLP and query it with **LMQL**, a query language built for LLM traces. | [lmstore.goodput.dev](https://lmstore.goodput.dev) |
+| **[simllm](https://github.com/goodput-dev/simllm)** | Test your LLM stack without paying for tokens: a synthetic provider with realistic streaming, latency, refusals and errors, fully offline. | [simllm.goodput.dev](https://simllm.goodput.dev) |
+| **[lmdistill](https://github.com/goodput-dev/lmdistill)** | Research automated distillation end to end: find the workloads worth distilling, generate data from a teacher, train a student and check it before it ships. | [lmdistill.goodput.dev](https://lmdistill.goodput.dev) |
+| **[route-switch](https://github.com/goodput-dev/route-switch)** | Route across providers and let prompts improve themselves: an OpenAI-compatible router with MIPROv2 prompt optimisation and per-route analytics. | [route-switch.goodput.dev](https://route-switch.goodput.dev) |
+| **[goodput](https://github.com/goodput-dev/goodput)** | Drive Goodput from your terminal or scripts: workloads, receipts, guards, estimates and chat. | [docs.goodput.dev](https://docs.goodput.dev) |
+
+LMStore is where the suite's traces land: point ultrallm's or route-switch's OpenTelemetry export at its OTLP port, use simllm as an offline upstream to generate traffic in tests, and query the stored runs to pick the workloads lmdistill should work on.
+
+## Docs and configuration
+
+- **Getting started:** [installation](documentation/docs/getting-started/installation.md), [quickstart](documentation/docs/getting-started/quickstart.md), [configuration](documentation/docs/getting-started/configuration.md) (config file and `LMQL_*` variables).
+- **LMQL:** [language reference](docs/language.md), [guides](documentation/docs/guides/), [use cases](documentation/docs/use-cases/index.md).
+- **APIs:** [REST API](documentation/docs/api/rest-api.md), [CLI](documentation/docs/api/cli.md), [OTLP ingest](documentation/docs/api/otlp-ingest.md).
+- **Internals:** [architecture](docs/architecture.md), [segment format v2](docs/segment-format-v2.md), [performance](docs/performance.md).
+
+The docs site sources are in [`documentation/`](documentation/) (MkDocs), published at [lmstore.goodput.dev](https://lmstore.goodput.dev).
+
+## Development
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+`scripts/screenshots/run.sh` regenerates the images in `docs/assets/` from a real server, real OTLP spans and real queries (it needs `uv`, `jq` and a headless Chromium).
+
+## Contributing, security, licence
+
+Issues and pull requests are welcome; run the three commands above before opening one. Report security problems privately through GitHub's "Report a vulnerability", not in a public issue.
+
+Apache-2.0 (declared in [`Cargo.toml`](Cargo.toml)). © Goodput
