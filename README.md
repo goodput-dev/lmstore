@@ -5,7 +5,7 @@
 **See what your models actually did: store every LLM and agent trace over OpenTelemetry, and ask it questions in LMQL.**
 
 [![Test](https://github.com/goodput-dev/lmstore/actions/workflows/test.yml/badge.svg)](https://github.com/goodput-dev/lmstore/actions/workflows/test.yml)
-[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue.svg)](Cargo.toml)
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-lmstore.goodput.dev-c6ef3a.svg)](https://lmstore.goodput.dev)
 [![Rust 1.95+](https://img.shields.io/badge/rust-1.95+-orange.svg)](https://www.rust-lang.org)
 
@@ -180,4 +180,4 @@ cargo test --workspace
 
 Issues and pull requests are welcome; run the three commands above before opening one. Report security problems privately through GitHub's "Report a vulnerability", not in a public issue.
 
-Apache-2.0 (declared in [`Cargo.toml`](Cargo.toml)). © Goodput
+[Apache-2.0](LICENSE). Copyright 2026 Goodput.
