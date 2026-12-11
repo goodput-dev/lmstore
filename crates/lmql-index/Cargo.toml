@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Index layer for LMQL (trace_id index, time partitions)"
+description = "Index layer for LMStore (trace_id index, time partitions)"
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 lmql-core = { workspace = true }

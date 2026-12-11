@@ -105,7 +105,7 @@ impl VerifyReport {
             .count()
     }
 
-    /// Healthy segments that `lmql storage migrate` would still upgrade.
+    /// Healthy segments that `lmstore storage migrate` would still upgrade.
     pub fn needs_upgrade(&self) -> usize {
         self.checks
             .iter()

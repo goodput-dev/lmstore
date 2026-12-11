@@ -269,7 +269,7 @@ impl RecommendationEngine {
                 priority: Priority::Low,
                 commands: vec![
                     "# Drain and remove a query worker".to_string(),
-                    "lmql admin drain-worker --server <worker-url> --wait".to_string(),
+                    "lmstore admin drain-worker --server <worker-url> --wait".to_string(),
                     "# Then terminate the worker instance".to_string(),
                 ],
                 impact: format!(
@@ -291,7 +291,7 @@ impl RecommendationEngine {
                 priority: Priority::Low,
                 commands: vec![
                     "# Drain and remove an ingest worker".to_string(),
-                    "lmql admin drain-worker --server <worker-url> --wait".to_string(),
+                    "lmstore admin drain-worker --server <worker-url> --wait".to_string(),
                     "# Then terminate the worker instance".to_string(),
                 ],
                 impact: format!(

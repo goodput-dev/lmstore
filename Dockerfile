@@ -1,10 +1,10 @@
-# LMQL Server Dockerfile
+# LMStore Dockerfile
 # Multi-stage build for minimal production image
 
 # =============================================================================
 # Build Stage
 # =============================================================================
-FROM rust:1.75-bookworm AS builder
+FROM rust:1.95-bookworm AS builder
 
 # Install build dependencies
 RUN apt-get update && apt-get install -y \
@@ -20,8 +20,10 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
-# Build release binaries
-RUN cargo build --release --bin lmql-server --bin lmql-cli
+# Build the `lmstore` binary (crate lmql-cli).
+# TODO: there is no standalone server binary yet (crates/lmql-server is a
+# library only); the ENTRYPOINT below needs one before this image can serve.
+RUN cargo build --release --bin lmstore
 
 # =============================================================================
 # Runtime Stage
@@ -38,8 +40,9 @@ RUN apt-get update && apt-get install -y \
 RUN useradd -m -u 1000 -s /bin/bash lmql
 
 # Copy binaries from builder
-COPY --from=builder /app/target/release/lmql-server /usr/local/bin/
-COPY --from=builder /app/target/release/lmql-cli /usr/local/bin/
+COPY --from=builder /app/target/release/lmstore /usr/local/bin/
+# Compatibility alias for the pre-rename CLI name
+RUN ln -s /usr/local/bin/lmstore /usr/local/bin/lmql
 
 # Create data directory
 RUN mkdir -p /var/lib/lmql/data && chown -R lmql:lmql /var/lib/lmql
@@ -68,5 +71,5 @@ ENV LMQL_SERVER_HTTP_ADDRESS=0.0.0.0:8080 \
     RUST_LOG=info
 
 # Default command
-ENTRYPOINT ["lmql-server"]
+ENTRYPOINT ["lmstore-server"]
 CMD ["--data-dir", "/var/lib/lmql/data"]

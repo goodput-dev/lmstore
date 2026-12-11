@@ -1,4 +1,4 @@
-# LMQL Implementation Roadmap
+# LMStore Implementation Roadmap
 
 ## Overview
 
@@ -53,7 +53,7 @@ Implementation roadmap for LMQL: MVP-first approach with dev focus initially, op
   - Manifest v2: per-segment tier (hot/archive); v1 manifests still readable
 - [x] Scan pushdown (projection + time/project/name/service/status/kind/attribute filters, string patterns and regexes, `or`) with an equivalence test against full decode
 - [x] Retention (hot -> archive -> delete), project deletion, content-addressed media blobs
-- [x] `lmql storage verify | migrate | retention apply | delete-project | gc-blobs | repair-indexes | backfill-trace-index | compact` (through the server's admin API when it runs)
+- [x] `lmstore storage verify | migrate | retention apply | delete-project | gc-blobs | repair-indexes | backfill-trace-index | compact` (through the server's admin API when it runs)
 - [x] Scheduled maintenance in the server (compaction, index repair, retention, blob GC, trace-index backfill)
 
 #### 0.3 Ingest Pipeline
@@ -79,7 +79,7 @@ Implementation roadmap for LMQL: MVP-first approach with dev focus initially, op
 # scripts/demo-phase0.sh - Run after Phase 0 completion
 
 # 1. Start LMQL server in single-node mode
-lmql-server --config config/dev.toml &
+lmstore-server --config config/dev.toml &
 sleep 2
 
 # 2. Generate synthetic OTLP spans using otel-cli or test harness
@@ -93,25 +93,25 @@ cargo run --bin lmql-test-gen -- \
 sleep 15
 
 # 4. Verify segments in object storage
-lmql storage list
+lmstore storage list
 # Expected: segments/<project_hash>/YYYY/MM/DD/<uuid>.vortex (v2, hot)
 
 # 5. Verify segment integrity (all segments, or --segment <path|key|id>)
-lmql storage verify
+lmstore storage verify
 # Expected: "Checked N segments (0 v1, N v2): N ok, 0 failed"
 
 # 5b. Rewrite legacy v1 (.seg) segments as v2
-lmql storage migrate --dry-run
+lmstore storage migrate --dry-run
 
 # 6. Test trace_id lookup via index
-lmql-cli index lookup --trace-id <trace_id_from_step_2>
+lmstore index lookup --trace-id <trace_id_from_step_2>
 # Expected: Returns segment location and byte offset
 
 # 7. Test crash recovery
-kill -9 $(pgrep lmql-server)
-lmql-server --config config/dev.toml &
+kill -9 $(pgrep lmstore-server)
+lmstore-server --config config/dev.toml &
 sleep 2
-lmql-cli index lookup --trace-id <same_trace_id>
+lmstore index lookup --trace-id <same_trace_id>
 # Expected: Same result as step 6 (WAL recovered)
 
 # 8. Verify metrics
@@ -243,7 +243,7 @@ async fn demo_phase0_crash_recovery() {
 # scripts/demo-phase1.sh - Run after Phase 1 completion
 
 # 1. Start server and ingest demo data
-lmql-server --config config/dev.toml &
+lmstore-server --config config/dev.toml &
 sleep 2
 
 # Generate realistic agent trace data
@@ -257,7 +257,7 @@ sleep 15  # Wait for flush
 
 # 2. Basic SpanStream query
 echo "=== SpanStream Query ==="
-lmql-cli query '
+lmstore query '
 from spans(project = "demo")
 | where span.name = "llm.completion"
 | select span.trace_id, span.name, span.duration_ms
@@ -266,7 +266,7 @@ from spans(project = "demo")
 
 # 3. TraceStream query with structural match
 echo "=== Structural Match Query ==="
-lmql-cli query '
+lmstore query '
 from spans(project = "demo")
 | where span.ts >= now() - 1h
 | to traces by trace_id
@@ -279,7 +279,7 @@ from spans(project = "demo")
 
 # 4. Named bindings in match
 echo "=== Named Binding Query ==="
-lmql-cli query '
+lmstore query '
 from spans(project = "demo")
 | to traces by trace_id
 | match {
@@ -292,7 +292,7 @@ from spans(project = "demo")
 
 # 5. EXPLAIN output
 echo "=== EXPLAIN Output ==="
-lmql-cli query --explain '
+lmstore query --explain '
 from spans(project = "demo")
 | where span.ts >= now() - 24h
 | to traces by trace_id
@@ -308,11 +308,11 @@ from spans(project = "demo")
 
 # 6. Error handling demo
 echo "=== Parser Error ==="
-lmql-cli query 'from spans(project = "demo") | where' 2>&1
+lmstore query 'from spans(project = "demo") | where' 2>&1
 # Expected: E_PARSE_001: Unexpected end of input at line 1, column 42
 
 echo "=== Type Error ==="
-lmql-cli query '
+lmstore query '
 from spans(project = "demo")
 | summarize count(*) by span.name
 ' 2>&1
@@ -321,7 +321,7 @@ from spans(project = "demo")
 
 # 7. Pagination demo
 echo "=== Pagination ==="
-lmql-cli query --cursor "" --page-size 5 '
+lmstore query --cursor "" --page-size 5 '
 from spans(project = "demo")
 | select span.trace_id, span.name
 | sort span.ts desc
@@ -582,7 +582,7 @@ async fn demo_phase1_end_to_end() {
 # === Part A: Aggregation Demo ===
 
 echo "=== Aggregation Query ==="
-lmql-cli query '
+lmstore query '
 from spans(project = "demo")
 | where span.ts >= now() - 24h
 | summarize
@@ -595,7 +595,7 @@ from spans(project = "demo")
 '
 
 echo "=== Let Bindings ==="
-lmql-cli query '
+lmstore query '
 let slow_llm = span(name = "llm.completion" and duration_ms > 2000);
 
 from spans(project = "demo")
@@ -608,7 +608,7 @@ from spans(project = "demo")
 # === Part B: Full Structural Operators ===
 
 echo "=== Parent/Child Query ==="
-lmql-cli query '
+lmstore query '
 from spans(project = "demo")
 | to traces by trace_id
 | where exists span p where p.name = "agent.step"
@@ -618,7 +618,7 @@ from spans(project = "demo")
 '
 
 echo "=== Ancestor/Descendant Query ==="
-lmql-cli query '
+lmstore query '
 from spans(project = "demo")
 | to traces by trace_id
 | where exists span root where root.name = "api.request"
@@ -631,15 +631,15 @@ from spans(project = "demo")
 
 echo "=== Starting 3-node sharded cluster ==="
 # Node 1: Coordinator + Index Shard 0
-lmql-server --role coordinator --shard 0 --config config/node1.toml &
+lmstore-server --role coordinator --shard 0 --config config/node1.toml &
 # Node 2: Index Shard 1
-lmql-server --role index --shard 1 --config config/node2.toml &
+lmstore-server --role index --shard 1 --config config/node2.toml &
 # Node 3: Index Shard 2
-lmql-server --role index --shard 2 --config config/node3.toml &
+lmstore-server --role index --shard 2 --config config/node3.toml &
 sleep 5
 
 # Verify cluster health
-lmql-cli admin status
+lmstore admin status
 # Expected: Shows 3 healthy nodes, shard distribution
 
 # Ingest with high volume
@@ -654,7 +654,7 @@ sleep 30
 
 # Query across shards
 echo "=== Cross-Shard Query ==="
-lmql-cli query '
+lmstore query '
 from spans(project = "demo")
 | where span.ts >= now() - 1h
 | summarize count(*) as total by resource.service.name
@@ -662,7 +662,7 @@ from spans(project = "demo")
 
 # PROFILE to show distributed execution
 echo "=== PROFILE Output ==="
-lmql-cli query --profile '
+lmstore query --profile '
 from spans(project = "demo")
 | to traces by trace_id
 | match { span(name = "api.request") -> span(name = "db.query") within 5s }
@@ -673,7 +673,7 @@ from spans(project = "demo")
 # === Part D: Streaming Mode Demo ===
 
 echo "=== Streaming Query (run in background) ==="
-lmql-cli query --streaming '
+lmstore query --streaming '
 mode streaming
 from spans(project = "demo")
 | where span.attributes.http.status_code >= 500
@@ -699,7 +699,7 @@ kill $STREAM_PID
 # === Part E: SQL Mode Demo ===
 
 echo "=== SQL Mode (auto-detected) ==="
-lmql-cli query '
+lmstore query '
 SELECT span.name, COUNT(*) as cnt, AVG(span.duration_ms) as avg_ms
 FROM spans
 WHERE project = "demo" AND span.ts >= NOW() - INTERVAL 24 HOUR
@@ -709,7 +709,7 @@ LIMIT 10
 '
 
 echo "=== Explicit Mode Override ==="
-lmql-cli query --mode lmql '
+lmstore query --mode lmql '
 from spans(project = "demo")
 | where span.ts >= now() - 24h
 | summarize count(*) by span.name
@@ -925,7 +925,7 @@ async fn demo_phase2_profile() {
 - [ ] Per-tenant resource accounting
 
 #### 3.2 Operational Tooling
-- [x] `lmql admin` CLI commands:
+- [x] `lmstore admin` CLI commands:
   - `status`, `check`
   - `list-workers`, `drain-worker`
   - `add-shard`, `drain-shard`, `migrate-buckets`
@@ -987,8 +987,8 @@ async fn demo_phase2_profile() {
 
 echo "=== Multi-Tenant Setup ==="
 # Create tenants
-lmql-cli admin tenant create --name "acme-corp" --api-key "acme-key-xxx"
-lmql-cli admin tenant create --name "globex-inc" --api-key "globex-key-yyy"
+lmstore admin tenant create --name "acme-corp" --api-key "acme-key-xxx"
+lmstore admin tenant create --name "globex-inc" --api-key "globex-key-yyy"
 
 # Ingest for each tenant
 LMQL_API_KEY=acme-key-xxx cargo run --bin lmql-test-gen -- \
@@ -999,12 +999,12 @@ LMQL_API_KEY=globex-key-yyy cargo run --bin lmql-test-gen -- \
 
 # Verify isolation
 echo "=== Tenant Isolation Test ==="
-LMQL_API_KEY=acme-key-xxx lmql-cli query '
+LMQL_API_KEY=acme-key-xxx lmstore query '
 from spans(project = "prod") | summarize count(*) as total
 '
 # Expected: total = 1000 (only acme-corp spans)
 
-LMQL_API_KEY=globex-key-yyy lmql-cli query '
+LMQL_API_KEY=globex-key-yyy lmstore query '
 from spans(project = "prod") | summarize count(*) as total
 '
 # Expected: total = 1000 (only globex-inc spans)
@@ -1012,36 +1012,36 @@ from spans(project = "prod") | summarize count(*) as total
 # === Part B: Admin CLI Demo ===
 
 echo "=== Cluster Status ==="
-lmql-cli admin status
+lmstore admin status
 # Shows: nodes, shards, health, version
 
 echo "=== Worker Management ==="
-lmql-cli admin list-workers
-lmql-cli admin drain-worker --id worker-2 --graceful
-lmql-cli admin list-workers  # worker-2 shows draining
+lmstore admin list-workers
+lmstore admin drain-worker --id worker-2 --graceful
+lmstore admin list-workers  # worker-2 shows draining
 
 echo "=== Shard Operations ==="
-lmql-cli admin add-shard --node node-4
-lmql-cli admin migrate-buckets --from-shard 0 --buckets 100-199 --to-shard 3
-lmql-cli admin drain-shard --id 1 --target-shards 0,2,3
+lmstore admin add-shard --node node-4
+lmstore admin migrate-buckets --from-shard 0 --buckets 100-199 --to-shard 3
+lmstore admin drain-shard --id 1 --target-shards 0,2,3
 
 echo "=== Index Rebuild ==="
-lmql-cli admin rebuild-index --shard 0 --from-segments
+lmstore admin rebuild-index --shard 0 --from-segments
 # Progress: [=====>    ] 50% - Rebuilding bucket 1450...
 
 echo "=== Segment Verification ==="
-lmql-cli admin verify-segments --bucket lmql-segments --time-range "24h"
+lmstore admin verify-segments --bucket lmql-segments --time-range "24h"
 # Output: 1234 segments verified, 0 corrupt, 0 missing
 
 echo "=== Recovery Demo ==="
 # Simulate node failure
 docker stop lmql-node-2
-lmql-cli admin status  # Shows node-2 unhealthy
+lmstore admin status  # Shows node-2 unhealthy
 
 # Recovery from object storage
-lmql-cli admin recover --node node-2 --from-object-storage
+lmstore admin recover --node node-2 --from-object-storage
 docker start lmql-node-2
-lmql-cli admin status  # Shows node-2 recovering...
+lmstore admin status  # Shows node-2 recovering...
 
 # === Part C: Observability Demo ===
 
@@ -1057,7 +1057,7 @@ docker logs lmql-coordinator --tail 20 | jq .
 # {"level":"info","ts":"...","msg":"query_completed","trace_id":"...","latency_ms":45}
 
 echo "=== Distributed Tracing (dogfood) ==="
-lmql-cli query '
+lmstore query '
 from spans(project = "__lmql_internal__")
 | where span.ts >= now() - 1h
 | to traces by trace_id
@@ -1069,7 +1069,7 @@ from spans(project = "__lmql_internal__")
 # === Part D: Scale Automation Demo ===
 
 echo "=== Scale Triggers ==="
-lmql-cli admin scale-status
+lmstore admin scale-status
 # Output:
 # Current stage: 2 (distributed query)
 # Scale triggers:
@@ -1083,19 +1083,19 @@ echo "=== Auto-Scale Test ==="
 cargo run --bin lmql-load-gen -- --rate 100000 --duration 60s &
 
 # Watch auto-scaler
-watch -n 5 'lmql-cli admin scale-status'
+watch -n 5 'lmstore admin scale-status'
 # Should show: "Scaling: Adding ingest worker..."
 
 # === Part E: Security Demo ===
 
 echo "=== Authentication ==="
 # Invalid key rejected
-LMQL_API_KEY=invalid-key lmql-cli query 'from spans(project = "x")' 2>&1
+LMQL_API_KEY=invalid-key lmstore query 'from spans(project = "x")' 2>&1
 # Error: 401 Unauthorized
 
 # Rate limiting
 for i in {1..100}; do
-  LMQL_API_KEY=acme-key-xxx lmql-cli query 'from spans(project = "prod") | limit 1' &
+  LMQL_API_KEY=acme-key-xxx lmstore query 'from spans(project = "prod") | limit 1' &
 done
 wait
 # Some requests should show: "429 Too Many Requests"
@@ -1255,20 +1255,20 @@ async fn demo_phase3_rate_limiting() {
 set -e
 
 echo "=== Phase 0: Foundation ==="
-lmql-cli storage list --bucket lmql-segments
-lmql-cli index lookup --trace-id "smoke-test-trace" || true
+lmstore storage list --bucket lmql-segments
+lmstore index lookup --trace-id "smoke-test-trace" || true
 
 echo "=== Phase 1: MVP Query ==="
-lmql-cli query 'from spans(project = "test") | limit 1'
-lmql-cli query --explain 'from spans(project = "test") | limit 1'
+lmstore query 'from spans(project = "test") | limit 1'
+lmstore query --explain 'from spans(project = "test") | limit 1'
 
 echo "=== Phase 2: Scale & Stream ==="
-lmql-cli query 'from spans(project = "test") | summarize count(*) by span.name | limit 5'
-lmql-cli admin list-workers
+lmstore query 'from spans(project = "test") | summarize count(*) by span.name | limit 5'
+lmstore admin list-workers
 
 echo "=== Phase 3: Production ==="
-lmql-cli admin status
-lmql-cli admin scale-status
+lmstore admin status
+lmstore admin scale-status
 curl -s http://localhost:9090/metrics | grep lmql_ | head -5
 
 echo "=== All phases operational ==="

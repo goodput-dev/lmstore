@@ -36,20 +36,20 @@ curl http://localhost:8080/admin/status
 
 ```bash
 # Check scale triggers
-lmql admin scale-status --server http://localhost:8080
+lmstore admin scale-status --server http://localhost:8080
 
 # Get scaling recommendations
-lmql admin recommend --server http://localhost:8080 --detailed
+lmstore admin recommend --server http://localhost:8080 --detailed
 ```
 
 ### Rolling Restart
 
 ```bash
 # Drain a worker before shutdown
-lmql admin drain-worker --server http://localhost:8080 --timeout 60 --wait
+lmstore admin drain-worker --server http://localhost:8080 --timeout 60 --wait
 
 # Check worker readiness
-lmql admin ready --server http://localhost:8080
+lmstore admin ready --server http://localhost:8080
 ```
 
 ## Monitoring

@@ -17,7 +17,7 @@ The simplest deployment uses local file storage.
 cargo build --release
 
 # Or use the pre-built binary
-./lmql-server --config config.toml
+./lmstore-server --config config.toml
 ```
 
 ### Configuration
@@ -218,7 +218,7 @@ services:
 
   lmql-coordinator:
     build: .
-    command: lmql-server --config /etc/lmql/config.toml
+    command: lmstore-server --config /etc/lmql/config.toml
     depends_on:
       - redis
       - minio
@@ -234,7 +234,7 @@ services:
 
   lmql-ingest-worker:
     build: .
-    command: lmql-server --mode ingest-only
+    command: lmstore-server --mode ingest-only
     depends_on:
       - redis
       - minio

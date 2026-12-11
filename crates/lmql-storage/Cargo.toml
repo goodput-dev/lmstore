@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Storage layer for LMQL (segments, object storage)"
+description = "Storage layer for LMStore (segments, object storage)"
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 lmql-core = { workspace = true }

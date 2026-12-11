@@ -1,10 +1,10 @@
-# LMQL Helm Chart Values
-# ======================
+# LMStore Helm Chart Values
+# =========================
 
 replicaCount: 2
 
 image:
-  repository: lmql/lmql-server
+  repository: ghcr.io/goodput-dev/lmstore
   pullPolicy: IfNotPresent
   tag: ""  # Defaults to Chart.appVersion
 

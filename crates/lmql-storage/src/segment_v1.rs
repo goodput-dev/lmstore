@@ -1,7 +1,7 @@
 //! Legacy segment format v1: a single rkyv blob (`.seg`).
 //!
 //! v1 is **read-only** in production: data already in object storage stays
-//! readable, and compaction / `lmql storage migrate` rewrite it as v2.
+//! readable, and compaction / `lmstore storage migrate` rewrite it as v2.
 //! [`encode`] exists only so tests, benches and migration fixtures can produce
 //! v1 bytes; nothing in the write path calls it.
 //!

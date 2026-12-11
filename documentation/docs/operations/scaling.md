@@ -25,7 +25,7 @@ LMQL monitors three key metrics to determine when scaling is needed:
 
 ```bash
 # Get current scale status
-lmql admin scale-status --server http://localhost:8080
+lmstore admin scale-status --server http://localhost:8080
 ```
 
 Output example:
@@ -57,7 +57,7 @@ Trigger Status:
 
 ```bash
 # Get scaling recommendations
-lmql admin recommend --server http://localhost:8080 --detailed
+lmstore admin recommend --server http://localhost:8080 --detailed
 ```
 
 Output example:
@@ -86,7 +86,7 @@ Recommendations:    2
      export LMQL_STORAGE_BACKEND=s3
      export LMQL_S3_BUCKET=your-bucket
      export LMQL_S3_REGION=us-east-1
-     lmql-server --config config.toml
+     lmstore-server --config config.toml
 ```
 
 ## Stage Transitions
@@ -115,7 +115,7 @@ region = "us-east-1"
 EOF
 
 # Restart
-lmql-server --config config.toml
+lmstore-server --config config.toml
 ```
 
 ### Stage 1 → Stage 2 (Add Workers)
@@ -132,20 +132,20 @@ Steps:
 
 ```bash
 # Start coordinator
-lmql-server --mode full --distributed --redis-url redis://redis:6379
+lmstore-server --mode full --distributed --redis-url redis://redis:6379
 
 # Add ingest workers
-lmql-server --mode ingest-only --distributed --redis-url redis://redis:6379
+lmstore-server --mode ingest-only --distributed --redis-url redis://redis:6379
 
 # Add query workers
-lmql-server --mode query-only --distributed --redis-url redis://redis:6379
+lmstore-server --mode query-only --distributed --redis-url redis://redis:6379
 ```
 
 ### Adding Workers
 
 **Add Ingest Worker:**
 ```bash
-lmql-server --mode ingest-only \
+lmstore-server --mode ingest-only \
   --distributed \
   --redis-url redis://redis:6379 \
   --s3-bucket lmql-data
@@ -153,7 +153,7 @@ lmql-server --mode ingest-only \
 
 **Add Query Worker:**
 ```bash
-lmql-server --mode query-only \
+lmstore-server --mode query-only \
   --distributed \
   --redis-url redis://redis:6379 \
   --s3-bucket lmql-data
@@ -165,7 +165,7 @@ Use the drain procedure for graceful removal:
 
 ```bash
 # 1. Drain the worker
-lmql admin drain-worker --server http://worker:8080 --timeout 60 --wait
+lmstore admin drain-worker --server http://worker:8080 --timeout 60 --wait
 
 # 2. Verify ready returns 503
 curl http://worker:8080/admin/ready

@@ -1,4 +1,4 @@
-# LMQL Architecture Specification
+# LMStore Architecture Specification
 
 ## 1. Topology
 
@@ -47,7 +47,7 @@ The full schema and rationale are in [segment-format-v2.md](segment-format-v2.md
 
 Each segment holds exactly one project, so retention, archival and tenant deletion are object moves and deletes.
 Readers open only the file tail and then fetch the byte ranges of the columns and chunks a scan needs (projection and filter pushdown).
-Legacy format v1 segments (`.seg`, one rkyv blob) remain readable; compaction and `lmql storage migrate` rewrite them as v2.
+Legacy format v1 segments (`.seg`, one rkyv blob) remain readable; compaction and `lmstore storage migrate` rewrite them as v2.
 
 ### 3.1.1 Tiers and retention
 
@@ -410,7 +410,7 @@ scale_in:
 1. Deploy new worker node:
    config set role = "ingest-worker"  # or "query-worker"
    config set coordinator.address = "<coordinator>:9100"
-   lmql start
+   lmstore start
 
 2. Worker auto-registers with coordinator
 
@@ -424,17 +424,17 @@ Time to effect: ~30 seconds
 **Scale-down (remove workers):**
 ```
 1. Mark worker for drain:
-   lmql admin drain-worker --address <worker>:9100 --timeout 60s
+   lmstore admin drain-worker --address <worker>:9100 --timeout 60s
    # Stops accepting new work, completes in-flight
 
 2. Wait for drain completion:
    # "worker drained" logged when complete
 
 3. Remove from cluster:
-   lmql admin remove-worker --address <worker>:9100
+   lmstore admin remove-worker --address <worker>:9100
 
 4. Stop worker:
-   lmql stop
+   lmstore stop
 
 Safety: Never scale below min_workers; drain ensures no dropped requests
 Time to effect: ~60-90 seconds
@@ -447,18 +447,18 @@ Time to effect: ~60-90 seconds
 1. Deploy new shard node:
    config set role = "index-shard"
    config set coordinator.address = "<coordinator>:9100"
-   lmql start
+   lmstore start
 
 2. Register with coordinator:
-   lmql admin add-shard --address <new-node>:9100
+   lmstore admin add-shard --address <new-node>:9100
    # Coordinator assigns shard_id and bucket range
 
 3. Enable dual-write for affected buckets:
    # Automatic: new writes go to both old and new owner
 
 4. Migrate existing bucket data:
-   lmql admin migrate-buckets --to-shard <N> --background
-   # Progress visible via: lmql admin migration-status
+   lmstore admin migrate-buckets --to-shard <N> --background
+   # Progress visible via: lmstore admin migration-status
 
 5. Switch to new shard map:
    # Automatic when migration completes
@@ -470,23 +470,23 @@ Time to effect: 5-30 minutes (depending on bucket data volume)
 **Scale-down (remove shard):**
 ```
 1. Check feasibility:
-   lmql admin check-shard-removal --shard <N>
+   lmstore admin check-shard-removal --shard <N>
    # Verifies remaining nodes can absorb buckets
 
 2. Initiate shard drain:
-   lmql admin drain-shard --shard <N>
+   lmstore admin drain-shard --shard <N>
    # Migrates buckets to other shards
    # New writes route to new owners immediately
 
 3. Wait for migration:
-   lmql admin migration-status --shard <N>
+   lmstore admin migration-status --shard <N>
    # "shard <N> drained" when complete
 
 4. Remove from cluster:
-   lmql admin remove-shard --shard <N>
+   lmstore admin remove-shard --shard <N>
 
 5. Stop shard node:
-   lmql stop
+   lmstore stop
 
 Safety: Fails if remaining shards cannot absorb load
 Time to effect: 10-60 minutes
@@ -631,24 +631,24 @@ Procedure:
    config set storage.object.region = "<region>"
 
 2. Initialize local state:
-   lmql init --data-dir /data/lmql
+   lmstore init --data-dir /data/lmql
    # Creates sled database and bf-tree directories
 
 3. Verify object storage connectivity:
-   lmql admin check object-storage
+   lmstore admin check object-storage
    # Tests read/write/delete permissions
 
 4. Start service:
-   lmql start
+   lmstore start
    # Service is ready when "initialization complete" logged
 
 5. Verify end-to-end:
-   lmql admin ingest-test --spans 100
-   lmql admin query-test
+   lmstore admin ingest-test --spans 100
+   lmstore admin query-test
    # Confirms ingest → storage → query path works
 ```
 
-Health check: `lmql admin status` shows storage.mode = "object" and all checks passing.
+Health check: `lmstore admin status` shows storage.mode = "object" and all checks passing.
 
 #### Transition 0→1: Add ingest workers
 
@@ -662,16 +662,16 @@ Procedure:
 ```
 1. Start index node in coordinator mode:
    config set role = "index-coordinator"
-   lmql restart
+   lmstore restart
 
 2. Deploy ingest workers:
    # On each ingest worker:
    config set role = "ingest-worker"
    config set coordinator.address = "<index-node>:9100"
-   lmql start
+   lmstore start
 
 3. Verify worker registration:
-   lmql admin list-workers
+   lmstore admin list-workers
    # Should show all ingest workers as "connected"
 
 4. Shift traffic gradually:
@@ -698,10 +698,10 @@ Procedure:
    # On each query worker:
    config set role = "query-worker"
    config set index.address = "<index-node>:9100"
-   lmql start
+   lmstore start
 
 2. Verify worker registration:
-   lmql admin list-workers --type query
+   lmstore admin list-workers --type query
    # Should show all query workers as "ready"
 
 3. Enable query routing:
@@ -732,10 +732,10 @@ Procedure:
    config set role = "index-shard"
    config set coordinator.address = "<coordinator>:9100"
    config set shard.id = <N>  # assigned by coordinator
-   lmql start
+   lmstore start
 
 2. Register shards with coordinator:
-   lmql admin add-shard --address <new-node>:9100
+   lmstore admin add-shard --address <new-node>:9100
    # Coordinator assigns bucket ranges
 
 3. Enable shard routing (dual-write):
@@ -743,12 +743,12 @@ Procedure:
    # Writes go to old single node AND new shard
 
 4. Migrate warm buckets:
-   lmql admin migrate-buckets --to-shard <N>
+   lmstore admin migrate-buckets --to-shard <N>
    # Background copy of bucket data
    # Progress: shows bucket IDs and transfer status
 
 5. Verify shard data:
-   lmql admin verify-shard --shard <N>
+   lmstore admin verify-shard --shard <N>
    # Confirms all assigned buckets are complete
 
 6. Switch to shard-only:
@@ -756,7 +756,7 @@ Procedure:
    # Coordinator routes by bucket hash
 
 7. Decommission single-node index:
-   lmql admin drain-node --address <old-index>
+   lmstore admin drain-node --address <old-index>
    # Waits for in-flight queries to complete
    # Then removes from cluster
 ```
@@ -774,7 +774,7 @@ All stages use object storage from the start. Local disk contains only sled (WAL
 │ FAILURE: Process crash                                                      │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │ Recovery:                                                                   │
-│   1. lmql start                                                             │
+│   1. lmstore start                                                             │
 │   2. WAL replay happens automatically from sled                             │
 │   3. bf-tree rebuilds hot index from WAL + object storage segments          │
 │   4. Service ready when "recovery complete" logged                          │
@@ -799,7 +799,7 @@ All stages use object storage from the start. Local disk contains only sled (WAL
 │   - "object storage reconnected" logged                                     │
 │                                                                             │
 │ Manual intervention if prolonged (>1h):                                     │
-│   1. lmql admin status --storage                                            │
+│   1. lmstore admin status --storage                                            │
 │   2. Check object storage health externally                                 │
 │   3. If credentials expired: config reload                                  │
 │   4. If WAL fills local disk: enable emergency gc                           │
@@ -815,9 +815,9 @@ All stages use object storage from the start. Local disk contains only sled (WAL
 │ Recovery:                                                                   │
 │   1. Stop lmql                                                              │
 │   2. mv data/sled data/sled.corrupt                                         │
-│   3. lmql recover --from-object-storage                                     │
+│   3. lmstore recover --from-object-storage                                     │
 │      # Reconstructs sled state from object storage manifests                │
-│   4. lmql start                                                             │
+│   4. lmstore start                                                             │
 │                                                                             │
 │ Data loss: Uncommitted WAL entries (last few seconds)                       │
 │ Time estimate: ~5-15 minutes depending on segment count                     │
@@ -829,10 +829,10 @@ All stages use object storage from the start. Local disk contains only sled (WAL
 │ Symptoms: Query errors with "index integrity error"                         │
 │                                                                             │
 │ Recovery:                                                                   │
-│   1. lmql admin rebuild-index --from-object-storage --type all              │
+│   1. lmstore admin rebuild-index --from-object-storage --type all              │
 │      # Rebuilds bf-tree from object storage segments (online, degraded)     │
 │   2. Or for faster recovery:                                                │
-│      lmql admin rebuild-index --type trace_id --buckets hot                 │
+│      lmstore admin rebuild-index --type trace_id --buckets hot                 │
 │      # Rebuild only hot buckets first, then warm in background              │
 │                                                                             │
 │ Data loss: None (indexes derived from object storage segments)              │
@@ -845,11 +845,11 @@ All stages use object storage from the start. Local disk contains only sled (WAL
 │ Impact: WAL writes fail, ingest stops                                       │
 │                                                                             │
 │ Recovery:                                                                   │
-│   1. lmql admin gc-index-cache --aggressive                                 │
+│   1. lmstore admin gc-index-cache --aggressive                                 │
 │      # Remove warm index cache (can rebuild from object storage)            │
-│   2. lmql admin wal-flush --force                                           │
+│   2. lmstore admin wal-flush --force                                           │
 │      # Force flush pending WAL to object storage                            │
-│   3. lmql admin wal-truncate                                                │
+│   3. lmstore admin wal-truncate                                                │
 │      # Truncate flushed WAL entries                                         │
 │                                                                             │
 │ Prevention: Set storage.local_disk_alert_percent = 70                       │
@@ -862,9 +862,9 @@ All stages use object storage from the start. Local disk contains only sled (WAL
 │ Symptoms: Query returns "segment not found" error                           │
 │                                                                             │
 │ Recovery:                                                                   │
-│   1. lmql admin verify-segments --check-object-storage                      │
+│   1. lmstore admin verify-segments --check-object-storage                      │
 │      # Identifies missing segments                                          │
-│   2. lmql admin rebuild-metadata --exclude-missing                          │
+│   2. lmstore admin rebuild-metadata --exclude-missing                          │
 │      # Updates manifest to exclude lost segments                            │
 │                                                                             │
 │ Data loss: Data in lost segments is unrecoverable                           │
@@ -876,10 +876,10 @@ All stages use object storage from the start. Local disk contains only sled (WAL
 ├─────────────────────────────────────────────────────────────────────────────┤
 │ Recovery:                                                                   │
 │   1. Provision new disk                                                     │
-│   2. lmql init --data-dir /data/lmql                                        │
-│   3. lmql recover --from-object-storage                                     │
+│   2. lmstore init --data-dir /data/lmql                                        │
+│   3. lmstore recover --from-object-storage                                     │
 │      # Downloads manifests, rebuilds sled, rebuilds hot indexes             │
-│   4. lmql start                                                             │
+│   4. lmstore start                                                             │
 │                                                                             │
 │ Data loss: Uncommitted WAL entries only                                     │
 │ Time estimate: 15-60 minutes depending on hot data volume                   │
@@ -900,7 +900,7 @@ All stages use object storage from the start. Local disk contains only sled (WAL
 │   - Coordinator logs "worker disconnected"                                  │
 │                                                                             │
 │ Recovery:                                                                   │
-│   1. lmql start  # on crashed worker                                        │
+│   1. lmstore start  # on crashed worker                                        │
 │   2. Worker re-registers with coordinator automatically                     │
 │   3. Load balancer adds back to rotation                                    │
 │                                                                             │
@@ -916,7 +916,7 @@ All stages use object storage from the start. Local disk contains only sled (WAL
 │   - Subsequent queries route to healthy workers                             │
 │                                                                             │
 │ Recovery:                                                                   │
-│   1. lmql start  # on crashed worker                                        │
+│   1. lmstore start  # on crashed worker                                        │
 │   2. Automatic re-registration                                              │
 │   3. No data loss (queries are stateless)                                   │
 └─────────────────────────────────────────────────────────────────────────────┘
@@ -927,7 +927,7 @@ All stages use object storage from the start. Local disk contains only sled (WAL
 │ Impact: All ingest and queries stop                                         │
 │                                                                             │
 │ Recovery:                                                                   │
-│   1. lmql start  # on coordinator                                           │
+│   1. lmstore start  # on coordinator                                           │
 │   2. WAL replay from sled                                                   │
 │   3. bf-tree hot index rebuild                                              │
 │   4. Workers reconnect automatically                                        │
@@ -951,7 +951,7 @@ All stages use object storage from the start. Local disk contains only sled (WAL
 │   - Coordinator marks shard as "unavailable"                                │
 │                                                                             │
 │ Recovery:                                                                   │
-│   1. lmql start  # on crashed shard                                         │
+│   1. lmstore start  # on crashed shard                                         │
 │   2. Shard rebuilds hot index from object storage                           │
 │   3. Re-registers with coordinator                                          │
 │   4. Full service restored                                                  │
@@ -965,7 +965,7 @@ All stages use object storage from the start. Local disk contains only sled (WAL
 │ Impact: Query routing stops, shards continue buffering writes               │
 │                                                                             │
 │ Recovery:                                                                   │
-│   1. lmql start  # on coordinator                                           │
+│   1. lmstore start  # on coordinator                                           │
 │   2. Shards reconnect and report status                                     │
 │   3. Coordinator rebuilds shard map                                         │
 │   4. Query routing resumes                                                  │
@@ -977,12 +977,12 @@ All stages use object storage from the start. Local disk contains only sled (WAL
 │ FAILURE: Shard data corruption                                              │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │ Recovery:                                                                   │
-│   1. lmql admin drain-shard --shard <N>                                     │
+│   1. lmstore admin drain-shard --shard <N>                                     │
 │      # Stops routing to this shard                                          │
 │   2. rm -rf data/sled data/bf-tree  # on affected shard                     │
-│   3. lmql recover --from-object-storage                                     │
+│   3. lmstore recover --from-object-storage                                     │
 │      # Rebuilds all state from segments                                     │
-│   4. lmql admin enable-shard --shard <N>                                    │
+│   4. lmstore admin enable-shard --shard <N>                                    │
 │                                                                             │
 │ Data loss: None (object storage is source of truth)                         │
 │ Time estimate: 15-60 minutes depending on data volume                       │
@@ -1000,14 +1000,14 @@ All stage transitions support rollback within a rollback window.
    # Coordinator handles ingest again
 
 2. Drain workers:
-   lmql admin drain-workers --type ingest --timeout 60s
+   lmstore admin drain-workers --type ingest --timeout 60s
    # Waits for in-flight batches
 
 3. Stop workers:
-   # On each worker: lmql stop
+   # On each worker: lmstore stop
 
 4. config set role = "standalone"
-   lmql restart
+   lmstore restart
 ```
 
 #### Rollback 2→1: Remove query workers
@@ -1017,10 +1017,10 @@ All stage transitions support rollback within a rollback window.
    # Coordinator executes queries locally
 
 2. Drain workers:
-   lmql admin drain-workers --type query --timeout 30s
+   lmstore admin drain-workers --type query --timeout 30s
 
 3. Stop workers:
-   # On each worker: lmql stop
+   # On each worker: lmstore stop
 
 4. Update load balancer to point to coordinator
 ```
@@ -1035,14 +1035,14 @@ Precondition: Single node has sufficient memory for all buckets
 2. config set sharding.mode = "dual"
    # Writes to both sharded and single
 
-3. lmql admin migrate-buckets --to-single --all
+3. lmstore admin migrate-buckets --to-single --all
    # Copy all buckets to single node
 
 4. config set sharding.mode = "single"
    # Route all traffic to single node
 
 5. Drain shards:
-   lmql admin drain-shard --all
+   lmstore admin drain-shard --all
 
 6. Stop shard nodes
 
@@ -1056,9 +1056,9 @@ Each stage requires specific health checks:
 ```yaml
 stage_0:  # Single machine + object storage
   health_checks:
-    - sled_writable: "lmql admin check sled"
-    - bf_tree_healthy: "lmql admin check index"
-    - object_storage_reachable: "lmql admin check object-storage"
+    - sled_writable: "lmstore admin check sled"
+    - bf_tree_healthy: "lmstore admin check index"
+    - object_storage_reachable: "lmstore admin check object-storage"
     - local_disk_space: "df -h data/"
   alerts:
     - object_storage_unreachable
@@ -1068,9 +1068,9 @@ stage_0:  # Single machine + object storage
 
 stage_1:  # + Ingest workers
   health_checks:
-    - worker_count: "lmql admin list-workers --type ingest | wc -l"
-    - worker_health: "lmql admin check workers --type ingest"
-    - ingest_throughput: "lmql admin metrics ingest_rate"
+    - worker_count: "lmstore admin list-workers --type ingest | wc -l"
+    - worker_health: "lmstore admin check workers --type ingest"
+    - ingest_throughput: "lmstore admin metrics ingest_rate"
   alerts:
     - connected_ingest_workers < min_workers
     - ingest_queue_depth > 1000
@@ -1078,9 +1078,9 @@ stage_1:  # + Ingest workers
 
 stage_2:  # + Query workers
   health_checks:
-    - query_worker_count: "lmql admin list-workers --type query | wc -l"
-    - query_latency: "lmql admin metrics query_p95"
-    - query_throughput: "lmql admin metrics query_qps"
+    - query_worker_count: "lmstore admin list-workers --type query | wc -l"
+    - query_latency: "lmstore admin metrics query_p95"
+    - query_throughput: "lmstore admin metrics query_qps"
   alerts:
     - connected_query_workers < min_workers
     - query_p95 > slo_target
@@ -1088,9 +1088,9 @@ stage_2:  # + Query workers
 
 stage_3:  # Sharded index
   health_checks:
-    - shard_health: "lmql admin check shards"
-    - bucket_coverage: "lmql admin verify-bucket-coverage"
-    - shard_balance: "lmql admin metrics shard_distribution"
+    - shard_health: "lmstore admin check shards"
+    - bucket_coverage: "lmstore admin verify-bucket-coverage"
+    - shard_balance: "lmstore admin metrics shard_distribution"
   alerts:
     - shard_unavailable
     - bucket_coverage < 100%

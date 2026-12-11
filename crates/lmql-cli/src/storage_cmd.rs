@@ -1,4 +1,4 @@
-//! `lmql storage ...` maintenance commands: verify, migrate, retention, blob
+//! `lmstore storage ...` maintenance commands: verify, migrate, retention, blob
 //! GC, index repair and backfill, compaction and project deletion.
 //!
 //! When a server is reachable (`--server`, `LMQL_SERVER`, default
@@ -265,7 +265,7 @@ fn unexpected(outcome: MaintenanceOutcome) -> anyhow::Error {
     anyhow::anyhow!("unexpected response: {:?}", outcome)
 }
 
-/// `lmql storage verify`
+/// `lmstore storage verify`
 pub async fn verify(target: &Target, segment: Option<&str>) -> anyhow::Result<()> {
     // A path to a segment file is verified directly, without a manifest.
     if let Some(path) = segment.map(Path::new).filter(|p| p.is_file()) {
@@ -302,7 +302,7 @@ pub async fn verify(target: &Target, segment: Option<&str>) -> anyhow::Result<()
     );
     if report.needs_upgrade() > 0 {
         println!(
-            "{} segment(s) lack v2 range or footer checksums; `lmql storage migrate` upgrades them",
+            "{} segment(s) lack v2 range or footer checksums; `lmstore storage migrate` upgrades them",
             report.needs_upgrade()
         );
     }
@@ -333,7 +333,7 @@ fn print_check(check: &lifecycle::SegmentCheck) {
     }
 }
 
-/// `lmql storage migrate`
+/// `lmstore storage migrate`
 pub async fn migrate(target: &Target, dry_run: bool, checksums: bool) -> anyhow::Result<()> {
     let op = MaintenanceOp::Migrate { dry_run, checksums };
     let report = match execute(op, target).await? {
@@ -401,7 +401,7 @@ pub async fn migrate(target: &Target, dry_run: bool, checksums: bool) -> anyhow:
     Ok(())
 }
 
-/// `lmql storage retention apply`
+/// `lmstore storage retention apply`
 pub async fn retention_apply(args: RetentionArgs, target: &Target) -> anyhow::Result<()> {
     let mut config: RetentionConfig = match &args.policy {
         Some(path) => serde_json::from_slice(&std::fs::read(path)?)?,
@@ -463,7 +463,7 @@ pub async fn retention_apply(args: RetentionArgs, target: &Target) -> anyhow::Re
     Ok(())
 }
 
-/// `lmql storage gc-blobs`
+/// `lmstore storage gc-blobs`
 pub async fn gc_blobs(args: GcBlobsArgs, target: &Target) -> anyhow::Result<()> {
     let grace_hours = args.grace_hours.unwrap_or(24);
     let op = MaintenanceOp::GcBlobs {
@@ -507,7 +507,7 @@ pub async fn gc_blobs(args: GcBlobsArgs, target: &Target) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// `lmql storage repair-indexes`
+/// `lmstore storage repair-indexes`
 pub async fn repair_indexes(target: &Target) -> anyhow::Result<()> {
     let report = match execute(MaintenanceOp::RepairIndexes, target).await? {
         MaintenanceOutcome::RepairIndexes(r) => r,
@@ -542,7 +542,7 @@ pub async fn repair_indexes(target: &Target) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `lmql storage backfill-trace-index`
+/// `lmstore storage backfill-trace-index`
 pub async fn backfill_trace_index(args: BackfillArgs, target: &Target) -> anyhow::Result<()> {
     let op = MaintenanceOp::BackfillTraceIndex {
         max_segments: args.max_segments,
@@ -572,7 +572,7 @@ pub async fn backfill_trace_index(args: BackfillArgs, target: &Target) -> anyhow
     Ok(())
 }
 
-/// `lmql storage compact`
+/// `lmstore storage compact`
 pub async fn compact(target: &Target) -> anyhow::Result<()> {
     let stats = match execute(MaintenanceOp::Compact, target).await? {
         MaintenanceOutcome::Compact(s) => s,
@@ -589,7 +589,7 @@ pub async fn compact(target: &Target) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `lmql storage delete-project`
+/// `lmstore storage delete-project`
 pub async fn delete_project(target: &Target, project: &str, dry_run: bool) -> anyhow::Result<()> {
     let op = MaintenanceOp::DeleteProject {
         project: project.to_string(),
@@ -624,7 +624,7 @@ pub async fn delete_project(target: &Target, project: &str, dry_run: bool) -> an
     Ok(())
 }
 
-/// Tier label for `lmql storage list`.
+/// Tier label for `lmstore storage list`.
 pub fn tier_label(tier: StorageTier) -> &'static str {
     match tier {
         StorageTier::Hot => "hot",

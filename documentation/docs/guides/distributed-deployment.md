@@ -177,7 +177,7 @@ export LMQL_S3_BUCKET=lmql
 export LMQL_S3_ACCESS_KEY=minioadmin
 export LMQL_S3_SECRET_KEY=minioadmin
 export LMQL_S3_ALLOW_HTTP=true
-lmql server
+lmstore server
 ```
 
 ### Multi-Node Cluster

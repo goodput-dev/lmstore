@@ -1,4 +1,4 @@
-# Why LMQL + LMStore?
+# Why LMStore?
 
 **LMQL** is the query language built specifically for AI observability. **LMStore** is the storage engine that makes it fast. While general-purpose databases and APM tools treat traces as logs or tables, LMQL understands trace structure natively, and LMStore provides sub-second query visibility.
 
@@ -53,7 +53,7 @@ LMQL provides all of this as a first-class language design.
 
 ### AI/LLM Specific
 
-| Pattern | LMQL + LMStore | Braintrust | Others |
+| Pattern | LMStore | Braintrust | Others |
 |---------|----------------|------------|--------|
 | Tool call pattern detection | Native | Manual | Manual |
 | Fallback model detection | Native | Manual | Manual |
@@ -314,7 +314,7 @@ from spans(project = "agent")
 | **Enterprise Adoption** | Used by Notion, Stripe, Vercel |
 | **UI-Driven Exploration** | Non-engineers can explore visually |
 
-**LMQL + LMStore Advantages:**
+**LMStore Advantages:**
 
 | Advantage | Why It Matters |
 |-----------|----------------|
@@ -330,7 +330,7 @@ from spans(project = "agent")
 - You need the evals/experiments ecosystem
 - UI-driven exploration is your primary workflow
 
-**Choose LMQL + LMStore when:**
+**Choose LMStore when:**
 - You need sequence/pattern detection (retry chains, cascading errors, loops)
 - You need to combine full-text search with sequence constraints
 - You want open source with self-hosted deployment
@@ -398,9 +398,9 @@ from spans(project = "agent")
 
 **Key difference:** Honeycomb excels at exploration ("what's different?"), LMQL excels at verification ("find this specific pattern").
 
-## When to Choose LMQL + LMStore
+## When to Choose LMStore
 
-### Choose LMQL + LMStore when:
+### Choose LMStore when:
 
 - You need **structural trace analysis** (parent/child, sequences, patterns)
 - You're debugging **AI/LLM agent workflows** with complex tool usage

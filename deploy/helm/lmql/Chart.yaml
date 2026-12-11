@@ -1,6 +1,6 @@
 apiVersion: v2
 name: lmql
-description: LMQL - AI Observability Query Language Server
+description: LMStore - trace store and query engine for AI observability (query with LMQL)
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
@@ -10,9 +10,9 @@ keywords:
   - ai
   - llm
   - opentelemetry
-home: https://github.com/example/lmql
+home: https://lmstore.goodput.dev
 sources:
-  - https://github.com/example/lmql
+  - https://github.com/goodput-dev/lmstore
 maintainers:
-  - name: LMQL Team
-    email: team@lmql.dev
+  - name: Goodput
+    url: https://github.com/goodput-dev

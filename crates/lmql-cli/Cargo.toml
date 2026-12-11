@@ -4,10 +4,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "LMQL command-line interface"
+description = "LMStore command-line interface (`lmstore`)"
+repository.workspace = true
+homepage.workspace = true
 
 [[bin]]
-name = "lmql"
+name = "lmstore"
 path = "src/main.rs"
 
 [dependencies]

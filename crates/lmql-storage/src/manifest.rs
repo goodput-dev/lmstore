@@ -30,7 +30,7 @@ use crate::wire::{
 /// v2 added a storage tier per segment and nanosecond time bounds.
 /// v1, v2 and v3 manifests are still read (v1 segments are in the hot tier;
 /// v1/v2 entries have no statistics and are never pruned by them; v1-v3
-/// entries have no footer checksum until `lmql storage migrate --checksums`
+/// entries have no footer checksum until `lmstore storage migrate --checksums`
 /// records one).
 pub const MANIFEST_FORMAT_VERSION: u32 = 4;
 

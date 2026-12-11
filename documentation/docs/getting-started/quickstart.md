@@ -1,13 +1,13 @@
 # Quickstart
 
-Get LMQL + LMStore running and execute your first query in 5 minutes.
+Get LMStore running and execute your first query in 5 minutes.
 
 ## 1. Start LMStore
 
 Start the LMStore server with default settings:
 
 ```bash
-lmql server
+lmstore server
 ```
 
 LMStore starts with:
@@ -41,7 +41,7 @@ Query spans from the last hour:
 === "CLI"
 
     ```bash
-    lmql query "from spans() | where span.start_time > ago(1h) | limit 10"
+    lmstore query "from spans() | where span.start_time > ago(1h) | limit 10"
     ```
 
 === "HTTP API"

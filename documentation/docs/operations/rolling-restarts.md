@@ -39,7 +39,7 @@ LMQL supports zero-downtime deployments through worker draining.
 
 ```bash
 # Drain with 60 second timeout, wait for completion
-lmql admin drain-worker --server http://localhost:8080 --timeout 60 --wait
+lmstore admin drain-worker --server http://localhost:8080 --timeout 60 --wait
 ```
 
 Options:
@@ -51,7 +51,7 @@ Options:
 
 ```bash
 # Check if worker is ready
-lmql admin ready --server http://localhost:8080
+lmstore admin ready --server http://localhost:8080
 ```
 
 Returns exit code 0 if ready, 1 if draining/drained.
@@ -131,10 +131,10 @@ WORKER_URL="http://localhost:8080"
 
 # 1. Drain the worker
 echo "Draining worker..."
-lmql admin drain-worker --server "$WORKER_URL" --timeout 60 --wait
+lmstore admin drain-worker --server "$WORKER_URL" --timeout 60 --wait
 
 # 2. Verify drained
-if ! lmql admin ready --server "$WORKER_URL" 2>/dev/null; then
+if ! lmstore admin ready --server "$WORKER_URL" 2>/dev/null; then
   echo "Worker drained successfully"
 else
   echo "Warning: Worker still ready"
@@ -143,12 +143,12 @@ fi
 
 # 3. Restart the worker
 echo "Restarting..."
-systemctl restart lmql-server
+systemctl restart lmstore-server
 
 # 4. Wait for ready
 echo "Waiting for ready..."
 for i in {1..30}; do
-  if lmql admin ready --server "$WORKER_URL" 2>/dev/null; then
+  if lmstore admin ready --server "$WORKER_URL" 2>/dev/null; then
     echo "Worker ready"
     exit 0
   fi
@@ -173,14 +173,14 @@ for worker in "${WORKERS[@]}"; do
   echo "Rolling restart: $worker"
 
   # Drain
-  lmql admin drain-worker --server "$worker" --timeout 60 --wait
+  lmstore admin drain-worker --server "$worker" --timeout 60 --wait
 
   # Restart (assumes SSH access)
-  ssh "$worker" "systemctl restart lmql-server"
+  ssh "$worker" "systemctl restart lmstore-server"
 
   # Wait for ready
   for i in {1..30}; do
-    if lmql admin ready --server "$worker" 2>/dev/null; then
+    if lmstore admin ready --server "$worker" 2>/dev/null; then
       echo "$worker is ready"
       break
     fi
@@ -269,14 +269,14 @@ Key metrics to watch:
 curl http://localhost:8080/admin/stats | jq '.query.in_flight'
 
 # Force timeout (be careful - may interrupt queries)
-lmql admin drain-worker --server http://localhost:8080 --timeout 5 --wait
+lmstore admin drain-worker --server http://localhost:8080 --timeout 5 --wait
 ```
 
 ### Worker Not Becoming Ready
 
 ```bash
 # Check server logs
-journalctl -u lmql-server -f
+journalctl -u lmstore-server -f
 
 # Check health endpoint
 curl http://localhost:8080/health

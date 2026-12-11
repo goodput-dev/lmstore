@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Benchmarking suite for LMQL"
+description = "Benchmarking suite for LMStore"
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 # Internal crates

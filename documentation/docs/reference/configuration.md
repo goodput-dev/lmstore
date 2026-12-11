@@ -83,7 +83,7 @@ Default storage for development and small deployments:
 
 ```bash
 export LMQL_STORAGE_PATH=/var/lib/lmql/data
-lmql server
+lmstore server
 ```
 
 Data is stored in:
@@ -101,7 +101,7 @@ export LMQL_S3_BUCKET=lmql-traces
 export LMQL_S3_ACCESS_KEY=AKIAIOSFODNN7EXAMPLE
 export LMQL_S3_SECRET_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
 export LMQL_S3_REGION=us-west-2
-lmql server
+lmstore server
 ```
 
 ### MinIO (S3-Compatible)
@@ -125,7 +125,7 @@ export LMQL_S3_BUCKET=lmql
 export LMQL_S3_ACCESS_KEY=minioadmin
 export LMQL_S3_SECRET_KEY=minioadmin
 export LMQL_S3_ALLOW_HTTP=true
-lmql server
+lmstore server
 ```
 
 ### Google Cloud Storage
@@ -134,17 +134,17 @@ lmql server
 export LMQL_S3_ENDPOINT=https://storage.googleapis.com
 export LMQL_S3_BUCKET=lmql-traces
 export GOOGLE_APPLICATION_CREDENTIALS=/path/to/credentials.json
-lmql server
+lmstore server
 ```
 
 ## Command-Line Reference
 
-### lmql server
+### lmstore server
 
 Start the LMQL server:
 
 ```bash
-lmql server [OPTIONS]
+lmstore server [OPTIONS]
 
 Options:
   --http-port <PORT>       HTTP API port [default: 8080]
@@ -155,12 +155,12 @@ Options:
   -h, --help               Print help
 ```
 
-### lmql query
+### lmstore query
 
 Execute a query:
 
 ```bash
-lmql query [OPTIONS] <QUERY>
+lmstore query [OPTIONS] <QUERY>
 
 Arguments:
   <QUERY>  The LMQL query to execute
@@ -173,17 +173,17 @@ Options:
   -h, --help           Print help
 
 Examples:
-  lmql query "from spans() | limit 10"
-  lmql query --format json "from spans() | where span.status = 'error'"
-  lmql query --server http://lmql.example.com:8080 "from spans() | limit 5"
+  lmstore query "from spans() | limit 10"
+  lmstore query --format json "from spans() | where span.status = 'error'"
+  lmstore query --server http://lmql.example.com:8080 "from spans() | limit 5"
 ```
 
-### lmql explain
+### lmstore explain
 
 Show query execution plan:
 
 ```bash
-lmql explain [OPTIONS] <QUERY>
+lmstore explain [OPTIONS] <QUERY>
 
 Arguments:
   <QUERY>  The LMQL query to explain
@@ -193,15 +193,15 @@ Options:
   -h, --help           Print help
 
 Examples:
-  lmql explain "from spans() | where span.duration_ms > 100"
+  lmstore explain "from spans() | where span.duration_ms > 100"
 ```
 
-### lmql admin
+### lmstore admin
 
 Administrative commands:
 
 ```bash
-lmql admin <COMMAND>
+lmstore admin <COMMAND>
 
 Commands:
   status      Show server status
@@ -219,7 +219,7 @@ Minimal configuration for local development:
 ```bash
 export LMQL_LOG_LEVEL=debug
 export LMQL_STORAGE_PATH=./data
-lmql server
+lmstore server
 ```
 
 ### Production (AWS)
@@ -238,7 +238,7 @@ export LMQL_S3_REGION=us-west-2
 export LMQL_SEGMENT_SIZE=134217728  # 128MB segments
 export LMQL_QUERY_TIMEOUT_MS=600000  # 10 minute timeout
 
-lmql server
+lmstore server
 ```
 
 ### Docker Compose
@@ -345,7 +345,7 @@ Enable TLS for the HTTP API:
 ```bash
 export LMQL_TLS_CERT=/path/to/cert.pem
 export LMQL_TLS_KEY=/path/to/key.pem
-lmql server
+lmstore server
 ```
 
 ### Authentication
@@ -355,7 +355,7 @@ Enable API key authentication:
 ```bash
 export LMQL_AUTH_ENABLED=true
 export LMQL_AUTH_API_KEYS=key1,key2,key3
-lmql server
+lmstore server
 ```
 
 Clients must include the API key in requests:

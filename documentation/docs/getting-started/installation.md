@@ -1,4 +1,4 @@
-# Installing LMQL + LMStore
+# Installing LMStore
 
 ## Requirements
 
@@ -10,8 +10,8 @@
 Clone the repository and build with Cargo:
 
 ```bash
-git clone https://github.com/lmql-dev/lmql.git
-cd lmql
+git clone https://github.com/goodput-dev/lmstore.git
+cd lmstore
 cargo build --release
 ```
 
@@ -22,13 +22,13 @@ The binaries will be available in `target/release/`:
 ## Verify Installation
 
 ```bash
-./target/release/lmql --version
+./target/release/lmstore --version
 ```
 
 ## Install via Cargo (Coming Soon)
 
 ```bash
-cargo install lmql
+cargo install --path crates/lmql-cli   # installs the `lmstore` binary
 ```
 
 ## Next Steps

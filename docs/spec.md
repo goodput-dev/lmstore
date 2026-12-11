@@ -1,4 +1,4 @@
-# LMQL Specification
+# LMStore Specification
 
 ## 1. Problem
 
@@ -148,7 +148,7 @@ The system MUST persist metadata state needed for crash recovery and operational
 
 The system MUST use `rkyv`-encoded payloads for internal index/record representations on critical lookup paths (WAL, manifest, index entries).
 
-Span segments MUST use the columnar segment format v2 (Vortex files, [segment-format-v2.md](segment-format-v2.md)) so that scans can push projections and filters into the reader and fetch only the byte ranges they need. Legacy rkyv segments (format v1) MUST remain readable until migrated (`lmql storage migrate`); all writers (ingest, compaction, migration) produce v2.
+Span segments MUST use the columnar segment format v2 (Vortex files, [segment-format-v2.md](segment-format-v2.md)) so that scans can push projections and filters into the reader and fetch only the byte ranges they need. Legacy rkyv segments (format v1) MUST remain readable until migrated (`lmstore storage migrate`); all writers (ingest, compaction, migration) produce v2.
 
 ### FR-19 async-nng integration
 

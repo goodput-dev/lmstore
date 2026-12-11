@@ -1,4 +1,4 @@
-//! End-to-end tests of `lmql storage verify | migrate | retention | gc-blobs |
+//! End-to-end tests of `lmstore storage verify | migrate | retention | gc-blobs |
 //! repair-indexes | delete-project` against a local data directory containing
 //! legacy v1 and v2 segments.
 
@@ -18,7 +18,7 @@ fn lmql(args: &[&str]) -> (bool, String) {
 }
 
 fn lmql_with_server(args: &[&str], server: &str, api_key: Option<&str>) -> (bool, String) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lmql"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lmstore"));
     cmd.args(args)
         .env("LMQL_SERVER", server)
         .env_remove("LMQL_API_KEY");
