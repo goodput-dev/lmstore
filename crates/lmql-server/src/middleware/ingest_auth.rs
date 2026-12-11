@@ -1,6 +1,8 @@
 //! Ingest authentication for OTLP (gRPC and HTTP).
 //!
 //! Keys are read from `Authorization: Bearer <key>` (or a bare key),
+//! `Authorization: Basic base64(user:key)` (the Langfuse SDKs' form: the
+//! password is the key, or the user name when the password is empty),
 //! `x-lmstore-key` or `x-api-key`, as HTTP headers or gRPC metadata.
 //!
 //! - **Ingest keys** (`auth.ingest_keys`) are scoped to one project: every
@@ -73,6 +75,27 @@ fn normalized_hash(hash: &str) -> String {
         "sha256:{}",
         hash.trim_start_matches("sha256:").to_ascii_lowercase()
     )
+}
+
+/// The key of an `Authorization` value: `Bearer <key>`, `Basic
+/// base64(user:key)` (any case) or a bare key.
+fn authorization_key(value: &str) -> String {
+    let v = value.trim();
+    if let Some(scheme) = v.get(..6) {
+        if scheme.eq_ignore_ascii_case("basic ") {
+            use base64::Engine;
+            if let Some(pair) = base64::engine::general_purpose::STANDARD
+                .decode(v[6..].trim())
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+            {
+                let (user, password) = pair.split_once(':').unwrap_or((pair.as_str(), ""));
+                let key = if password.is_empty() { user } else { password };
+                return key.trim().to_string();
+            }
+        }
+    }
+    strip_bearer(v).to_string()
 }
 
 /// The key of an `Authorization` value: `Bearer <key>` (any case) or a bare key.
@@ -212,11 +235,12 @@ impl IngestAuth {
             return Ok(IngestContext::open(header_project));
         }
         let key = get("authorization")
-            .map(strip_bearer)
-            .or_else(|| get(INGEST_KEY_HEADER).map(str::trim))
-            .or_else(|| get("x-api-key").map(str::trim))
+            .map(authorization_key)
+            .or_else(|| get(INGEST_KEY_HEADER).map(|k| k.trim().to_string()))
+            .or_else(|| get("x-api-key").map(|k| k.trim().to_string()))
             .filter(|k| !k.is_empty())
             .ok_or(IngestAuthError::Missing)?;
+        let key = key.as_str();
         let hash = key_hash(key);
         if let Some(project) = self.inner.project_keys.get(&hash) {
             return Ok(IngestContext {
@@ -402,6 +426,26 @@ mod tests {
         assert!(matches!(err, IngestAuthError::QuotaExceeded(_)), "{err}");
         assert_eq!(err.http_status(), 429);
         assert_eq!(err.grpc_status().code(), tonic::Code::ResourceExhausted);
+    }
+
+    #[test]
+    fn basic_auth_carries_the_key_in_the_password_or_user() {
+        use base64::Engine;
+        let auth = IngestAuth::new(&config(true));
+        let basic = |pair: &str| {
+            format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode(pair)
+            )
+        };
+        for pair in ["pk-anything:lms_ingest_a", "lms_ingest_a:"] {
+            let ctx = auth_with(&auth, &[("authorization", &basic(pair))]).unwrap();
+            assert_eq!(ctx.scope, IngestScope::Project("team-a".into()), "{pair}");
+        }
+        assert!(matches!(
+            auth_with(&auth, &[("authorization", &basic("lms_ingest_a:wrong"))]),
+            Err(IngestAuthError::Invalid)
+        ));
     }
 
     #[test]

@@ -1,5 +1,16 @@
 //! OTLP/HTTP receiver: `POST /v1/traces`, `/v1/logs` and `/v1/metrics`.
 //!
+//! Traces are also accepted at the paths the Langfuse
+//! (`/api/public/otel/v1/traces`) and LangSmith (`/otel/v1/traces`) SDKs
+//! export to, and the SDKs' own ingest APIs are served alongside (see
+//! [`compat`](super::compat)).
+//!
+//! Clients that cannot send headers (GitHub Copilot's VS Code settings,
+//! Cline) can put the ingest key in the path instead:
+//! `/k/{key}/v1/traces`, `/k/{key}/v1/logs` and `/k/{key}/v1/metrics`, i.e.
+//! an OTLP endpoint of `http://host:4318/k/{key}`. The key then appears in
+//! URLs, so prefer headers where the client supports them.
+//!
 //! Follows the OTLP/HTTP specification:
 //!
 //! - bodies are binary protobuf (`application/x-protobuf`) or JSON
@@ -13,7 +24,7 @@
 
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
@@ -63,13 +74,20 @@ struct OtlpHttpState {
 
 /// The OTLP/HTTP router.
 pub fn otlp_http_router(handler: Arc<OtlpHandler>, auth: IngestAuth) -> Router {
+    let compat = super::compat::router(handler.clone(), auth.clone());
     let state = OtlpHttpState { handler, auth };
     Router::new()
         .route("/v1/traces", post(traces))
         .route("/v1/logs", post(logs))
         .route("/v1/metrics", post(metrics))
+        .route("/api/public/otel/v1/traces", post(traces))
+        .route("/otel/v1/traces", post(traces))
+        .route("/k/:key/v1/traces", post(keyed_traces))
+        .route("/k/:key/v1/logs", post(keyed_logs))
+        .route("/k/:key/v1/metrics", post(keyed_metrics))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state)
+        .merge(compat)
 }
 
 async fn traces(state: State<OtlpHttpState>, headers: HeaderMap, body: Bytes) -> Response {
@@ -82,6 +100,46 @@ async fn logs(state: State<OtlpHttpState>, headers: HeaderMap, body: Bytes) -> R
 
 async fn metrics(state: State<OtlpHttpState>, headers: HeaderMap, body: Bytes) -> Response {
     export(state, Signal::Metrics, headers, body).await
+}
+
+/// The key from the path, as an `Authorization` header (replacing any).
+fn with_path_key(mut headers: HeaderMap, key: &str) -> HeaderMap {
+    match header::HeaderValue::from_str(&format!("Bearer {key}")) {
+        Ok(value) => {
+            headers.insert(header::AUTHORIZATION, value);
+        }
+        Err(_) => {
+            headers.remove(header::AUTHORIZATION);
+        }
+    }
+    headers
+}
+
+async fn keyed_traces(
+    state: State<OtlpHttpState>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    export(state, Signal::Traces, with_path_key(headers, &key), body).await
+}
+
+async fn keyed_logs(
+    state: State<OtlpHttpState>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    export(state, Signal::Logs, with_path_key(headers, &key), body).await
+}
+
+async fn keyed_metrics(
+    state: State<OtlpHttpState>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    export(state, Signal::Metrics, with_path_key(headers, &key), body).await
 }
 
 /// `google.rpc.Status`, the OTLP/HTTP error body.
@@ -278,6 +336,13 @@ async fn export(
                 encoding,
             )
         }
+    };
+    let request = match request {
+        ExportRequest::Traces(mut traces) => {
+            super::compat::langfuse::normalize(&mut traces);
+            ExportRequest::Traces(traces)
+        }
+        other => other,
     };
     match state.handler.handle_export(request, &ctx).await {
         Ok(response) => {

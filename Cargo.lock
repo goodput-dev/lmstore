@@ -2932,6 +2932,7 @@ dependencies = [
  "async-trait",
  "axum 0.7.9",
  "axum-server",
+ "base64 0.22.1",
  "chrono",
  "flate2",
  "governor",

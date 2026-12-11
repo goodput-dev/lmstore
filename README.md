@@ -151,6 +151,7 @@ Without the feature, `/ui/` explains how to build it. Accounts, projects and key
 | Area | What exists today |
 |---|---|
 | **Ingest** | OTLP gRPC (`:4317`) with a write-ahead log; project from `service.namespace`, `lmql.project` or `service.name` (or the `x-lmql-project` header) |
+| **SDK compatibility** | Langfuse (OpenTelemetry and batch ingestion) and LangSmith (runs API) SDKs send to LMStore with only a host and key change ([guide](documentation/docs/api/sdk-compat.md)) |
 | **Query language** | `where`, `select`, `summarize ... by` (`count`, `count(distinct)`, `sum`, `avg`, `min`, `max`, `p50`/`p90`/`p95`/`p99`), `sort`, `limit`, `toTraces`, `match` with `->`/`within`, `not`, `parent_of`/`child_of`/`ancestor_of`/`descendant_of`, `let` + `exists`, `window tumble/hop`, `diff ... vs ...`, regex (`matches`) and full-text (`match`); SQL `SELECT` is also accepted |
 | **Web UI** | Traces and waterfall, coding-agent sessions, LMQL console, tokens and spend, projects and keys (`--features ui`) |
 | **Query surfaces** | HTTP `POST /query` and `/query/explain` with API-key auth; `lmstore query` with `--explain`, `--profile`, `--estimate` and table, JSON or CSV output |
@@ -187,7 +188,7 @@ LMStore is where the suite's traces land: point ultrallm's or route-switch's Ope
 
 - **Getting started:** [installation](documentation/docs/getting-started/installation.md), [quickstart](documentation/docs/getting-started/quickstart.md), [configuration](documentation/docs/getting-started/configuration.md) (config file and `LMQL_*` variables).
 - **LMQL:** [language reference](docs/language.md), [guides](documentation/docs/guides/), [use cases](documentation/docs/use-cases/index.md).
-- **APIs:** [REST API](documentation/docs/api/rest-api.md), [CLI](documentation/docs/api/cli.md), [OTLP ingest](documentation/docs/api/otlp-ingest.md).
+- **APIs:** [REST API](documentation/docs/api/rest-api.md), [CLI](documentation/docs/api/cli.md), [OTLP ingest](documentation/docs/api/otlp-ingest.md), [Langfuse and LangSmith SDKs](documentation/docs/api/sdk-compat.md).
 - **Internals:** [architecture](docs/architecture.md), [segment format v2](docs/segment-format-v2.md), [performance](docs/performance.md).
 
 The docs site sources are in [`documentation/`](documentation/) (MkDocs), published at [lmstore.goodput.dev](https://lmstore.goodput.dev).

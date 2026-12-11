@@ -4,6 +4,7 @@
 
 pub mod accounts;
 pub mod admin;
+pub mod compat;
 pub mod error;
 pub mod health;
 pub mod otlp_http;
