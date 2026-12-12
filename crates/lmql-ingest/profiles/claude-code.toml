@@ -1,0 +1,128 @@
+# Claude Code, including the Claude Agent SDK (same binary; `app.entrypoint`
+# is sdk-py / sdk-ts). https://code.claude.com/docs/en/monitoring-usage
+#
+# Events carry tokens, cost (a client-side estimate) and tool decisions;
+# metrics are delta sums; traces are beta.
+name = "claude-code"
+description = "Claude Code and the Claude Agent SDK"
+harness = "claude-code"
+priority = 100
+surface = { from = ["app.entrypoint"], map = { cli = "cli", sdk-py = "sdk-py", sdk-ts = "sdk-ts", claude-vscode = "vscode", sdk-cli = "sdk-cli" }, default = "cli" }
+
+[detect]
+service_name = ["claude-code"]
+event_prefix = ["claude_code."]
+metric_prefix = ["claude_code."]
+scope_prefix = ["com.anthropic.claude_code"]
+span_name_prefix = ["claude_code."]
+
+[common]
+session = ["session.id"]
+turn = ["prompt.id"]
+model = ["model"]
+uid = ["session.id", "event.sequence"]
+
+[[event]]
+match = ["claude_code.api_request", "api_request"]
+kind = { default = "llm_call" }
+tokens_in = ["input_tokens"]
+tokens_out = ["output_tokens"]
+tokens_cache_read = ["cache_read_tokens"]
+tokens_cache_write = ["cache_creation_tokens"]
+cost_usd = ["cost_usd"]
+cost_basis = "estimate"
+duration_ms = ["duration_ms"]
+
+[[event]]
+match = ["claude_code.api_error", "api_error"]
+kind = { default = "llm_error" }
+duration_ms = ["duration_ms"]
+
+[[event]]
+match = ["claude_code.api_refusal", "api_refusal"]
+kind = { default = "llm_refusal" }
+
+[[event]]
+match = ["claude_code.user_prompt", "user_prompt"]
+kind = { default = "user_prompt" }
+
+[[event]]
+match = ["claude_code.assistant_response", "assistant_response"]
+kind = { default = "assistant_response" }
+
+[[event]]
+match = ["claude_code.tool_decision", "tool_decision"]
+kind = { default = "tool_decision" }
+tool_name = ["tool_name"]
+decision = { from = ["decision"], map = { accept = "accept", reject = "reject" } }
+
+[[event]]
+match = ["claude_code.tool_result", "tool_result"]
+kind = { default = "tool_result" }
+tool_name = ["tool_name"]
+duration_ms = ["duration_ms"]
+
+[[metric]]
+match = ["claude_code.token.usage"]
+canonical = "agent.tokens"
+type = { from = ["type"], map = { input = "input", output = "output", cacheRead = "cache_read", cacheCreation = "cache_write" } }
+
+[[metric]]
+match = ["claude_code.cost.usage"]
+canonical = "agent.cost.usd"
+cost_basis = "estimate"
+
+[[metric]]
+match = ["claude_code.session.count"]
+canonical = "agent.sessions"
+
+[[metric]]
+match = ["claude_code.lines_of_code.count"]
+canonical = "agent.code.lines"
+type = { from = ["type"] }
+
+[[metric]]
+match = ["claude_code.commit.count"]
+canonical = "agent.vcs.commits"
+
+[[metric]]
+match = ["claude_code.pull_request.count"]
+canonical = "agent.vcs.pull_requests"
+
+[[metric]]
+match = ["claude_code.code_edit_tool.decision"]
+canonical = "agent.tool.decisions"
+type = { from = ["decision"] }
+
+[[metric]]
+match = ["claude_code.active_time.total"]
+canonical = "agent.active_time"
+type = { from = ["type"] }
+
+# Traces (beta): claude_code.interaction > claude_code.llm_request / claude_code.tool
+[[span]]
+match = ["claude_code.interaction"]
+kind = { default = "agent" }
+
+[[span]]
+match = ["claude_code.llm_request"]
+kind = { default = "llm_call" }
+cost_basis = "estimate"
+[span.set]
+"gen_ai.request.model" = ["model"]
+"gen_ai.usage.input_tokens" = ["input_tokens"]
+"gen_ai.usage.output_tokens" = ["output_tokens"]
+"gen_ai.usage.cache_read.input_tokens" = ["cache_read_tokens"]
+"gen_ai.usage.cache_write.input_tokens" = ["cache_creation_tokens"]
+"agent.cost.usd" = ["cost_usd"]
+
+[[span]]
+match = ["claude_code.tool*"]
+kind = { default = "tool" }
+[span.set]
+"gen_ai.tool.name" = ["tool_name"]
+
+[[span]]
+[span.set]
+"gen_ai.conversation.id" = ["session.id"]
+"agent.turn.id" = ["prompt.id"]

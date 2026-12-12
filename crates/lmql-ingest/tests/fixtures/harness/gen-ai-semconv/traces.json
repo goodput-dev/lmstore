@@ -1,0 +1,108 @@
+{
+ "resourceSpans": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "agents-app"
+      }
+     }
+    ]
+   },
+   "scopeSpans": [
+    {
+     "scope": {
+      "name": "opentelemetry.instrumentation.openai_v2"
+     },
+     "spans": [
+      {
+       "traceId": "cc3cccd9ae9691157af19a7a786b6ddb",
+       "spanId": "0000000000000001",
+       "name": "invoke_agent triage",
+       "kind": 1,
+       "startTimeUnixNano": "1765000000000000000",
+       "endTimeUnixNano": "1765000002000000000",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "invoke_agent"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "triage"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "ga-conv-1"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "cc3cccd9ae9691157af19a7a786b6ddb",
+       "spanId": "0000000000000002",
+       "name": "chat gpt-4o-mini",
+       "kind": 3,
+       "startTimeUnixNano": "1765000001000000000",
+       "endTimeUnixNano": "1765000002000000000",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "chat"
+         }
+        },
+        {
+         "key": "gen_ai.system",
+         "value": {
+          "stringValue": "openai"
+         }
+        },
+        {
+         "key": "gen_ai.request.model",
+         "value": {
+          "stringValue": "gpt-4o-mini"
+         }
+        },
+        {
+         "key": "gen_ai.response.model",
+         "value": {
+          "stringValue": "gpt-4o-mini-2024-07-18"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens",
+         "value": {
+          "intValue": "70"
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens",
+         "value": {
+          "intValue": "12"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "ga-conv-1"
+         }
+        }
+       ],
+       "status": {},
+       "parentSpanId": "0000000000000001"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

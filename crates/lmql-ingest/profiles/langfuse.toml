@@ -1,0 +1,23 @@
+# Langfuse SDK v3+ OpenTelemetry attributes (langfuse.*), for spans sent by
+# Langfuse SDKs to LMStore's OTLP endpoints (or /api/public/otel):
+# https://langfuse.com/integrations/native/opentelemetry
+name = "langfuse"
+description = "Langfuse OpenTelemetry attributes (langfuse.*)"
+priority = 20
+
+[detect]
+attribute_prefix = ["langfuse."]
+
+[[span]]
+when = ["langfuse.observation.type"]
+kind = { from = ["langfuse.observation.type"], strict = true, map = { generation = "llm_call", embedding = "embedding", tool = "tool", agent = "agent", chain = "chain", retriever = "retriever", span = "chain", evaluator = "evaluator", guardrail = "guardrail" } }
+
+[[span]]
+cost_basis = "estimate"
+[span.set]
+"gen_ai.request.model" = ["langfuse.observation.model.name"]
+"gen_ai.conversation.id" = ["langfuse.session.id", "session.id"]
+"user.id" = ["langfuse.user.id"]
+"gen_ai.usage.input_tokens" = ["langfuse.observation.usage_details#input", "langfuse.observation.usage_details#prompt_tokens", "langfuse.observation.usage_details#input_tokens"]
+"gen_ai.usage.output_tokens" = ["langfuse.observation.usage_details#output", "langfuse.observation.usage_details#completion_tokens", "langfuse.observation.usage_details#output_tokens"]
+"agent.cost.usd" = ["langfuse.observation.cost_details#total"]

@@ -1,0 +1,70 @@
+{
+ "resourceMetrics": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "github-copilot"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "1.0.12"
+      }
+     }
+    ]
+   },
+   "scopeMetrics": [
+    {
+     "scope": {
+      "name": "github.copilot"
+     },
+     "metrics": [
+      {
+       "name": "gen_ai.client.inference.usage.input_tokens",
+       "unit": "{token}",
+       "sum": {
+        "aggregationTemporality": 1,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "gen_ai.request.model",
+            "value": {
+             "stringValue": "claude-sonnet-4.5"
+            }
+           }
+          ],
+          "asInt": "21000"
+         }
+        ]
+       }
+      },
+      {
+       "name": "github.copilot.code.lines_added",
+       "unit": "{line}",
+       "sum": {
+        "aggregationTemporality": 1,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [],
+          "asInt": "42"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

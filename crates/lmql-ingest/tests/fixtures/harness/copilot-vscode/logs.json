@@ -1,0 +1,107 @@
+{
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "copilot-chat"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "0.38.0"
+      }
+     },
+     {
+      "key": "session.id",
+      "value": {
+       "stringValue": "vscode-window-1"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "scope": {
+      "name": "copilot-chat"
+     },
+     "logRecords": [
+      {
+       "timeUnixNano": "1765000000000000000",
+       "observedTimeUnixNano": "1765000000000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "copilot_chat.session.start"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "vscode-window-1"
+         }
+        },
+        {
+         "key": "gen_ai.request.model",
+         "value": {
+          "stringValue": "gpt-5-mini"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "copilot"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "copilot_chat.session.start"
+       }
+      },
+      {
+       "timeUnixNano": "1765000001000000000",
+       "observedTimeUnixNano": "1765000001000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "copilot_chat.tool.call"
+         }
+        },
+        {
+         "key": "gen_ai.tool.name",
+         "value": {
+          "stringValue": "read_file"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": "95"
+         }
+        },
+        {
+         "key": "success",
+         "value": {
+          "boolValue": true
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "copilot_chat.tool.call: read_file"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

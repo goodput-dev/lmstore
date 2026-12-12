@@ -1,0 +1,52 @@
+# Kiro enterprise OpenTelemetry: pushed from AWS. Daily metrics (gRPC or
+# HTTP/protobuf) and real-time logs (HTTP/protobuf, gzip).
+# https://kiro.dev/docs/enterprise/monitor-and-track/user-activity/opentelemetry/
+# Usage is in credits, not tokens or dollars. Log bodies are the constant
+# `kiro.enterprise.event`; the name is in the record's event name and in
+# `kiro.event.name`.
+name = "kiro"
+description = "Kiro (enterprise OTel export)"
+harness = "kiro"
+priority = 100
+event_name = ["kiro.event.name"]
+surface = { from = ["kiro.client.type"], map = { KIRO_IDE = "ide", KIRO_CLI = "cli", KIRO_WEB = "web", KIRO_CREW = "crew", PLUGIN = "plugin" } }
+
+[detect]
+service_name = ["kiro-enterprise"]
+scope_prefix = ["kiro."]
+metric_prefix = ["kiro."]
+event_prefix = ["kiro."]
+
+[common]
+session = ["kiro.conversation.id"]
+model = ["kiro.model.name"]
+
+[[event]]
+match = ["kiro.chat.message"]
+kind = { default = "llm_call" }
+uid = ["kiro.message.id"]
+duration_ms = ["kiro.response.duration_ms"]
+
+[[event]]
+match = ["kiro.tool.call"]
+kind = { default = "tool_result" }
+uid = ["kiro.tool.use.id"]
+tool_name = ["kiro.tool.name"]
+duration_ms = ["kiro.tool.duration_ms"]
+decision = { from = ["kiro.error.type"], strict = true, map = { denied_by_user = "reject", denied_by_policy = "reject" } }
+
+[[metric]]
+match = ["kiro.daily.credits", "kiro.daily.model_credits"]
+canonical = "agent.credits"
+
+[[metric]]
+match = ["kiro.daily.messages", "kiro.daily.model_messages"]
+canonical = "agent.messages"
+
+[[metric]]
+match = ["kiro.daily.conversations"]
+canonical = "agent.sessions"
+
+[[metric]]
+match = ["kiro.daily.tool_calls"]
+canonical = "agent.tool.calls"

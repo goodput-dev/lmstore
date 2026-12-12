@@ -1,0 +1,192 @@
+{
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "kiro-enterprise"
+      }
+     },
+     {
+      "key": "kiro.profile.id",
+      "value": {
+       "stringValue": "prof-1"
+      }
+     },
+     {
+      "key": "kiro.account.id",
+      "value": {
+       "stringValue": "111122223333"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "scope": {
+      "name": "kiro.enterprise.events"
+     },
+     "logRecords": [
+      {
+       "timeUnixNano": "1765000000000000000",
+       "observedTimeUnixNano": "1765000000000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "kiro.user.id",
+         "value": {
+          "stringValue": "kuser-1"
+         }
+        },
+        {
+         "key": "kiro.client.type",
+         "value": {
+          "stringValue": "KIRO_IDE"
+         }
+        },
+        {
+         "key": "kiro.client.version",
+         "value": {
+          "stringValue": "0.9.0"
+         }
+        },
+        {
+         "key": "kiro.conversation.id",
+         "value": {
+          "stringValue": "kiro-conv-1"
+         }
+        },
+        {
+         "key": "kiro.event.name",
+         "value": {
+          "stringValue": "kiro.chat.message"
+         }
+        },
+        {
+         "key": "kiro.message.id",
+         "value": {
+          "stringValue": "msg-1"
+         }
+        },
+        {
+         "key": "kiro.model.name",
+         "value": {
+          "stringValue": "claude-sonnet-4.5"
+         }
+        },
+        {
+         "key": "kiro.credits.used",
+         "value": {
+          "doubleValue": 1.25
+         }
+        },
+        {
+         "key": "kiro.tool_call_count",
+         "value": {
+          "intValue": "1"
+         }
+        },
+        {
+         "key": "kiro.response.duration_ms",
+         "value": {
+          "intValue": "5200"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "kiro.enterprise.event"
+       },
+       "eventName": "kiro.chat.message"
+      },
+      {
+       "timeUnixNano": "1765000001000000000",
+       "observedTimeUnixNano": "1765000001000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "kiro.user.id",
+         "value": {
+          "stringValue": "kuser-1"
+         }
+        },
+        {
+         "key": "kiro.client.type",
+         "value": {
+          "stringValue": "KIRO_IDE"
+         }
+        },
+        {
+         "key": "kiro.client.version",
+         "value": {
+          "stringValue": "0.9.0"
+         }
+        },
+        {
+         "key": "kiro.conversation.id",
+         "value": {
+          "stringValue": "kiro-conv-1"
+         }
+        },
+        {
+         "key": "kiro.event.name",
+         "value": {
+          "stringValue": "kiro.tool.call"
+         }
+        },
+        {
+         "key": "kiro.tool.use.id",
+         "value": {
+          "stringValue": "tu-1"
+         }
+        },
+        {
+         "key": "kiro.message.id",
+         "value": {
+          "stringValue": "msg-1"
+         }
+        },
+        {
+         "key": "kiro.tool.name",
+         "value": {
+          "stringValue": "fsWrite"
+         }
+        },
+        {
+         "key": "kiro.tool.kind",
+         "value": {
+          "stringValue": "BUILTIN"
+         }
+        },
+        {
+         "key": "kiro.tool.outcome",
+         "value": {
+          "stringValue": "ABORT"
+         }
+        },
+        {
+         "key": "kiro.error.type",
+         "value": {
+          "stringValue": "denied_by_user"
+         }
+        },
+        {
+         "key": "kiro.tool.duration_ms",
+         "value": {
+          "intValue": "0"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "kiro.enterprise.event"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

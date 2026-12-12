@@ -1,0 +1,619 @@
+{
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "codex_cli_rs"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "0.98.0"
+      }
+     },
+     {
+      "key": "env",
+      "value": {
+       "stringValue": "dev"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "scope": {
+      "name": "codex_otel"
+     },
+     "logRecords": [
+      {
+       "timeUnixNano": "1765000000000000000",
+       "observedTimeUnixNano": "1765000000000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "conversation.id",
+         "value": {
+          "stringValue": "codex-conv-1"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "gpt-5-codex"
+         }
+        },
+        {
+         "key": "app.version",
+         "value": {
+          "stringValue": "0.98.0"
+         }
+        },
+        {
+         "key": "originator",
+         "value": {
+          "stringValue": "codex_cli_rs"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "xterm"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "codex.conversation_starts"
+         }
+        },
+        {
+         "key": "provider_name",
+         "value": {
+          "stringValue": "openai"
+         }
+        },
+        {
+         "key": "approval_policy",
+         "value": {
+          "stringValue": "on-request"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1765000001000000000",
+       "observedTimeUnixNano": "1765000001000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "conversation.id",
+         "value": {
+          "stringValue": "codex-conv-1"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "gpt-5-codex"
+         }
+        },
+        {
+         "key": "app.version",
+         "value": {
+          "stringValue": "0.98.0"
+         }
+        },
+        {
+         "key": "originator",
+         "value": {
+          "stringValue": "codex_cli_rs"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "xterm"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "codex.user_prompt"
+         }
+        },
+        {
+         "key": "prompt_length",
+         "value": {
+          "intValue": "30"
+         }
+        },
+        {
+         "key": "prompt",
+         "value": {
+          "stringValue": "[REDACTED]"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1765000002000000000",
+       "observedTimeUnixNano": "1765000002000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "conversation.id",
+         "value": {
+          "stringValue": "codex-conv-1"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "gpt-5-codex"
+         }
+        },
+        {
+         "key": "app.version",
+         "value": {
+          "stringValue": "0.98.0"
+         }
+        },
+        {
+         "key": "originator",
+         "value": {
+          "stringValue": "codex_cli_rs"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "xterm"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "codex.api_request"
+         }
+        },
+        {
+         "key": "attempt",
+         "value": {
+          "intValue": "1"
+         }
+        },
+        {
+         "key": "status",
+         "value": {
+          "intValue": "200"
+         }
+        },
+        {
+         "key": "success",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": "2100"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1765000003000000000",
+       "observedTimeUnixNano": "1765000003000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "conversation.id",
+         "value": {
+          "stringValue": "codex-conv-1"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "gpt-5-codex"
+         }
+        },
+        {
+         "key": "app.version",
+         "value": {
+          "stringValue": "0.98.0"
+         }
+        },
+        {
+         "key": "originator",
+         "value": {
+          "stringValue": "codex_cli_rs"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "xterm"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "codex.sse_event"
+         }
+        },
+        {
+         "key": "event.kind",
+         "value": {
+          "stringValue": "response.created"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1765000004000000000",
+       "observedTimeUnixNano": "1765000004000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "conversation.id",
+         "value": {
+          "stringValue": "codex-conv-1"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "gpt-5-codex"
+         }
+        },
+        {
+         "key": "app.version",
+         "value": {
+          "stringValue": "0.98.0"
+         }
+        },
+        {
+         "key": "originator",
+         "value": {
+          "stringValue": "codex_cli_rs"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "xterm"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "codex.sse_event"
+         }
+        },
+        {
+         "key": "event.kind",
+         "value": {
+          "stringValue": "response.completed"
+         }
+        },
+        {
+         "key": "input_token_count",
+         "value": {
+          "intValue": "8200"
+         }
+        },
+        {
+         "key": "output_token_count",
+         "value": {
+          "intValue": "640"
+         }
+        },
+        {
+         "key": "cached_token_count",
+         "value": {
+          "intValue": "6000"
+         }
+        },
+        {
+         "key": "cache_write_token_count",
+         "value": {
+          "intValue": "0"
+         }
+        },
+        {
+         "key": "reasoning_token_count",
+         "value": {
+          "intValue": "256"
+         }
+        },
+        {
+         "key": "ttft_ms",
+         "value": {
+          "intValue": "700"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1765000005000000000",
+       "observedTimeUnixNano": "1765000005000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "conversation.id",
+         "value": {
+          "stringValue": "codex-conv-1"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "gpt-5-codex"
+         }
+        },
+        {
+         "key": "app.version",
+         "value": {
+          "stringValue": "0.98.0"
+         }
+        },
+        {
+         "key": "originator",
+         "value": {
+          "stringValue": "codex_cli_rs"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "xterm"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "codex.tool_decision"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "shell"
+         }
+        },
+        {
+         "key": "call_id",
+         "value": {
+          "stringValue": "call_1"
+         }
+        },
+        {
+         "key": "decision",
+         "value": {
+          "stringValue": "approved_for_session"
+         }
+        },
+        {
+         "key": "source",
+         "value": {
+          "stringValue": "user"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1765000006000000000",
+       "observedTimeUnixNano": "1765000006000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "conversation.id",
+         "value": {
+          "stringValue": "codex-conv-1"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "gpt-5-codex"
+         }
+        },
+        {
+         "key": "app.version",
+         "value": {
+          "stringValue": "0.98.0"
+         }
+        },
+        {
+         "key": "originator",
+         "value": {
+          "stringValue": "codex_cli_rs"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "xterm"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "codex.tool_decision"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "apply_patch"
+         }
+        },
+        {
+         "key": "call_id",
+         "value": {
+          "stringValue": "call_2"
+         }
+        },
+        {
+         "key": "decision",
+         "value": {
+          "stringValue": "denied"
+         }
+        },
+        {
+         "key": "source",
+         "value": {
+          "stringValue": "user"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1765000007000000000",
+       "observedTimeUnixNano": "1765000007000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "conversation.id",
+         "value": {
+          "stringValue": "codex-conv-1"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "gpt-5-codex"
+         }
+        },
+        {
+         "key": "app.version",
+         "value": {
+          "stringValue": "0.98.0"
+         }
+        },
+        {
+         "key": "originator",
+         "value": {
+          "stringValue": "codex_cli_rs"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "xterm"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "codex.tool_result"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "shell"
+         }
+        },
+        {
+         "key": "call_id",
+         "value": {
+          "stringValue": "call_1"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": "350"
+         }
+        },
+        {
+         "key": "success",
+         "value": {
+          "boolValue": true
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1765000008000000000",
+       "observedTimeUnixNano": "1765000008000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "conversation.id",
+         "value": {
+          "stringValue": "codex-conv-1"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "gpt-5-codex"
+         }
+        },
+        {
+         "key": "app.version",
+         "value": {
+          "stringValue": "0.98.0"
+         }
+        },
+        {
+         "key": "originator",
+         "value": {
+          "stringValue": "codex_cli_rs"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "xterm"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "codex.turn_cost"
+         }
+        },
+        {
+         "key": "turn.id",
+         "value": {
+          "stringValue": "turn-1"
+         }
+        },
+        {
+         "key": "usage.estimated_usd",
+         "value": {
+          "stringValue": "0.01665"
+         }
+        },
+        {
+         "key": "turn.interrupted",
+         "value": {
+          "boolValue": false
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,88 @@
+# Cline (VS Code extension): CLINE_OTEL_* variables or the enterprise
+# remote settings. https://docs.cline.bot/enterprise-solutions/monitoring/opentelemetry
+# Log bodies are the event name (`task.tokens`, ...). The extension sends
+# camelCase keys (`ulid`, `tokensIn`, `totalCost`); the docs show
+# snake_case (`task_id`, `tokens_in`, `cost`). Both are accepted.
+name = "cline"
+description = "Cline"
+harness = "cline"
+priority = 100
+surface = { default = "vscode" }
+
+[detect]
+service_name = ["cline"]
+scope_prefix = ["cline"]
+metric_prefix = ["cline."]
+
+[common]
+session = ["ulid", "task_id", "taskId"]
+model = ["model", "modelId", "model_id"]
+
+[[event]]
+match = ["task.tokens"]
+kind = { default = "llm_call" }
+tokens_in = ["tokensIn", "tokens_in"]
+tokens_out = ["tokensOut", "tokens_out"]
+tokens_cache_read = ["cacheReadTokens", "cached_tokens", "cache_read_tokens"]
+tokens_cache_write = ["cacheWriteTokens", "cache_write_tokens"]
+tokens_reasoning = ["reasoningTokenCount"]
+cost_usd = ["totalCost", "cost"]
+cost_basis = "estimate"
+
+[[event]]
+match = ["task.tool_used"]
+kind = { default = "tool_decision" }
+tool_name = ["tool", "tool_name"]
+decision = { from = ["autoApproved", "auto_approved"], strict = true, map = { "true" = "auto", "false" = "accept" } }
+duration_ms = ["duration_ms"]
+
+[[event]]
+match = ["task.ai_output.accepted"]
+kind = { default = "output_decision" }
+decision = { default = "accept" }
+
+[[event]]
+match = ["task.ai_output.rejected"]
+kind = { default = "output_decision" }
+decision = { default = "reject" }
+
+[[event]]
+match = ["task.created"]
+kind = { default = "session_start" }
+
+[[event]]
+match = ["task.completed"]
+kind = { default = "session_end" }
+
+[[event]]
+match = ["task.conversation_turn"]
+kind = { default = "turn" }
+
+[[metric]]
+match = ["cline.tokens.input.total"]
+canonical = "agent.tokens"
+type = { default = "input" }
+
+[[metric]]
+match = ["cline.tokens.output.total"]
+canonical = "agent.tokens"
+type = { default = "output" }
+
+[[metric]]
+match = ["cline.cache.read.tokens.total"]
+canonical = "agent.tokens"
+type = { default = "cache_read" }
+
+[[metric]]
+match = ["cline.cache.write.tokens.total"]
+canonical = "agent.tokens"
+type = { default = "cache_write" }
+
+[[metric]]
+match = ["cline.cost.total"]
+canonical = "agent.cost.usd"
+cost_basis = "estimate"
+
+[[metric]]
+match = ["cline.tool.calls.total"]
+canonical = "agent.tool.calls"

@@ -396,6 +396,22 @@ struct IngestHandles {
     consumer: JoinHandle<()>,
 }
 
+/// The harness profiles of an ingest config.
+fn load_profiles(ingest: &lmql_core::config::IngestConfig) -> Result<lmql_ingest::ProfileSet> {
+    if !ingest.profiles {
+        info!("Harness profiles are off: records are stored as received");
+        return Ok(lmql_ingest::ProfileSet::empty());
+    }
+    let mut set = lmql_ingest::ProfileSet::builtin();
+    if let Some(dir) = &ingest.profiles_dir {
+        set = set
+            .load_dir(dir)
+            .map_err(|e| lmql_core::Error::Config(format!("harness profiles: {}", e)))?;
+    }
+    info!(profiles = set.profiles().len(), "Harness profiles loaded");
+    Ok(set)
+}
+
 /// Start the OTLP receivers (gRPC, and HTTP when it has a listener) and the
 /// span pipeline consumer. Both receivers share one export handler and one
 /// ingest authenticator.
@@ -415,7 +431,11 @@ async fn start_otlp_receiver(
     let (mut span_rx, span_tx) = SpanReceiver::new(buffer_size);
 
     // One export handler for every signal and transport
-    let mut handler = OtlpHandler::new(span_tx, "default");
+    let mut handler = OtlpHandler::new(span_tx, "default")
+        .with_profiles(Arc::new(load_profiles(&config.ingest)?))
+        .with_deduper(Arc::new(lmql_ingest::Deduper::new(
+            config.ingest.dedupe_window,
+        )));
     if let Some(records) = state.read().await.records.clone() {
         handler = handler.with_records(records);
     }

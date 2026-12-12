@@ -1,0 +1,193 @@
+{
+ "resourceMetrics": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "codex_cli_rs"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "0.98.0"
+      }
+     },
+     {
+      "key": "env",
+      "value": {
+       "stringValue": "dev"
+      }
+     }
+    ]
+   },
+   "scopeMetrics": [
+    {
+     "scope": {
+      "name": "codex_otel"
+     },
+     "metrics": [
+      {
+       "name": "codex.turn.token_usage",
+       "unit": "",
+       "sum": {
+        "aggregationTemporality": 2,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "token_type",
+            "value": {
+             "stringValue": "input"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "gpt-5-codex"
+            }
+           }
+          ],
+          "asInt": "8200"
+         },
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "token_type",
+            "value": {
+             "stringValue": "cached_input"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "gpt-5-codex"
+            }
+           }
+          ],
+          "asInt": "6000"
+         },
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "token_type",
+            "value": {
+             "stringValue": "output"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "gpt-5-codex"
+            }
+           }
+          ],
+          "asInt": "640"
+         },
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "token_type",
+            "value": {
+             "stringValue": "reasoning_output"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "gpt-5-codex"
+            }
+           }
+          ],
+          "asInt": "256"
+         }
+        ]
+       }
+      },
+      {
+       "name": "codex.turn.cost_microusd",
+       "unit": "",
+       "sum": {
+        "aggregationTemporality": 2,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "turn.id",
+            "value": {
+             "stringValue": "turn-1"
+            }
+           },
+           {
+            "key": "conversation.id",
+            "value": {
+             "stringValue": "codex-conv-1"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "gpt-5-codex"
+            }
+           }
+          ],
+          "asInt": "16650"
+         }
+        ]
+       }
+      },
+      {
+       "name": "codex.tool.call",
+       "unit": "",
+       "sum": {
+        "aggregationTemporality": 2,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "tool",
+            "value": {
+             "stringValue": "shell"
+            }
+           },
+           {
+            "key": "success",
+            "value": {
+             "stringValue": "true"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "gpt-5-codex"
+            }
+           }
+          ],
+          "asInt": "1"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

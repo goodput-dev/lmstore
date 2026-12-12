@@ -1,0 +1,24 @@
+# Goose: standard OTEL_* variables over OTLP/HTTP.
+# https://goose-docs.ai/docs/guides/environment-variables/
+# Chat spans (`stream_response_from_provider`, gen_ai.operation.name=chat)
+# and `execute_tool` spans use GenAI semconv; no cost is reported.
+name = "goose"
+description = "Goose"
+harness = "goose"
+priority = 100
+surface = { default = "cli" }
+
+[detect]
+service_name = ["goose"]
+
+[common]
+session = ["session.id", "gen_ai.conversation.id"]
+model = ["gen_ai.request.model"]
+
+[[span]]
+match = ["stream_response_from_provider"]
+kind = { default = "llm_call" }
+
+[[span]]
+[span.set]
+"gen_ai.conversation.id" = ["session.id"]

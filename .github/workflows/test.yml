@@ -40,6 +40,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Check harness fixtures are up to date
+        run: python3 scripts/fixtures/harness_fixtures.py --check
+
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 

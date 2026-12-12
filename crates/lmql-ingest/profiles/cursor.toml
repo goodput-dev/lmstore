@@ -1,0 +1,71 @@
+# Cursor enterprise OpenTelemetry export: Cursor's servers push OTLP/HTTP
+# protobuf logs and metrics to a public endpoint (Team Settings >
+# OpenTelemetry Export). https://cursor.com/docs/enterprise/opentelemetry-export
+# Delivery is at least once: `cursor.event.id` is the deduplication key.
+# Log bodies are short constants (`api_request`); the dotted name may come
+# in the record's event name.
+name = "cursor"
+description = "Cursor (enterprise OTel export)"
+harness = "cursor"
+priority = 100
+surface = { from = ["cursor.surface"], default = "desktop" }
+
+[detect]
+service_name = ["cursor"]
+scope_prefix = ["cursor."]
+metric_prefix = ["cursor."]
+event_prefix = ["cursor."]
+
+[common]
+session = ["cursor.conversation.id"]
+turn = ["cursor.conversation.turn.id"]
+model = ["cursor.model.name"]
+uid = ["cursor.event.id"]
+
+[[event]]
+match = ["cursor.api.request", "api_request"]
+kind = { default = "llm_call" }
+tokens_in = ["cursor.api.request.input_tokens"]
+tokens_out = ["cursor.api.request.output_tokens"]
+tokens_cache_read = ["cursor.api.request.cache_read_tokens"]
+tokens_cache_write = ["cursor.api.request.cache_creation_tokens"]
+duration_ms = ["cursor.api.request.duration_ms"]
+
+[[event]]
+match = ["cursor.api.error", "api_error"]
+kind = { default = "llm_error" }
+
+[[event]]
+match = ["cursor.grok_bot.tool_decision", "grok_bot_tool_decision"]
+kind = { default = "tool_decision" }
+tool_name = ["cursor.tool.name"]
+decision = { from = ["cursor.grok_bot.decision.outcome"], map = { allowed = "accept", denied = "reject", timed_out = "reject", held = "held" } }
+
+[[event]]
+match = ["cursor.grok_bot.tool_result", "grok_bot_tool_result"]
+kind = { default = "tool_result" }
+tool_name = ["cursor.tool.name"]
+duration_ms = ["cursor.grok_bot.tool_result.duration_ms"]
+
+[[event]]
+match = ["cursor.conversation.user_message"]
+kind = { default = "user_prompt" }
+
+[[event]]
+match = ["cursor.conversation.assistant_message"]
+kind = { default = "assistant_response" }
+
+[[metric]]
+match = ["cursor.token.usage"]
+canonical = "agent.tokens"
+type = { from = ["cursor.token.type"], map = { input = "input", output = "output", cache_read = "cache_read", cache_creation = "cache_write" } }
+
+[[metric]]
+match = ["cursor.cost.usage"]
+canonical = "agent.cost.usd"
+cost_basis = "estimate"
+
+[[metric]]
+match = ["cursor.tool.calls"]
+canonical = "agent.tool.calls"
+type = { from = ["cursor.tool.status"] }

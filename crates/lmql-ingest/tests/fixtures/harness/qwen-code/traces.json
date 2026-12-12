@@ -1,0 +1,138 @@
+{
+ "resourceSpans": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "qwen-code"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "0.6.0"
+      }
+     },
+     {
+      "key": "session.id",
+      "value": {
+       "stringValue": "qwen-session-1"
+      }
+     }
+    ]
+   },
+   "scopeSpans": [
+    {
+     "scope": {
+      "name": "qwen-code"
+     },
+     "spans": [
+      {
+       "traceId": "d0b89bde14b9dde2187c6e8093fed672",
+       "spanId": "0000000000000001",
+       "name": "qwen-code.interaction",
+       "kind": 1,
+       "startTimeUnixNano": "1765000000000000000",
+       "endTimeUnixNano": "1765000003000000000",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "invoke_agent"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "qwen-code"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "qwen-session-1"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "qwen-session-1"
+         }
+        },
+        {
+         "key": "qwen-code.prompt_id",
+         "value": {
+          "stringValue": "qwen-prompt-1"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "d0b89bde14b9dde2187c6e8093fed672",
+       "spanId": "0000000000000002",
+       "name": "qwen-code.llm_request",
+       "kind": 1,
+       "startTimeUnixNano": "1765000001000000000",
+       "endTimeUnixNano": "1765000003500000000",
+       "attributes": [
+        {
+         "key": "gen_ai.provider.name",
+         "value": {
+          "stringValue": "dashscope"
+         }
+        },
+        {
+         "key": "gen_ai.request.model",
+         "value": {
+          "stringValue": "qwen3-coder-plus"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens",
+         "value": {
+          "intValue": "5000"
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens",
+         "value": {
+          "intValue": "300"
+         }
+        },
+        {
+         "key": "gen_ai.usage.cache_read.input_tokens",
+         "value": {
+          "intValue": "2000"
+         }
+        },
+        {
+         "key": "gen_ai.usage.cache_creation.input_tokens",
+         "value": {
+          "intValue": "100"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "qwen-session-1"
+         }
+        },
+        {
+         "key": "qwen-code.prompt_id",
+         "value": {
+          "stringValue": "qwen-prompt-1"
+         }
+        }
+       ],
+       "status": {},
+       "parentSpanId": "0000000000000001"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

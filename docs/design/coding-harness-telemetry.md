@@ -1,6 +1,6 @@
 # Design: telemetry from coding agents in LMStore
 
-Status: proposed · Owner: LMStore · Last updated: 2026-12-11
+Status: in progress (profile engine, profiles and deduplication built; `lmstore connect` in progress; session stitcher and importers not built) · Owner: LMStore · Last updated: 2026-12-12
 
 ## 1. Why
 

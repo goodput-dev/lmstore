@@ -1,0 +1,162 @@
+{
+ "resourceSpans": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "copilot-chat"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "0.38.0"
+      }
+     },
+     {
+      "key": "session.id",
+      "value": {
+       "stringValue": "vscode-window-1"
+      }
+     }
+    ]
+   },
+   "scopeSpans": [
+    {
+     "scope": {
+      "name": "copilot-chat"
+     },
+     "spans": [
+      {
+       "traceId": "1b3e406b4b059dc4f5c4a3c5ce0b6e46",
+       "spanId": "0000000000000001",
+       "name": "invoke_agent copilot",
+       "kind": 1,
+       "startTimeUnixNano": "1765000000000000000",
+       "endTimeUnixNano": "1765000005000000000",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "invoke_agent"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "copilot"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "vs-conv-1"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens",
+         "value": {
+          "intValue": "8000"
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens",
+         "value": {
+          "intValue": "300"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "1b3e406b4b059dc4f5c4a3c5ce0b6e46",
+       "spanId": "0000000000000002",
+       "name": "chat gpt-5-mini",
+       "kind": 3,
+       "startTimeUnixNano": "1765000001000000000",
+       "endTimeUnixNano": "1765000003000000000",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "chat"
+         }
+        },
+        {
+         "key": "gen_ai.request.model",
+         "value": {
+          "stringValue": "gpt-5-mini"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "vs-conv-1"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens",
+         "value": {
+          "intValue": "8000"
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens",
+         "value": {
+          "intValue": "300"
+         }
+        },
+        {
+         "key": "gen_ai.usage.cache_read.input_tokens",
+         "value": {
+          "intValue": "3000"
+         }
+        },
+        {
+         "key": "gen_ai.usage.cache_creation.input_tokens",
+         "value": {
+          "intValue": "200"
+         }
+        },
+        {
+         "key": "gen_ai.usage.reasoning_tokens",
+         "value": {
+          "intValue": "64"
+         }
+        }
+       ],
+       "status": {},
+       "parentSpanId": "0000000000000001"
+      },
+      {
+       "traceId": "1b3e406b4b059dc4f5c4a3c5ce0b6e46",
+       "spanId": "0000000000000003",
+       "name": "execute_tool read_file",
+       "kind": 1,
+       "startTimeUnixNano": "1765000002500000000",
+       "endTimeUnixNano": "1765000002600000000",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "execute_tool"
+         }
+        },
+        {
+         "key": "gen_ai.tool.name",
+         "value": {
+          "stringValue": "read_file"
+         }
+        }
+       ],
+       "status": {},
+       "parentSpanId": "0000000000000001"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

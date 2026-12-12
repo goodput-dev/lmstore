@@ -1,0 +1,173 @@
+{
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "qwen-code"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "0.6.0"
+      }
+     },
+     {
+      "key": "session.id",
+      "value": {
+       "stringValue": "qwen-session-1"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "scope": {
+      "name": "qwen-code"
+     },
+     "logRecords": [
+      {
+       "timeUnixNano": "1765000000000000000",
+       "observedTimeUnixNano": "1765000000000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "qwen-session-1"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "qwen-code.api_response"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2025-12-06T05:46:40Z"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "qwen3-coder-plus"
+         }
+        },
+        {
+         "key": "status_code",
+         "value": {
+          "intValue": "200"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": "2500"
+         }
+        },
+        {
+         "key": "input_token_count",
+         "value": {
+          "intValue": "5000"
+         }
+        },
+        {
+         "key": "output_token_count",
+         "value": {
+          "intValue": "300"
+         }
+        },
+        {
+         "key": "cached_content_token_count",
+         "value": {
+          "intValue": "2000"
+         }
+        },
+        {
+         "key": "thoughts_token_count",
+         "value": {
+          "intValue": "0"
+         }
+        },
+        {
+         "key": "total_token_count",
+         "value": {
+          "intValue": "5300"
+         }
+        },
+        {
+         "key": "prompt_id",
+         "value": {
+          "stringValue": "qwen-prompt-1"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "API response"
+       }
+      },
+      {
+       "timeUnixNano": "1765000001000000000",
+       "observedTimeUnixNano": "1765000001000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "qwen-session-1"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "qwen-code.tool_call"
+         }
+        },
+        {
+         "key": "function_name",
+         "value": {
+          "stringValue": "edit"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": "30"
+         }
+        },
+        {
+         "key": "success",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "decision",
+         "value": {
+          "stringValue": "auto_accept"
+         }
+        },
+        {
+         "key": "prompt_id",
+         "value": {
+          "stringValue": "qwen-prompt-1"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "Tool call"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
