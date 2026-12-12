@@ -83,7 +83,7 @@ Some OpenTelemetry clients take only an endpoint URL: GitHub Copilot's VS Code s
 http://localhost:4318/k/lms_ingest_.../v1/traces   (and /v1/logs, /v1/metrics)
 ```
 
-so the endpoint to configure is `http://localhost:4318/k/lms_ingest_...`. The key then appears in URLs and in the client's settings, so use a key dedicated to that client, and headers wherever the client supports them.
+so the endpoint to configure is `http://localhost:4318/k/lms_ingest_...`. The key then appears in URLs, in the client's settings and in proxy or access logs, so this route accepts **only project ingest keys** (configured `auth.ingest_keys` or stored `lms_ingest_` keys). Admin keys (`auth.api_keys`) and API keys (`lms_key_`, any role) are rejected with `403` here even though they can ingest from a header. Give each such client its own ingest key, and use headers wherever the client supports them.
 
 ## Try it
 

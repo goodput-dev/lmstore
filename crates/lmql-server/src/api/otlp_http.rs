@@ -9,7 +9,9 @@
 //! Cline) can put the ingest key in the path instead:
 //! `/k/{key}/v1/traces`, `/k/{key}/v1/logs` and `/k/{key}/v1/metrics`, i.e.
 //! an OTLP endpoint of `http://host:4318/k/{key}`. The key then appears in
-//! URLs, so prefer headers where the client supports them.
+//! URLs (client settings, proxy and access logs), so only project ingest
+//! keys are accepted there: admin and API keys get 403 and must be sent in a
+//! header. Prefer headers where the client supports them.
 //!
 //! Follows the OTLP/HTTP specification:
 //!
@@ -91,15 +93,15 @@ pub fn otlp_http_router(handler: Arc<OtlpHandler>, auth: IngestAuth) -> Router {
 }
 
 async fn traces(state: State<OtlpHttpState>, headers: HeaderMap, body: Bytes) -> Response {
-    export(state, Signal::Traces, headers, body).await
+    export(state, Signal::Traces, headers, body, false).await
 }
 
 async fn logs(state: State<OtlpHttpState>, headers: HeaderMap, body: Bytes) -> Response {
-    export(state, Signal::Logs, headers, body).await
+    export(state, Signal::Logs, headers, body, false).await
 }
 
 async fn metrics(state: State<OtlpHttpState>, headers: HeaderMap, body: Bytes) -> Response {
-    export(state, Signal::Metrics, headers, body).await
+    export(state, Signal::Metrics, headers, body, false).await
 }
 
 /// The key from the path, as an `Authorization` header (replacing any).
@@ -121,7 +123,14 @@ async fn keyed_traces(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    export(state, Signal::Traces, with_path_key(headers, &key), body).await
+    export(
+        state,
+        Signal::Traces,
+        with_path_key(headers, &key),
+        body,
+        true,
+    )
+    .await
 }
 
 async fn keyed_logs(
@@ -130,7 +139,14 @@ async fn keyed_logs(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    export(state, Signal::Logs, with_path_key(headers, &key), body).await
+    export(
+        state,
+        Signal::Logs,
+        with_path_key(headers, &key),
+        body,
+        true,
+    )
+    .await
 }
 
 async fn keyed_metrics(
@@ -139,7 +155,14 @@ async fn keyed_metrics(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    export(state, Signal::Metrics, with_path_key(headers, &key), body).await
+    export(
+        state,
+        Signal::Metrics,
+        with_path_key(headers, &key),
+        body,
+        true,
+    )
+    .await
 }
 
 /// `google.rpc.Status`, the OTLP/HTTP error body.
@@ -296,6 +319,7 @@ async fn export(
     signal: Signal,
     headers: HeaderMap,
     body: Bytes,
+    path_key: bool,
 ) -> Response {
     let encoding = match request_encoding(&headers) {
         Ok(e) => e,
@@ -308,7 +332,13 @@ async fn export(
             )
         }
     };
-    let ctx = match state.auth.authenticate(|name| header_str(&headers, name)) {
+    let get = |name: &str| header_str(&headers, name);
+    let authenticated = if path_key {
+        state.auth.authenticate_path_key(get)
+    } else {
+        state.auth.authenticate(get)
+    };
+    let ctx = match authenticated {
         Ok(ctx) => ctx,
         Err(e) => {
             lmql_core::metrics::record_ingest_auth_failure("http");

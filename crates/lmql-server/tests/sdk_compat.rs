@@ -285,6 +285,14 @@ async fn ingest_key_in_the_path_for_clients_without_headers() {
             .send()
     };
     assert_eq!(post("wrong").await.unwrap().status().as_u16(), 401);
+    // Admin keys may ingest from a header, but never from the URL path
+    let response = post(ADMIN_KEY).await.unwrap();
+    assert_eq!(response.status().as_u16(), 403);
+    let body: Value = response.json().await.unwrap();
+    assert!(
+        body["message"].as_str().unwrap().contains("ingest keys"),
+        "{body}"
+    );
     assert_eq!(post(KEY_A).await.unwrap().status().as_u16(), 200);
     let rows = server
         .query_until(
