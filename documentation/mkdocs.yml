@@ -92,6 +92,7 @@ nav:
     - Filtering Spans: guides/filtering-spans.md
     - Trace Analysis: guides/trace-analysis.md
     - Aggregations: guides/aggregations.md
+    - Scoring Spans: guides/scorers.md
   - Operations:
     - Overview: operations/index.md
     - Deployment: operations/deployment.md

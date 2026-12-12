@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/lmql-core",
     "crates/lmql-auth",
+    "crates/lmql-eval",
     "crates/lmql-storage",
     "crates/lmql-index",
     "crates/lmql-ingest",
@@ -82,6 +83,7 @@ chrono = { version = "0.4", features = ["serde"] }
 rand = "0.8"
 sha2 = "0.10"
 base64 = "0.22"
+rhai = { version = "1", features = ["sync", "serde"] }
 regex = "1.10"
 hostname = "0.4"
 
@@ -110,6 +112,7 @@ criterion = { version = "0.5", features = ["async_tokio", "html_reports"] }
 # Internal crates
 lmql-core = { path = "crates/lmql-core" }
 lmql-auth = { path = "crates/lmql-auth" }
+lmql-eval = { path = "crates/lmql-eval" }
 lmql-storage = { path = "crates/lmql-storage" }
 lmql-index = { path = "crates/lmql-index" }
 lmql-ingest = { path = "crates/lmql-ingest" }

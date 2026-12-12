@@ -22,6 +22,7 @@ lmql-storage = { workspace = true }
 lmql-index = { workspace = true }
 lmql-query = { workspace = true }
 lmql-server = { workspace = true }
+lmql-eval = { workspace = true }
 
 # Async
 tokio = { workspace = true }

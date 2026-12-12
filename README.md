@@ -155,6 +155,7 @@ Without the feature, `/ui/` explains how to build it. Accounts, projects and key
 | **Query language** | `where`, `select`, `summarize ... by` (`count`, `count(distinct)`, `sum`, `avg`, `min`, `max`, `p50`/`p90`/`p95`/`p99`), `sort`, `limit`, `toTraces`, `match` with `->`/`within`, `not`, `parent_of`/`child_of`/`ancestor_of`/`descendant_of`, `let` + `exists`, `window tumble/hop`, `diff ... vs ...`, regex (`matches`) and full-text (`match`); SQL `SELECT` is also accepted |
 | **Web UI** | Traces and waterfall, coding-agent sessions, LMQL console, tokens and spend, projects and keys (`--features ui`) |
 | **VS Code** | [Extension](extensions/vscode/) with recent traces and agent sessions, and one command to send GitHub Copilot and Cline telemetry to LMStore |
+| **Scorers** | `lmstore eval` runs Rhai scorers (length, relevance, safety, coherence, errors, latency, or your own) over a query's spans and can store the scores as `lmstore.score` events ([guide](documentation/docs/guides/scorers.md)) |
 | **Query surfaces** | HTTP `POST /query` and `/query/explain` with API-key auth; `lmstore query` with `--explain`, `--profile`, `--estimate` and table, JSON or CSV output |
 | **Storage** | Vortex columnar segments with per-range checksums, scan pushdown (time, project, name, service, status, kind, GenAI model and token columns, attributes), local disk or S3-compatible object storage, hot/archive tiers and retention |
 | **Indexes** | Trace index, time buckets, numeric range and full-text (Tantivy) indexes |
@@ -165,7 +166,7 @@ Without the feature, `/ui/` explains how to build it. Accounts, projects and key
 
 - Telemetry from coding agents (Claude Code, Codex, Gemini CLI, Copilot, …): one-command connection, OTLP logs and metrics, one schema across harnesses ([design](docs/design/coding-harness-telemetry.md))
 - OTLP over HTTP (port 4318)
-- Evals, datasets and experiments on top of stored traces: scores attached to traces, datasets built from queries, and experiment comparisons
+- Evals, datasets and experiments on top of stored traces: scores in the web UI, datasets built from queries, and experiment comparisons (scorers exist: `lmstore eval`)
 - `sort` and `where` over aggregated rows, and null-safe comparisons on missing attributes ([known limitations](docs/language.md#11-known-limitations))
 
 Longer notes: [docs/roadmap.md](docs/roadmap.md).

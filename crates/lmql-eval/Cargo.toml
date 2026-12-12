@@ -1,0 +1,19 @@
+[package]
+name = "lmql-eval"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Scorers over LMStore spans: Rhai evaluators that score model calls"
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+rhai = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
