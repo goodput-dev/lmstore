@@ -49,14 +49,15 @@ arrow = "60.1"
 vortex = { version = "=0.96.0", default-features = false, features = ["files", "tokio", "zstd", "object_store"] }
 
 # Networking
-tonic = { version = "0.14.1", features = ["tls-aws-lc"] }
+tonic = { version = "0.14.1", features = ["tls-aws-lc", "gzip"] }
 prost = "0.14"
+flate2 = "1.0"
 axum = "0.7"
 tower = { version = "0.4", features = ["util"] }
 tower-http = { version = "0.5", features = ["cors", "trace"] }
 
 # OpenTelemetry
-opentelemetry-proto = { version = "0.32", features = ["gen-tonic", "trace"] }
+opentelemetry-proto = { version = "0.32", features = ["gen-tonic", "trace", "logs", "metrics", "with-serde"] }
 
 # Observability
 tracing = "0.1"

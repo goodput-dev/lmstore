@@ -221,6 +221,12 @@ fn collect_subquery_tables(query: &Query, tables: &mut HashSet<String>) {
             // Built-in sources - add as "trace" for field refs
             tables.insert("trace".to_string());
         }
+        crate::ast::SourceKind::Events => {
+            tables.insert("event".to_string());
+        }
+        crate::ast::SourceKind::Metrics => {
+            tables.insert("metric".to_string());
+        }
     }
 
     // Add joined tables from the TableRef structure

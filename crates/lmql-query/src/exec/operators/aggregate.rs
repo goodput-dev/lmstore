@@ -1,13 +1,13 @@
 //! Hash aggregate operator
 
 use async_trait::async_trait;
-use lmql_core::{Result, Span};
+use lmql_core::Result;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use tdigest::TDigest;
 
 use crate::ast::{AggregateExpr, AggregateKind, Expr};
-use crate::exec::eval::Evaluator;
+use crate::exec::eval::{Evaluator, FieldSource, RowFields};
 use crate::exec::operators::Operator;
 use crate::exec::{Row, Value};
 
@@ -172,34 +172,29 @@ impl HashAggregateOperator {
         }
     }
 
-    fn get_span_from_row(row: &Row) -> Option<Span> {
-        if let Some(Value::Span(span)) = row.get("_span") {
-            Some((**span).clone())
-        } else {
-            None
-        }
-    }
-
-    fn compute_group_key(&self, span: &Span) -> GroupKey {
+    fn compute_group_key<S: FieldSource + ?Sized>(&self, source: &S) -> GroupKey {
         if self.group_by.is_empty() {
             GroupKey::global()
         } else {
             let values: Vec<Value> = self
                 .group_by
                 .iter()
-                .map(|expr| Evaluator::evaluate(expr, span))
+                .map(|expr| Evaluator::evaluate(expr, source))
                 .collect();
             GroupKey::from_values(&values)
         }
     }
 
     fn process_row(&mut self, row: &Row) {
-        let span = match Self::get_span_from_row(row) {
-            Some(s) => s,
-            None => return,
-        };
+        match row.get("_span") {
+            Some(Value::Span(span)) => self.accumulate(span.as_ref()),
+            // Record streams (events(), metrics()) evaluate on columns
+            _ => self.accumulate(&RowFields(row)),
+        }
+    }
 
-        let key = self.compute_group_key(&span);
+    fn accumulate<S: FieldSource + ?Sized>(&mut self, source: &S) {
+        let key = self.compute_group_key(source);
 
         let partials = self.groups.entry(key).or_insert_with(|| {
             self.aggregates
@@ -210,7 +205,7 @@ impl HashAggregateOperator {
 
         for (i, (_, agg_expr)) in self.aggregates.iter().enumerate() {
             let value = if let Some(arg) = &agg_expr.arg {
-                Evaluator::evaluate(arg, &span)
+                Evaluator::evaluate(arg, source)
             } else {
                 // count(*) or count() - use non-null value to increment counter
                 Value::Int(1)

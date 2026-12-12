@@ -56,8 +56,9 @@ WORKDIR /var/lib/lmql
 # Expose ports
 # 8080 - HTTP API
 # 4317 - OTLP gRPC
+# 4318 - OTLP/HTTP
 # 9090 - Prometheus metrics
-EXPOSE 8080 4317 9090
+EXPOSE 8080 4317 4318 9090
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
@@ -66,6 +67,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 # Default environment variables
 ENV LMQL_SERVER_HTTP_ADDRESS=0.0.0.0:8080 \
     LMQL_SERVER_OTLP_ADDRESS=0.0.0.0:4317 \
+    LMQL_SERVER_OTLP_HTTP_ADDRESS=0.0.0.0:4318 \
     LMQL_SERVER_METRICS_ADDRESS=0.0.0.0:9090 \
     LMQL_STORAGE_DATA_DIR=/var/lib/lmql/data \
     RUST_LOG=info

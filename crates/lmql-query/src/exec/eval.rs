@@ -81,15 +81,54 @@ pub fn with_query_now_sync<R>(now: DateTime<Utc>, f: impl FnOnce() -> R) -> R {
     QUERY_NOW.sync_scope(now, f)
 }
 
+/// Something expressions can be evaluated against: it resolves field
+/// references. Spans resolve `span.*` paths; rows of record scans
+/// (`events()`, `metrics()`) resolve by column name.
+pub trait FieldSource {
+    /// The value of `field` (Null when absent).
+    fn field(&self, field: &FieldRef) -> Value;
+}
+
+impl FieldSource for Span {
+    fn field(&self, field: &FieldRef) -> Value {
+        Evaluator::eval_field_ref(field, self)
+    }
+}
+
+impl<T: FieldSource + ?Sized> FieldSource for &T {
+    fn field(&self, field: &FieldRef) -> Value {
+        (**self).field(field)
+    }
+}
+
+impl<T: FieldSource + ?Sized> FieldSource for Box<T> {
+    fn field(&self, field: &FieldRef) -> Value {
+        (**self).field(field)
+    }
+}
+
+/// A row evaluated by column name: `a.b.c` reads the column `a.b.c`.
+pub struct RowFields<'a>(pub &'a Row);
+
+impl FieldSource for RowFields<'_> {
+    fn field(&self, field: &FieldRef) -> Value {
+        let value = match field.parts.as_slice() {
+            [single] => self.0.get(single.as_str()),
+            parts => self.0.get(parts.join(".").as_str()),
+        };
+        value.cloned().unwrap_or(Value::Null)
+    }
+}
+
 /// Expression evaluator
 pub struct Evaluator;
 
 impl Evaluator {
     /// Evaluate an expression against a span
-    pub fn evaluate(expr: &Expr, span: &Span) -> Value {
+    pub fn evaluate<S: FieldSource + ?Sized>(expr: &Expr, span: &S) -> Value {
         match expr {
             Expr::Literal(lit) => Self::eval_literal(&lit.kind),
-            Expr::FieldRef(field) => Self::eval_field_ref(field, span),
+            Expr::FieldRef(field) => span.field(field),
             Expr::Binary(bin) => Self::eval_binary(&bin.left, bin.op, &bin.right, span),
             Expr::Unary(un) => Self::eval_unary(un.op, &un.operand, span),
             Expr::Call(call) => Self::eval_call(&call.name, &call.args, span),
@@ -137,7 +176,7 @@ impl Evaluator {
     }
 
     /// Evaluate an expression to a boolean (for filters)
-    pub fn evaluate_bool(expr: &Expr, span: &Span) -> bool {
+    pub fn evaluate_bool<S: FieldSource + ?Sized>(expr: &Expr, span: &S) -> bool {
         match Self::evaluate(expr, span) {
             Value::Bool(b) => b,
             Value::Null => false,
@@ -1355,7 +1394,12 @@ impl Evaluator {
         }
     }
 
-    fn eval_binary(left: &Expr, op: BinaryOp, right: &Expr, span: &Span) -> Value {
+    fn eval_binary<S: FieldSource + ?Sized>(
+        left: &Expr,
+        op: BinaryOp,
+        right: &Expr,
+        span: &S,
+    ) -> Value {
         let left_val = Self::evaluate(left, span);
         let right_val = Self::evaluate(right, span);
 
@@ -1555,7 +1599,7 @@ impl Evaluator {
         }
     }
 
-    fn eval_unary(op: UnaryOp, operand: &Expr, span: &Span) -> Value {
+    fn eval_unary<S: FieldSource + ?Sized>(op: UnaryOp, operand: &Expr, span: &S) -> Value {
         let val = Self::evaluate(operand, span);
 
         match op {
@@ -1571,7 +1615,7 @@ impl Evaluator {
         }
     }
 
-    fn eval_call(name: &str, args: &[Expr], span: &Span) -> Value {
+    fn eval_call<S: FieldSource + ?Sized>(name: &str, args: &[Expr], span: &S) -> Value {
         match name {
             "count" => Value::Int(1), // Will be aggregated later
             "len" | "length" => {
@@ -2139,7 +2183,12 @@ impl Evaluator {
         }
     }
 
-    fn eval_in(expr: &Expr, values: &[Expr], negated: bool, span: &Span) -> Value {
+    fn eval_in<S: FieldSource + ?Sized>(
+        expr: &Expr,
+        values: &[Expr],
+        negated: bool,
+        span: &S,
+    ) -> Value {
         let val = Self::evaluate(expr, span);
 
         let mut found = false;
@@ -2154,13 +2203,19 @@ impl Evaluator {
         Value::Bool(if negated { !found } else { found })
     }
 
-    fn eval_is_null(expr: &Expr, negated: bool, span: &Span) -> Value {
+    fn eval_is_null<S: FieldSource + ?Sized>(expr: &Expr, negated: bool, span: &S) -> Value {
         let val = Self::evaluate(expr, span);
         let is_null = val.is_null();
         Value::Bool(if negated { !is_null } else { is_null })
     }
 
-    fn eval_between(expr: &Expr, low: &Expr, high: &Expr, negated: bool, span: &Span) -> Value {
+    fn eval_between<S: FieldSource + ?Sized>(
+        expr: &Expr,
+        low: &Expr,
+        high: &Expr,
+        negated: bool,
+        span: &S,
+    ) -> Value {
         let val = Self::evaluate(expr, span);
         let low_val = Self::evaluate(low, span);
         let high_val = Self::evaluate(high, span);
@@ -2179,7 +2234,11 @@ impl Evaluator {
         Value::Bool(if negated { !in_range } else { in_range })
     }
 
-    fn eval_case(branches: &[(Expr, Expr)], else_branch: &Option<Box<Expr>>, span: &Span) -> Value {
+    fn eval_case<S: FieldSource + ?Sized>(
+        branches: &[(Expr, Expr)],
+        else_branch: &Option<Box<Expr>>,
+        span: &S,
+    ) -> Value {
         for (condition, result) in branches {
             if let Value::Bool(true) = Self::evaluate(condition, span) {
                 return Self::evaluate(result, span);

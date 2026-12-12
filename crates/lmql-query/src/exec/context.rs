@@ -1,7 +1,7 @@
 //! Execution context for query execution
 
 use lmql_index::{NumericRangeIndex, PartitionIndex, TraceIndex};
-use lmql_ingest::DistributedHotWal;
+use lmql_ingest::{DistributedHotWal, RecordPipelines};
 use lmql_storage::ObjectStorage;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,6 +27,9 @@ pub struct ExecutionContext {
     pub scan_pushdown: bool,
     /// Include archive-tier segments in scans (default off).
     pub include_archive: bool,
+    /// Ingest buffers of events and metrics, so that `events()` and
+    /// `metrics()` see records not yet flushed (None: storage only)
+    pub records: Option<Arc<RecordPipelines>>,
 }
 
 impl ExecutionContext {
@@ -41,6 +44,7 @@ impl ExecutionContext {
             numeric_indexes: HashMap::new(),
             scan_pushdown: true,
             include_archive: false,
+            records: None,
         }
     }
 
@@ -71,6 +75,12 @@ impl ExecutionContext {
     /// Add a distributed hot WAL for sub-second visibility
     pub fn with_hot_wal(mut self, hot_wal: Arc<DistributedHotWal>) -> Self {
         self.hot_wal = Some(hot_wal);
+        self
+    }
+
+    /// Read events and metrics through the ingest buffers
+    pub fn with_records(mut self, records: Arc<RecordPipelines>) -> Self {
+        self.records = Some(records);
         self
     }
 

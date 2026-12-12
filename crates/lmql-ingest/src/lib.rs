@@ -22,6 +22,7 @@ pub mod hot_index;
 pub mod otlp;
 pub mod pipeline;
 pub mod receiver;
+pub mod records;
 pub mod validator;
 pub mod wal;
 pub mod wal_coordinator;
@@ -41,6 +42,7 @@ pub use hot_index::HotIndex;
 pub use otlp::{OtlpReceiver, OtlpStats};
 pub use pipeline::{IngestPipeline, IngestResult, PipelineConfig, PipelineStats, RecoveryResult};
 pub use receiver::{SpanReceiver, SpanSender};
+pub use records::{RecordBuffer, RecordPipelines};
 pub use validator::{SpanValidator, ValidationStats};
 pub use wal::Wal;
 pub use wal_coordinator::{

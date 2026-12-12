@@ -12,6 +12,9 @@ pub enum StreamType {
     TraceStream,
     /// A table with specific columns (result of aggregation)
     TableStream { columns: Vec<Column> },
+    /// A stream of stored records (`events()`, `metrics()`) with fixed
+    /// columns plus attributes
+    RecordStream { kind: String },
 }
 
 impl StreamType {
@@ -28,6 +31,16 @@ impl StreamType {
     /// Create a new table stream type
     pub fn table(columns: Vec<Column>) -> Self {
         StreamType::TableStream { columns }
+    }
+
+    /// Create a record stream type (`events`, `metrics`)
+    pub fn records(kind: impl Into<String>) -> Self {
+        StreamType::RecordStream { kind: kind.into() }
+    }
+
+    /// Check if this is a record stream
+    pub fn is_record_stream(&self) -> bool {
+        matches!(self, StreamType::RecordStream { .. })
     }
 
     /// Check if this is a span stream
@@ -59,6 +72,7 @@ impl StreamType {
             ],
             StreamType::TraceStream => &["where", "select", "limit", "sort", "summarize", "match"],
             StreamType::TableStream { .. } => &["where", "sort", "limit", "select"],
+            StreamType::RecordStream { .. } => &["where", "select", "limit", "sort", "summarize"],
         }
     }
 
@@ -73,6 +87,7 @@ impl fmt::Display for StreamType {
         match self {
             StreamType::SpanStream => write!(f, "SpanStream"),
             StreamType::TraceStream => write!(f, "TraceStream"),
+            StreamType::RecordStream { kind } => write!(f, "RecordStream({})", kind),
             StreamType::TableStream { columns } => {
                 write!(f, "TableStream(")?;
                 for (i, col) in columns.iter().enumerate() {

@@ -14,7 +14,8 @@ lmstore server --api-key dev-secret
 LMStore starts with:
 
 - **HTTP API** on port 8080 (`/query`, `/query/explain`, `/health`, `/status`, `/metrics`, `/admin/...`)
-- **OTLP gRPC** on port 4317
+- **OTLP gRPC** on port 4317 and **OTLP/HTTP** on port 4318 (`/v1/traces`,
+  `/v1/logs`, `/v1/metrics`)
 - **Prometheus metrics** on port 9090 (`/metrics`, also served on port 8080)
 
 Data goes to `~/.lmql/data` (the directory `lmstore query` reads); change it
@@ -23,9 +24,12 @@ with `--data-dir`. `lmstore server --help` lists all flags, and
 environment variables. Ctrl+C (SIGINT) or SIGTERM stops the server after
 flushing pending spans.
 
-!!! note "OTLP/HTTP"
-    Only OTLP over gRPC (port 4317) is implemented. OTLP/HTTP (port 4318,
-    `POST /v1/traces`) is not; configure exporters for gRPC.
+!!! note "Ingest keys"
+    OTLP exports need a key like queries do: send it as
+    `Authorization: Bearer <key>`. An API key (here `dev-secret`) can ingest
+    into any project. A project-scoped ingest key
+    (`--ingest-key my-project=<key>`) can ingest only into its own project.
+    See [OTLP Ingestion](../api/otlp-ingest.md#authentication).
 
 Check that it is up:
 
@@ -38,7 +42,7 @@ Or run it with Docker:
 
 ```bash
 docker build -t lmstore .
-docker run --rm -p 8080:8080 -p 4317:4317 -p 9090:9090 \
+docker run --rm -p 8080:8080 -p 4317:4317 -p 4318:4318 -p 9090:9090 \
   -e LMQL_AUTH_API_KEYS=dev-secret \
   -v lmstore-data:/var/lib/lmql/data \
   lmstore
@@ -46,14 +50,16 @@ docker run --rm -p 8080:8080 -p 4317:4317 -p 9090:9090 \
 
 ## 2. Ingest Traces
 
-Send traces over OTLP gRPC from any OpenTelemetry SDK or collector. A
-collector exporting to LMStore:
+Send traces over OTLP (gRPC or HTTP) from any OpenTelemetry SDK or
+collector. A collector exporting to LMStore:
 
 ```yaml
 # otel-collector-config.yaml
 exporters:
   otlp:
     endpoint: "localhost:4317"
+    headers:
+      authorization: "Bearer dev-secret"
     tls:
       insecure: true
 
@@ -71,6 +77,7 @@ To try it without an application, send a test trace with `telemetrygen`
 docker run --rm --network host \
   ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:latest \
   traces --otlp-insecure --otlp-endpoint localhost:4317 \
+  --otlp-header 'authorization="Bearer dev-secret"' \
   --traces 1 --service quickstart-demo
 ```
 

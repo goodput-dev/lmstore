@@ -19,8 +19,8 @@ pub use circuit_breaker::{
     CircuitBreaker, CircuitBreakerConfig, CircuitBreakerError, CircuitBreakerMetrics, CircuitState,
 };
 pub use config::{
-    AuthConfig, CompactionConfig, Config, DistributedConfig, MaintenanceConfig, NodeMode,
-    StorageBackend, TlsConfig,
+    AuthConfig, CompactionConfig, Config, DistributedConfig, IngestKeyConfig, MaintenanceConfig,
+    NodeMode, StorageBackend, TlsConfig,
 };
 pub use error::{Error, Result};
 pub use retry::{

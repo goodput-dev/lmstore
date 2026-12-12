@@ -314,6 +314,26 @@ impl Source {
         }
     }
 
+    /// Create an events source (OTLP log records)
+    pub fn events(span: Span) -> Self {
+        Self {
+            kind: SourceKind::Events,
+            project: None,
+            time_range: None,
+            span,
+        }
+    }
+
+    /// Create a metrics source (OTLP metric data points)
+    pub fn metrics(span: Span) -> Self {
+        Self {
+            kind: SourceKind::Metrics,
+            project: None,
+            time_range: None,
+            span,
+        }
+    }
+
     /// Create a CSV file source
     pub fn csv(path: impl Into<String>, span: Span) -> Self {
         Self {
@@ -372,6 +392,10 @@ pub enum SourceKind {
     Spans,
     /// Trace stream (grouped spans)
     Traces,
+    /// Event stream (OTLP log records): `from events()`
+    Events,
+    /// Metric data point stream (OTLP metrics): `from metrics()`
+    Metrics,
     /// CSV file source: csv('path/to/file.csv')
     CsvFile { path: String },
     /// Parquet file source: parquet('path/to/file.parquet')
@@ -403,9 +427,21 @@ impl SourceKind {
         SourceKind::Table { name: name.into() }
     }
 
-    /// Check if this is a built-in source (spans or traces)
+    /// Check if this is a built-in source (spans, traces, events, metrics)
     pub fn is_builtin(&self) -> bool {
-        matches!(self, SourceKind::Spans | SourceKind::Traces)
+        matches!(
+            self,
+            SourceKind::Spans | SourceKind::Traces | SourceKind::Events | SourceKind::Metrics
+        )
+    }
+
+    /// The stored record kind of a record source (`events`, `metrics`)
+    pub fn record_kind(&self) -> Option<lmql_storage::RecordKind> {
+        match self {
+            SourceKind::Events => Some(lmql_storage::RecordKind::Events),
+            SourceKind::Metrics => Some(lmql_storage::RecordKind::Metrics),
+            _ => None,
+        }
     }
 
     /// Check if this is a file-based source

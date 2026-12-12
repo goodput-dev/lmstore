@@ -109,6 +109,11 @@ struct ServerArgs {
     #[arg(long)]
     otlp_address: Option<String>,
 
+    /// OTLP/HTTP listen address for /v1/traces, /v1/logs and /v1/metrics
+    /// ("" to disable) [default: 0.0.0.0:4318]
+    #[arg(long)]
+    otlp_http_address: Option<String>,
+
     /// Separate Prometheus metrics listen address ("" to disable; /metrics
     /// is also served on the HTTP API) [default: 0.0.0.0:9090]
     #[arg(long)]
@@ -119,9 +124,20 @@ struct ServerArgs {
     #[arg(long = "api-key", value_name = "KEY")]
     api_keys: Vec<String>,
 
-    /// Disable HTTP API authentication (local development only)
-    #[arg(long, conflicts_with = "api_keys")]
+    /// Project-scoped OTLP ingest key, as PROJECT=KEY or
+    /// PROJECT=sha256:<hex> (repeatable; added to auth.ingest_keys /
+    /// LMQL_AUTH_INGEST_KEYS). Data sent with it always lands in PROJECT.
+    #[arg(long = "ingest-key", value_name = "PROJECT=KEY", value_parser = parse_ingest_key)]
+    ingest_keys: Vec<lmql_core::IngestKeyConfig>,
+
+    /// Disable authentication of the HTTP API and of OTLP ingest (local
+    /// development only)
+    #[arg(long, conflicts_with_all = ["api_keys", "ingest_keys"])]
     no_auth: bool,
+}
+
+fn parse_ingest_key(spec: &str) -> Result<lmql_core::IngestKeyConfig, String> {
+    lmql_core::IngestKeyConfig::parse(spec)
 }
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -325,12 +341,19 @@ async fn run_server(args: ServerArgs) -> anyhow::Result<()> {
     if let Some(addr) = args.otlp_address {
         config.server.otlp_address = addr;
     }
+    if let Some(addr) = args.otlp_http_address {
+        config.server.otlp_http_address = addr;
+    }
     if let Some(addr) = args.metrics_address {
         config.server.metrics_address = addr;
     }
     if !args.api_keys.is_empty() {
         config.auth.enabled = true;
         config.auth.api_keys.extend(args.api_keys);
+    }
+    if !args.ingest_keys.is_empty() {
+        config.auth.enabled = true;
+        config.auth.ingest_keys.extend(args.ingest_keys);
     }
     if args.no_auth {
         config.auth.enabled = false;
@@ -349,6 +372,7 @@ async fn run_server(args: ServerArgs) -> anyhow::Result<()> {
     tracing::info!(
         http = %addr(bound.http_addr()),
         otlp_grpc = %addr(bound.otlp_addr()),
+        otlp_http = %addr(bound.otlp_http_addr()),
         metrics = %addr(bound.metrics_addr()),
         "LMStore server ready"
     );
@@ -787,6 +811,11 @@ fn extract_scan_params(
         | lmql_query::plan::PlanNode::VortexScan { .. }
         | lmql_query::plan::PlanNode::TableScan { .. }
         | lmql_query::plan::PlanNode::CTEScan { .. } => (None, None),
+        lmql_query::plan::PlanNode::RecordScan {
+            project,
+            time_range,
+            ..
+        } => (project.clone(), time_range.clone()),
         // For joins and set operations, extract from the left input
         lmql_query::plan::PlanNode::Join { left, .. }
         | lmql_query::plan::PlanNode::Union { left, .. }

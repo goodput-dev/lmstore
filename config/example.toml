@@ -17,8 +17,12 @@
 # HTTP API address for queries, health checks, and admin operations
 http_address = "0.0.0.0:8080"
 
-# gRPC address for OTLP trace ingestion
+# gRPC address for OTLP ingestion (traces, logs, metrics)
 otlp_address = "0.0.0.0:4317"
+
+# OTLP/HTTP address: POST /v1/traces, /v1/logs, /v1/metrics
+# (protobuf or JSON, optionally gzip). "" disables it.
+otlp_http_address = "0.0.0.0:4318"
 
 # Prometheus metrics endpoint
 metrics_address = "0.0.0.0:9090"
@@ -113,6 +117,27 @@ target_segment_size_bytes = 134217728
 
 # How often to check for compaction needs
 check_interval = "60s"
+
+# =============================================================================
+# Authentication
+# =============================================================================
+# Query API keys and OTLP ingest keys. `lmstore server --no-auth` turns both
+# off for local development.
+[auth]
+enabled = true
+
+# Query API keys (Authorization: Bearer <key> or X-API-Key). Plain or
+# "sha256:<hex>". They are also admin keys for OTLP ingest: any project, and
+# the x-lmql-project header is honoured.
+# api_keys = ["sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"]
+
+# Project-scoped OTLP ingest keys (gRPC metadata or HTTP header
+# "authorization: Bearer <key>" or "x-lmstore-key: <key>"). Everything sent
+# with a key lands in its project. Give the key, or only its SHA-256.
+# ingest_keys = [
+#   { project = "team-a", key_sha256 = "<64 hex digits>" },
+#   { project = "team-b", key = "lms_ingest_..." },
+# ]
 
 # =============================================================================
 # Distributed Mode Configuration

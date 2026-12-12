@@ -1,11 +1,11 @@
 //! Project operator
 
 use async_trait::async_trait;
-use lmql_core::{Result, Span};
+use lmql_core::Result;
 use std::borrow::Cow;
 
 use crate::ast::Projection;
-use crate::exec::eval::Evaluator;
+use crate::exec::eval::{Evaluator, RowFields};
 use crate::exec::operators::{Operator, OperatorStats, OperatorTimer};
 use crate::exec::{Row, Trace, Value};
 
@@ -26,14 +26,6 @@ impl ProjectOperator {
             projections,
             rows_in: 0,
             timer: OperatorTimer::new(),
-        }
-    }
-
-    fn get_span_from_row(row: &Row) -> Option<Span> {
-        if let Some(Value::Span(span)) = row.get("_span") {
-            Some((**span).clone())
-        } else {
-            None
         }
     }
 
@@ -69,7 +61,10 @@ impl ProjectOperator {
         }
 
         // Get span or trace for expression evaluation
-        let span_opt = Self::get_span_from_row(row);
+        let span_opt = match row.get("_span") {
+            Some(Value::Span(span)) => Some(span.as_ref()),
+            _ => None,
+        };
         let trace_opt = Self::get_trace_from_row(row);
         let has_bindings = Self::has_bindings(row);
 
@@ -83,17 +78,13 @@ impl ProjectOperator {
                 } else {
                     Evaluator::evaluate_trace(&proj.expr, trace)
                 }
-            } else if let Some(span) = &span_opt {
+            } else if let Some(span) = span_opt {
                 // Evaluate against span
                 Evaluator::evaluate(&proj.expr, span)
             } else {
-                // Try to get from row directly for simple field refs
-                if let crate::ast::Expr::FieldRef(field) = &proj.expr {
-                    let field_name = field.parts.join(".");
-                    row.get(field_name.as_str()).cloned().unwrap_or(Value::Null)
-                } else {
-                    Value::Null
-                }
+                // Evaluate against the row's columns (record streams,
+                // aggregated rows, tables)
+                Evaluator::evaluate(&proj.expr, &RowFields(row))
             };
 
             projected.insert(Cow::Owned(output_name), value);

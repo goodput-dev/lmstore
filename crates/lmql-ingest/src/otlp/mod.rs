@@ -1,7 +1,8 @@
 //! OTLP gRPC receiver implementation
 //!
-//! This module implements the OpenTelemetry Protocol (OTLP) TraceService
-//! for receiving spans via gRPC on port 4317.
+//! This module implements the OpenTelemetry Protocol (OTLP) TraceService,
+//! LogsService and MetricsService for gRPC (port 4317), and the export
+//! handler the OTLP/HTTP receiver (port 4318, in the server) shares.
 //!
 //! # Example
 //!
@@ -22,7 +23,13 @@
 //! ```
 
 pub mod convert;
+pub mod handler;
+pub mod records;
 pub mod service;
 
 pub use convert::ConversionError;
-pub use service::{OtlpReceiver, OtlpStats};
+pub use handler::{
+    ExportError, ExportRequest, ExportResponse, IngestContext, IngestScope, OtlpHandler, OtlpStats,
+    PROJECT_HEADER,
+};
+pub use service::OtlpReceiver;

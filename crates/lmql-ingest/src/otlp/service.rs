@@ -1,136 +1,165 @@
-//! OTLP TraceService gRPC implementation
+//! OTLP gRPC services: TraceService, LogsService and MetricsService.
+//!
+//! All three delegate to the shared [`OtlpHandler`]. The ingest context
+//! (authenticated scope and project) comes from the request extensions,
+//! where the server's auth interceptor puts it; without one (no
+//! interceptor, i.e. authentication disabled) the request is open and
+//! `x-lmql-project` metadata is honoured.
 
-use opentelemetry_proto::tonic::collector::trace::v1::{
-    trace_service_server::{TraceService, TraceServiceServer},
-    ExportTraceServiceRequest, ExportTraceServiceResponse,
+use opentelemetry_proto::tonic::collector::{
+    logs::v1::{
+        logs_service_server::{LogsService, LogsServiceServer},
+        ExportLogsServiceRequest, ExportLogsServiceResponse,
+    },
+    metrics::v1::{
+        metrics_service_server::{MetricsService, MetricsServiceServer},
+        ExportMetricsServiceRequest, ExportMetricsServiceResponse,
+    },
+    trace::v1::{
+        trace_service_server::{TraceService, TraceServiceServer},
+        ExportTraceServiceRequest, ExportTraceServiceResponse,
+    },
 };
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use tonic::{Request, Response, Status};
-use tracing::{debug, error, instrument};
+use tracing::instrument;
 
 use crate::receiver::SpanSender;
+use crate::records::RecordPipelines;
 
-use super::convert::{convert_resource_spans, convert_resource_spans_with_project};
+use super::handler::{
+    ExportRequest, ExportResponse, IngestContext, OtlpHandler, OtlpStats, PROJECT_HEADER,
+};
 
-/// OTLP receiver implementing the TraceService gRPC service
+/// OTLP gRPC receiver (cheap to clone; clones share one handler)
+#[derive(Clone)]
 pub struct OtlpReceiver {
-    /// Channel sender for forwarding spans to the ingest pipeline
-    sender: SpanSender,
-    /// Default project for spans without explicit project
-    default_project: String,
-    /// Statistics: total spans received
-    spans_received: AtomicU64,
-    /// Statistics: total requests received
-    requests_received: AtomicU64,
+    handler: Arc<OtlpHandler>,
 }
 
 impl OtlpReceiver {
-    /// Create a new OTLP receiver
+    /// Create a receiver for traces (see [`with_records`](Self::with_records)
+    /// for logs and metrics)
     pub fn new(sender: SpanSender, default_project: impl Into<String>) -> Self {
-        Self {
-            sender,
-            default_project: default_project.into(),
-            spans_received: AtomicU64::new(0),
-            requests_received: AtomicU64::new(0),
-        }
+        Self::from_handler(Arc::new(OtlpHandler::new(sender, default_project)))
     }
 
-    /// Convert this receiver into a tonic service
+    /// A receiver over an existing handler (shared with OTLP/HTTP)
+    pub fn from_handler(handler: Arc<OtlpHandler>) -> Self {
+        Self { handler }
+    }
+
+    /// Accept logs and metrics into `records`. Call before cloning.
+    pub fn with_records(self, records: Arc<RecordPipelines>) -> Self {
+        let handler = Arc::try_unwrap(self.handler).unwrap_or_else(|_| {
+            panic!("with_records must be called before the receiver is shared")
+        });
+        Self::from_handler(Arc::new(handler.with_records(records)))
+    }
+
+    /// The shared export handler
+    pub fn handler(&self) -> Arc<OtlpHandler> {
+        self.handler.clone()
+    }
+
+    /// The TraceService as a tonic service
     pub fn into_service(self) -> TraceServiceServer<Self> {
         TraceServiceServer::new(self)
     }
 
-    /// Get statistics
-    pub fn stats(&self) -> OtlpStats {
-        OtlpStats {
-            spans_received: self.spans_received.load(Ordering::Relaxed),
-            requests_received: self.requests_received.load(Ordering::Relaxed),
-        }
+    /// The LogsService as a tonic service
+    pub fn logs_service(&self) -> LogsServiceServer<Self> {
+        LogsServiceServer::new(self.clone())
     }
 
-    /// Extract project from gRPC metadata
-    /// Returns (project_string, is_explicit) - where is_explicit is true if from header
-    fn extract_project_from_metadata<T>(&self, request: &Request<T>) -> (String, bool) {
-        match request
+    /// The MetricsService as a tonic service
+    pub fn metrics_service(&self) -> MetricsServiceServer<Self> {
+        MetricsServiceServer::new(self.clone())
+    }
+
+    /// Get statistics
+    pub fn stats(&self) -> OtlpStats {
+        self.handler.stats()
+    }
+
+    /// The ingest context of a request: the one the auth interceptor set,
+    /// else an open context with the `x-lmql-project` metadata.
+    fn context<T>(request: &Request<T>) -> IngestContext {
+        if let Some(ctx) = request.extensions().get::<IngestContext>() {
+            return ctx.clone();
+        }
+        let header = request
             .metadata()
-            .get("x-lmql-project")
+            .get(PROJECT_HEADER)
             .and_then(|v| v.to_str().ok())
             .filter(|s| !s.is_empty())
-        {
-            Some(project) => (project.to_string(), true),
-            None => (self.default_project.clone(), false),
-        }
+            .map(str::to_string);
+        IngestContext::open(header)
+    }
+
+    async fn dispatch(
+        &self,
+        ctx: IngestContext,
+        request: ExportRequest,
+    ) -> Result<ExportResponse, Status> {
+        Ok(self.handler.handle_export(request, &ctx).await?)
     }
 }
 
-/// OTLP receiver statistics
-#[derive(Debug, Clone, Default)]
-pub struct OtlpStats {
-    /// Total spans received
-    pub spans_received: u64,
-    /// Total export requests received
-    pub requests_received: u64,
+fn mismatch() -> Status {
+    Status::internal("export handler returned a response for another signal")
 }
 
 #[tonic::async_trait]
 impl TraceService for OtlpReceiver {
-    #[instrument(skip(self, request), fields(spans_count))]
+    #[instrument(skip_all)]
     async fn export(
         &self,
         request: Request<ExportTraceServiceRequest>,
     ) -> Result<Response<ExportTraceServiceResponse>, Status> {
-        self.requests_received.fetch_add(1, Ordering::Relaxed);
-
-        // Extract project from metadata header, falling back to default
-        let (project, is_explicit) = self.extract_project_from_metadata(&request);
-
-        let inner = request.into_inner();
-
-        // Convert all OTLP spans to lmql_core::Span
-        // If project was explicitly provided via header, use it directly
-        // Otherwise, let convert_resource_spans extract from resource attributes
-        let spans: Vec<lmql_core::Span> = if is_explicit {
-            // Header takes priority - use provided project directly
-            inner
-                .resource_spans
-                .iter()
-                .flat_map(|rs| convert_resource_spans_with_project(rs, &project))
-                .collect()
-        } else {
-            // No header - let conversion extract from resource
-            inner
-                .resource_spans
-                .iter()
-                .flat_map(|rs| convert_resource_spans(rs, &project))
-                .collect()
-        };
-
-        let span_count = spans.len();
-        tracing::Span::current().record("spans_count", span_count);
-
-        if spans.is_empty() {
-            debug!("Received empty export request");
-            return Ok(Response::new(ExportTraceServiceResponse {
-                partial_success: None,
-            }));
+        let ctx = Self::context(&request);
+        match self
+            .dispatch(ctx, ExportRequest::Traces(request.into_inner()))
+            .await?
+        {
+            ExportResponse::Traces(r) => Ok(Response::new(r)),
+            _ => Err(mismatch()),
         }
+    }
+}
 
-        self.spans_received
-            .fetch_add(span_count as u64, Ordering::Relaxed);
+#[tonic::async_trait]
+impl LogsService for OtlpReceiver {
+    #[instrument(skip_all)]
+    async fn export(
+        &self,
+        request: Request<ExportLogsServiceRequest>,
+    ) -> Result<Response<ExportLogsServiceResponse>, Status> {
+        let ctx = Self::context(&request);
+        match self
+            .dispatch(ctx, ExportRequest::Logs(request.into_inner()))
+            .await?
+        {
+            ExportResponse::Logs(r) => Ok(Response::new(r)),
+            _ => Err(mismatch()),
+        }
+    }
+}
 
-        debug!("Received {} spans for project {}", span_count, project);
-
-        // Send spans to the ingest pipeline
-        match self.sender.send(spans).await {
-            Ok(()) => Ok(Response::new(ExportTraceServiceResponse {
-                partial_success: None,
-            })),
-            Err(e) => {
-                error!("Failed to send spans to pipeline: {}", e);
-                Err(Status::resource_exhausted(
-                    "ingest queue full, try again later",
-                ))
-            }
+#[tonic::async_trait]
+impl MetricsService for OtlpReceiver {
+    #[instrument(skip_all)]
+    async fn export(
+        &self,
+        request: Request<ExportMetricsServiceRequest>,
+    ) -> Result<Response<ExportMetricsServiceResponse>, Status> {
+        let ctx = Self::context(&request);
+        match self
+            .dispatch(ctx, ExportRequest::Metrics(request.into_inner()))
+            .await?
+        {
+            ExportResponse::Metrics(r) => Ok(Response::new(r)),
+            _ => Err(mismatch()),
         }
     }
 }
@@ -192,7 +221,7 @@ mod tests {
         let receiver = OtlpReceiver::new(tx, "default-project");
 
         let request = Request::new(make_test_request());
-        let response = receiver.export(request).await.unwrap();
+        let response = TraceService::export(&receiver, request).await.unwrap();
 
         assert!(response.get_ref().partial_success.is_none());
 
@@ -213,7 +242,7 @@ mod tests {
             .metadata_mut()
             .insert("x-lmql-project", "my-custom-project".parse().unwrap());
 
-        let response = receiver.export(request).await.unwrap();
+        let response = TraceService::export(&receiver, request).await.unwrap();
         assert!(response.get_ref().partial_success.is_none());
 
         let spans = rx.recv().await.unwrap();
@@ -229,7 +258,7 @@ mod tests {
             resource_spans: vec![],
         });
 
-        let response = receiver.export(request).await.unwrap();
+        let response = TraceService::export(&receiver, request).await.unwrap();
         assert!(response.get_ref().partial_success.is_none());
     }
 
@@ -243,7 +272,7 @@ mod tests {
         assert_eq!(initial_stats.spans_received, 0);
 
         let request = Request::new(make_test_request());
-        receiver.export(request).await.unwrap();
+        TraceService::export(&receiver, request).await.unwrap();
 
         let stats = receiver.stats();
         assert_eq!(stats.requests_received, 1);
@@ -258,7 +287,7 @@ mod tests {
 
         // First request should succeed
         let request1 = Request::new(make_test_request());
-        let result1 = receiver.export(request1).await;
+        let result1 = TraceService::export(&receiver, request1).await;
         assert!(result1.is_ok());
 
         // Note: With mpsc channel, sends succeed until the channel is full

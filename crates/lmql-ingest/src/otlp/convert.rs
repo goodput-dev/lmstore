@@ -138,7 +138,7 @@ fn convert_span_id(bytes: &[u8]) -> Result<SpanId, ConversionError> {
 }
 
 /// Convert nanoseconds to DateTime<Utc>
-fn nanos_to_datetime(nanos: u64) -> DateTime<Utc> {
+pub(crate) fn nanos_to_datetime(nanos: u64) -> DateTime<Utc> {
     let secs = (nanos / 1_000_000_000) as i64;
     let nsecs = (nanos % 1_000_000_000) as u32;
     Utc.timestamp_opt(secs, nsecs)
@@ -268,7 +268,7 @@ fn convert_array_value(arr: &otlp_common::ArrayValue) -> Option<AttributeValue> 
 }
 
 /// Convert OTLP Resource to lmql_core Resource
-fn convert_resource(resource: Option<&otlp_resource::Resource>) -> Resource {
+pub(crate) fn convert_resource(resource: Option<&otlp_resource::Resource>) -> Resource {
     match resource {
         Some(r) => Resource {
             attributes: convert_attributes(&r.attributes),
@@ -310,7 +310,7 @@ fn convert_links(links: &[otlp_trace::span::Link]) -> Vec<SpanLink> {
 }
 
 /// Extract project identifier from resource or use default
-fn extract_project(resource: &Resource, default: &str) -> String {
+pub(crate) fn extract_project(resource: &Resource, default: &str) -> String {
     // Try service.namespace first
     if let Some(AttributeValue::String(ns)) = resource.attributes.get("service.namespace") {
         if !ns.is_empty() {

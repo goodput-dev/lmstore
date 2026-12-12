@@ -22,11 +22,13 @@ services:
     ports:
       - "8080:8080"   # HTTP API
       - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP/HTTP
       - "9090:9090"   # Prometheus metrics
     environment:
       # Server configuration
       LMQL_SERVER_HTTP_ADDRESS: "0.0.0.0:8080"
       LMQL_SERVER_OTLP_ADDRESS: "0.0.0.0:4317"
+      LMQL_SERVER_OTLP_HTTP_ADDRESS: "0.0.0.0:4318"
       LMQL_SERVER_METRICS_ADDRESS: "0.0.0.0:9090"
       # Storage configuration
       LMQL_STORAGE_DATA_DIR: "/var/lib/lmql/data"

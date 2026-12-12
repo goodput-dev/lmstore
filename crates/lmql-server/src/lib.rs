@@ -22,7 +22,9 @@ pub use config::{apply_env_overrides, config_from_file, load_config};
 
 use axum::routing::get;
 use lmql_core::{Config, NodeMode, Result};
+use lmql_ingest::otlp::OtlpHandler;
 use lmql_ingest::{OtlpReceiver, SpanReceiver};
+use middleware::ingest_auth::IngestAuth;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -30,6 +32,8 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
 use tokio::task::JoinHandle;
+use tonic::codec::CompressionEncoding;
+use tonic::service::interceptor::InterceptedService;
 use tonic::transport::server::TcpIncoming;
 use tonic::transport::Server as TonicServer;
 use tracing::{debug, error, info, warn};
@@ -53,8 +57,8 @@ impl Server {
     /// Start the server and run until SIGINT or SIGTERM.
     ///
     /// Based on node_mode:
-    /// - Full: HTTP API + OTLP gRPC receiver
-    /// - IngestOnly: OTLP gRPC receiver only
+    /// - Full: HTTP API + OTLP receivers (gRPC and HTTP)
+    /// - IngestOnly: OTLP receivers only
     /// - QueryOnly: HTTP API only
     pub async fn start(&self) -> Result<()> {
         self.start_with_shutdown(shutdown_signal()).await
@@ -128,6 +132,12 @@ impl Server {
         } else {
             None
         };
+        let otlp_http_address = server.otlp_http_address.trim();
+        let otlp_http = if node_mode != NodeMode::QueryOnly && !otlp_http_address.is_empty() {
+            Some(bind_listener("OTLP/HTTP", otlp_http_address).await?)
+        } else {
+            None
+        };
         let http = if node_mode != NodeMode::IngestOnly {
             Some(bind_listener("HTTP", &server.http_address).await?)
         } else {
@@ -155,6 +165,7 @@ impl Server {
             state,
             http,
             otlp,
+            otlp_http,
             metrics,
         })
     }
@@ -181,6 +192,7 @@ pub struct BoundServer {
     state: Arc<RwLock<ServerState>>,
     http: Option<TcpListener>,
     otlp: Option<TcpListener>,
+    otlp_http: Option<TcpListener>,
     metrics: Option<TcpListener>,
 }
 
@@ -193,6 +205,12 @@ impl BoundServer {
     /// Address of the OTLP gRPC receiver (None in query-only mode)
     pub fn otlp_addr(&self) -> Option<SocketAddr> {
         self.otlp.as_ref().and_then(|l| l.local_addr().ok())
+    }
+
+    /// Address of the OTLP/HTTP receiver (None in query-only mode or when
+    /// disabled)
+    pub fn otlp_http_addr(&self) -> Option<SocketAddr> {
+        self.otlp_http.as_ref().and_then(|l| l.local_addr().ok())
     }
 
     /// Address of the separate Prometheus metrics listener, if any
@@ -215,6 +233,7 @@ impl BoundServer {
             state,
             http,
             otlp,
+            otlp_http,
             metrics,
         } = self;
         let (shutdown_tx, _) = broadcast::channel::<()>(1);
@@ -224,7 +243,7 @@ impl BoundServer {
 
         let ingest_handles = match otlp {
             Some(listener) => {
-                Some(start_otlp_receiver(&config, &state, listener, shutdown_tx.subscribe()).await?)
+                Some(start_otlp_receiver(&config, &state, listener, otlp_http, &shutdown_tx).await?)
             }
             None => None,
         };
@@ -266,9 +285,12 @@ impl BoundServer {
 
         // Stop accepting spans, then let the consumer drain what the
         // receiver already accepted (it ends when the receiver is dropped).
-        if let Some((grpc, consumer)) = ingest_handles {
-            await_task("OTLP gRPC server", grpc).await;
-            await_task("ingest consumer", consumer).await;
+        if let Some(handles) = ingest_handles {
+            await_task("OTLP gRPC server", handles.grpc).await;
+            if let Some(http) = handles.http {
+                await_task("OTLP/HTTP server", http).await;
+            }
+            await_task("ingest consumer", handles.consumer).await;
         }
         if let Some(handle) = flush_handle {
             await_task("segment flush ticker", handle).await;
@@ -317,11 +339,15 @@ async fn start_flush_ticker(
     interval: Duration,
     mut shutdown_rx: broadcast::Receiver<()>,
 ) -> Option<JoinHandle<()>> {
-    let pipeline = match &state.read().await.pipeline {
-        PipelineMode::Local(pipeline) => pipeline.clone(),
-        _ => return None,
+    let (pipeline, records) = {
+        let state = state.read().await;
+        let pipeline = match &state.pipeline {
+            PipelineMode::Local(pipeline) => Some(pipeline.clone()),
+            _ => None,
+        };
+        (pipeline, state.records.clone())
     };
-    if interval.is_zero() {
+    if interval.is_zero() || (pipeline.is_none() && records.is_none()) {
         return None;
     }
     info!(
@@ -336,15 +362,25 @@ async fn start_flush_ticker(
             tokio::select! {
                 _ = shutdown_rx.recv() => break,
                 _ = ticker.tick() => {
-                    let mut pipeline = pipeline.write().await;
-                    if pipeline.has_pending() {
-                        match pipeline.flush().await {
-                            Ok(Some(stats)) => debug!(
-                                segments = stats.segments,
-                                "Flushed pending spans"
-                            ),
-                            Ok(None) => {}
-                            Err(e) => warn!(error = %e, "Periodic segment flush failed"),
+                    if let Some(pipeline) = &pipeline {
+                        let mut pipeline = pipeline.write().await;
+                        if pipeline.has_pending() {
+                            match pipeline.flush().await {
+                                Ok(Some(stats)) => debug!(
+                                    segments = stats.segments,
+                                    "Flushed pending spans"
+                                ),
+                                Ok(None) => {}
+                                Err(e) => warn!(error = %e, "Periodic segment flush failed"),
+                            }
+                        }
+                    }
+                    if let Some(records) = &records {
+                        if records.has_pending().await {
+                            match records.flush().await {
+                                Ok(n) => debug!(records = n, "Flushed pending events and metrics"),
+                                Err(e) => warn!(error = %e, "Periodic record flush failed"),
+                            }
                         }
                     }
                 }
@@ -353,13 +389,23 @@ async fn start_flush_ticker(
     }))
 }
 
-/// Start the OTLP gRPC receiver and the pipeline consumer
+/// Tasks of the ingest side: the OTLP servers and the span consumer.
+struct IngestHandles {
+    grpc: JoinHandle<()>,
+    http: Option<JoinHandle<()>>,
+    consumer: JoinHandle<()>,
+}
+
+/// Start the OTLP receivers (gRPC, and HTTP when it has a listener) and the
+/// span pipeline consumer. Both receivers share one export handler and one
+/// ingest authenticator.
 async fn start_otlp_receiver(
     config: &Config,
     state: &Arc<RwLock<ServerState>>,
     listener: TcpListener,
-    mut grpc_shutdown_rx: broadcast::Receiver<()>,
-) -> Result<(JoinHandle<()>, JoinHandle<()>)> {
+    http_listener: Option<TcpListener>,
+    shutdown_tx: &broadcast::Sender<()>,
+) -> Result<IngestHandles> {
     let otlp_addr = listener
         .local_addr()
         .map_or_else(|e| e.to_string(), |a| a.to_string());
@@ -368,8 +414,19 @@ async fn start_otlp_receiver(
     let buffer_size = config.ingest.channel_buffer_size;
     let (mut span_rx, span_tx) = SpanReceiver::new(buffer_size);
 
-    // Create OTLP receiver service
-    let otlp_receiver = OtlpReceiver::new(span_tx, "default");
+    // One export handler for every signal and transport
+    let mut handler = OtlpHandler::new(span_tx, "default");
+    if let Some(records) = state.read().await.records.clone() {
+        handler = handler.with_records(records);
+    }
+    let handler = Arc::new(handler);
+    let receiver = OtlpReceiver::from_handler(handler.clone());
+
+    let auth = IngestAuth::new(&config.auth);
+    if !auth.is_enabled() {
+        warn!("OTLP ingest authentication is disabled: any client can write to any project");
+    }
+    let interceptor = auth.grpc_interceptor();
 
     // Build gRPC server with optional TLS
     let mut builder = TonicServer::builder();
@@ -384,10 +441,24 @@ async fn start_otlp_receiver(
         info!("OTLP gRPC server listening on {}", otlp_addr);
     }
 
+    let traces = receiver
+        .clone()
+        .into_service()
+        .accept_compressed(CompressionEncoding::Gzip);
+    let logs = receiver
+        .logs_service()
+        .accept_compressed(CompressionEncoding::Gzip);
+    let metrics = receiver
+        .metrics_service()
+        .accept_compressed(CompressionEncoding::Gzip);
+
     // Start gRPC server for OTLP with graceful shutdown
+    let mut grpc_shutdown_rx = shutdown_tx.subscribe();
     let grpc_handle = tokio::spawn(async move {
         let server = builder
-            .add_service(otlp_receiver.into_service())
+            .add_service(InterceptedService::new(traces, interceptor.clone()))
+            .add_service(InterceptedService::new(logs, interceptor.clone()))
+            .add_service(InterceptedService::new(metrics, interceptor))
             .serve_with_incoming_shutdown(TcpIncoming::from(listener), async move {
                 let _ = grpc_shutdown_rx.recv().await;
                 info!("gRPC server shutting down");
@@ -397,6 +468,17 @@ async fn start_otlp_receiver(
             error!("gRPC server error: {}", e);
         }
     });
+
+    let http_handle = match http_listener {
+        Some(listener) => Some(start_otlp_http_server(
+            config,
+            handler,
+            auth,
+            listener,
+            shutdown_tx.subscribe(),
+        )?),
+        None => None,
+    };
 
     // Spawn pipeline consumer task
     let state_for_consumer = state.clone();
@@ -447,7 +529,64 @@ async fn start_otlp_receiver(
         debug!("Pipeline consumer stopped");
     });
 
-    Ok((grpc_handle, consumer_handle))
+    Ok(IngestHandles {
+        grpc: grpc_handle,
+        http: http_handle,
+        consumer: consumer_handle,
+    })
+}
+
+/// Serve OTLP/HTTP (`/v1/traces`, `/v1/logs`, `/v1/metrics`) until shutdown,
+/// with TLS when the server has it.
+fn start_otlp_http_server(
+    config: &Config,
+    handler: Arc<OtlpHandler>,
+    auth: IngestAuth,
+    listener: TcpListener,
+    mut shutdown_rx: broadcast::Receiver<()>,
+) -> Result<JoinHandle<()>> {
+    let addr = listener
+        .local_addr()
+        .map_or_else(|e| e.to_string(), |a| a.to_string());
+    let app = api::otlp_http::otlp_http_router(handler, auth);
+
+    if config.tls.enabled {
+        info!("OTLP/HTTP server (TLS) listening on {}", addr);
+        let rustls_config = tls::build_server_config(&config.tls)
+            .map_err(|e| lmql_core::Error::Config(format!("OTLP/HTTP TLS error: {}", e)))?;
+        let tls_config =
+            axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(rustls_config));
+        let std_listener = listener
+            .into_std()
+            .map_err(|e| lmql_core::Error::Internal(format!("OTLP/HTTP listener error: {}", e)))?;
+        let handle = axum_server::Handle::new();
+        let shutdown_handle = handle.clone();
+        tokio::spawn(async move {
+            let _ = shutdown_rx.recv().await;
+            shutdown_handle.graceful_shutdown(Some(SHUTDOWN_TASK_TIMEOUT));
+        });
+        return Ok(tokio::spawn(async move {
+            let result = axum_server::from_tcp_rustls(std_listener, tls_config)
+                .handle(handle)
+                .serve(app.into_make_service())
+                .await;
+            if let Err(e) = result {
+                error!("OTLP/HTTP server error: {}", e);
+            }
+        }));
+    }
+
+    info!("OTLP/HTTP server listening on {}", addr);
+    Ok(tokio::spawn(async move {
+        let result = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.recv().await;
+            })
+            .await;
+        if let Err(e) = result {
+            error!("OTLP/HTTP server error: {}", e);
+        }
+    }))
 }
 
 /// Serve `/metrics` (and `/health`) on the separate metrics listener.
@@ -538,9 +677,18 @@ async fn serve_http(
     Ok(())
 }
 
-/// Flush pending spans and indexes before exiting.
+/// Flush pending spans, events, metrics and indexes before exiting.
 async fn graceful_shutdown(state: &Arc<RwLock<ServerState>>) {
     let state = state.read().await;
+
+    if let Some(records) = &state.records {
+        if records.has_pending().await {
+            info!("Flushing pending events and metrics...");
+            if let Err(e) = records.flush().await {
+                error!(error = %e, "Failed to flush pending events and metrics");
+            }
+        }
+    }
 
     match &state.pipeline {
         PipelineMode::Local(pipeline) => {

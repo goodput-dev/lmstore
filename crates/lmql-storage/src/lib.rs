@@ -19,6 +19,7 @@ pub mod lifecycle;
 pub mod manifest;
 pub mod media;
 pub mod predicate;
+pub mod records;
 pub mod retention;
 pub mod s3;
 pub mod segment;
@@ -35,6 +36,10 @@ pub use compactor::{CompactionPolicy, CompactionStats, CompactionTask, Compactor
 pub use lifecycle::{NoopHook, SegmentLifecycleHook};
 pub use manifest::{
     Manifest, ManifestManager, ManifestPruneReport, ManifestRetention, SegmentEntry, StorageTier,
+};
+pub use records::{
+    EventRecord, MetricRecord, PrefixedStorage, RecordKind, RecordScanBounds, RecordStore,
+    TelemetryRecord,
 };
 pub use retention::{apply_retention, delete_project, RetentionConfig, RetentionPolicy};
 pub use s3::{S3Backend, S3Config};

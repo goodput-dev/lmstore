@@ -998,6 +998,16 @@ impl QueryExecutor {
                 project.clone(),
                 time_range.clone(),
             ))),
+            PlanNode::RecordScan {
+                kind,
+                project,
+                time_range,
+            } => Ok(Box::new(operators::RecordScanOperator::new(
+                self.ctx.clone(),
+                *kind,
+                project.clone(),
+                time_range.clone(),
+            ))),
             PlanNode::CsvScan { path } => Ok(Box::new(CsvScanOperator::new(path.clone()))),
             PlanNode::ParquetScan { path } => Ok(Box::new(ParquetScanOperator::new(path.clone()))),
             PlanNode::VortexScan { path } => Ok(Box::new(VortexScanOperator::new(path.clone()))),
