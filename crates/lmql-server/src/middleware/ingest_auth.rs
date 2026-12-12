@@ -1,6 +1,8 @@
 //! Ingest authentication for OTLP (gRPC and HTTP).
 //!
 //! Keys are read from `Authorization: Bearer <key>` (or a bare key),
+//! `Authorization: Basic base64(user:key)` (the Langfuse SDKs' form: the
+//! password is the key, or the user name when the password is empty),
 //! `x-lmstore-key` or `x-api-key`, as HTTP headers or gRPC metadata.
 //!
 //! - **Ingest keys** (`auth.ingest_keys`) are scoped to one project: every
@@ -36,6 +38,11 @@ pub enum IngestAuthError {
     Invalid,
     #[error("this key cannot ingest: use an ingest key or a member API key")]
     Forbidden,
+    #[error(
+        "only project ingest keys may be sent in the URL path: send admin and API keys \
+         in the Authorization header instead"
+    )]
+    PathKeyForbidden,
     #[error("{0}")]
     QuotaExceeded(String),
 }
@@ -45,7 +52,7 @@ impl IngestAuthError {
     pub fn http_status(&self) -> u16 {
         match self {
             IngestAuthError::Missing | IngestAuthError::Invalid => 401,
-            IngestAuthError::Forbidden => 403,
+            IngestAuthError::Forbidden | IngestAuthError::PathKeyForbidden => 403,
             IngestAuthError::QuotaExceeded(_) => 429,
         }
     }
@@ -56,7 +63,9 @@ impl IngestAuthError {
             IngestAuthError::Missing | IngestAuthError::Invalid => {
                 tonic::Status::unauthenticated(self.to_string())
             }
-            IngestAuthError::Forbidden => tonic::Status::permission_denied(self.to_string()),
+            IngestAuthError::Forbidden | IngestAuthError::PathKeyForbidden => {
+                tonic::Status::permission_denied(self.to_string())
+            }
             IngestAuthError::QuotaExceeded(_) => {
                 tonic::Status::resource_exhausted(self.to_string())
             }
@@ -73,6 +82,27 @@ fn normalized_hash(hash: &str) -> String {
         "sha256:{}",
         hash.trim_start_matches("sha256:").to_ascii_lowercase()
     )
+}
+
+/// The key of an `Authorization` value: `Bearer <key>`, `Basic
+/// base64(user:key)` (any case) or a bare key.
+fn authorization_key(value: &str) -> String {
+    let v = value.trim();
+    if let Some(scheme) = v.get(..6) {
+        if scheme.eq_ignore_ascii_case("basic ") {
+            use base64::Engine;
+            if let Some(pair) = base64::engine::general_purpose::STANDARD
+                .decode(v[6..].trim())
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+            {
+                let (user, password) = pair.split_once(':').unwrap_or((pair.as_str(), ""));
+                let key = if password.is_empty() { user } else { password };
+                return key.trim().to_string();
+            }
+        }
+    }
+    strip_bearer(v).to_string()
 }
 
 /// The key of an `Authorization` value: `Bearer <key>` (any case) or a bare key.
@@ -204,6 +234,26 @@ impl IngestAuth {
         &self,
         get: impl Fn(&str) -> Option<&'a str>,
     ) -> Result<IngestContext, IngestAuthError> {
+        self.authenticate_inner(get, false)
+    }
+
+    /// Authenticate a request whose key came from the URL path
+    /// (`/k/{key}/v1/...`). URLs end up in client settings, proxy and access
+    /// logs, so only project ingest keys (configured `auth.ingest_keys` or
+    /// stored `lms_ingest_` keys) are accepted there: admin keys and API keys
+    /// are rejected with [`IngestAuthError::PathKeyForbidden`] (403).
+    pub fn authenticate_path_key<'a>(
+        &self,
+        get: impl Fn(&str) -> Option<&'a str>,
+    ) -> Result<IngestContext, IngestAuthError> {
+        self.authenticate_inner(get, true)
+    }
+
+    fn authenticate_inner<'a>(
+        &self,
+        get: impl Fn(&str) -> Option<&'a str>,
+        path_key: bool,
+    ) -> Result<IngestContext, IngestAuthError> {
         let header_project = get(PROJECT_HEADER)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -212,11 +262,12 @@ impl IngestAuth {
             return Ok(IngestContext::open(header_project));
         }
         let key = get("authorization")
-            .map(strip_bearer)
-            .or_else(|| get(INGEST_KEY_HEADER).map(str::trim))
-            .or_else(|| get("x-api-key").map(str::trim))
+            .map(authorization_key)
+            .or_else(|| get(INGEST_KEY_HEADER).map(|k| k.trim().to_string()))
+            .or_else(|| get("x-api-key").map(|k| k.trim().to_string()))
             .filter(|k| !k.is_empty())
             .ok_or(IngestAuthError::Missing)?;
+        let key = key.as_str();
         let hash = key_hash(key);
         if let Some(project) = self.inner.project_keys.get(&hash) {
             return Ok(IngestContext {
@@ -225,6 +276,9 @@ impl IngestAuth {
             });
         }
         if self.inner.admin_keys.contains(&hash) {
+            if path_key {
+                return Err(IngestAuthError::PathKeyForbidden);
+            }
             return Ok(IngestContext {
                 scope: IngestScope::Admin,
                 header_project,
@@ -233,6 +287,9 @@ impl IngestAuth {
         if let Some(store) = &self.inner.store {
             match store.lookup_key(key) {
                 Ok(Some((stored, project))) => {
+                    if path_key && stored.kind != lmql_auth::KeyKind::Ingest {
+                        return Err(IngestAuthError::PathKeyForbidden);
+                    }
                     if !stored.kind.can_ingest() {
                         return Err(IngestAuthError::Forbidden);
                     }
@@ -402,6 +459,68 @@ mod tests {
         assert!(matches!(err, IngestAuthError::QuotaExceeded(_)), "{err}");
         assert_eq!(err.http_status(), 429);
         assert_eq!(err.grpc_status().code(), tonic::Code::ResourceExhausted);
+    }
+
+    #[test]
+    fn path_keys_must_be_project_ingest_keys() {
+        use lmql_auth::{KeyKind, Role};
+        let store = Arc::new(AuthStore::temporary().unwrap());
+        let org = store.create_org("acme", "", None).unwrap();
+        let p = store.create_project(&org.id, "checkout", "").unwrap();
+        let (ingest, _) = store.create_key(&p.id, KeyKind::Ingest, "", None).unwrap();
+        let (member, _) = store
+            .create_key(&p.id, KeyKind::Api { role: Role::Member }, "", None)
+            .unwrap();
+        let (viewer, _) = store
+            .create_key(&p.id, KeyKind::Api { role: Role::Viewer }, "", None)
+            .unwrap();
+        let auth = IngestAuth::new(&config(true)).with_store(Some(store));
+        let path = |k: &str| {
+            let value = format!("Bearer {}", k);
+            auth.authenticate_path_key(|name| (name == "authorization").then_some(value.as_str()))
+                .map(|ctx| ctx.scope)
+        };
+        // Project ingest keys: configured and stored
+        assert_eq!(
+            path("lms_ingest_a"),
+            Ok(IngestScope::Project("team-a".into()))
+        );
+        assert_eq!(
+            path("lms_ingest_b"),
+            Ok(IngestScope::Project("team-b".into()))
+        );
+        assert_eq!(path(&ingest), Ok(IngestScope::Project("checkout".into())));
+        // Admin (config API) keys and stored API keys: 403, even though they
+        // could ingest from a header
+        for key in ["admin-key", member.as_str(), viewer.as_str()] {
+            let err = path(key).unwrap_err();
+            assert_eq!(err, IngestAuthError::PathKeyForbidden, "{key}");
+            assert_eq!(err.http_status(), 403);
+        }
+        assert!(auth_with(&auth, &[("authorization", "admin-key")]).is_ok());
+        assert!(auth_with(&auth, &[("authorization", &format!("Bearer {member}"))]).is_ok());
+        // Unknown keys are still 401
+        assert_eq!(path("nope"), Err(IngestAuthError::Invalid));
+    }
+
+    #[test]
+    fn basic_auth_carries_the_key_in_the_password_or_user() {
+        use base64::Engine;
+        let auth = IngestAuth::new(&config(true));
+        let basic = |pair: &str| {
+            format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode(pair)
+            )
+        };
+        for pair in ["pk-anything:lms_ingest_a", "lms_ingest_a:"] {
+            let ctx = auth_with(&auth, &[("authorization", &basic(pair))]).unwrap();
+            assert_eq!(ctx.scope, IngestScope::Project("team-a".into()), "{pair}");
+        }
+        assert!(matches!(
+            auth_with(&auth, &[("authorization", &basic("lms_ingest_a:wrong"))]),
+            Err(IngestAuthError::Invalid)
+        ));
     }
 
     #[test]

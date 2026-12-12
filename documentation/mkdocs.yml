@@ -86,6 +86,7 @@ nav:
     - REST API: api/rest-api.md
     - OTLP Ingest: api/otlp-ingest.md
     - Accounts and Keys: api/accounts.md
+    - Langfuse and LangSmith SDKs: api/sdk-compat.md
     - CLI: api/cli.md
   - Guides:
     - Filtering Spans: guides/filtering-spans.md
