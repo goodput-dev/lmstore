@@ -1,0 +1,176 @@
+{
+ "resourceMetrics": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "gemini-cli"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "v22.11.0"
+      }
+     },
+     {
+      "key": "session.id",
+      "value": {
+       "stringValue": "gem-session-1"
+      }
+     }
+    ]
+   },
+   "scopeMetrics": [
+    {
+     "scope": {
+      "name": "gemini-cli"
+     },
+     "metrics": [
+      {
+       "name": "gemini_cli.token.usage",
+       "unit": "",
+       "sum": {
+        "aggregationTemporality": 2,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "gemini-2.5-pro"
+            }
+           },
+           {
+            "key": "type",
+            "value": {
+             "stringValue": "input"
+            }
+           },
+           {
+            "key": "session.id",
+            "value": {
+             "stringValue": "gem-session-1"
+            }
+           }
+          ],
+          "asInt": "9100"
+         },
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "gemini-2.5-pro"
+            }
+           },
+           {
+            "key": "type",
+            "value": {
+             "stringValue": "output"
+            }
+           },
+           {
+            "key": "session.id",
+            "value": {
+             "stringValue": "gem-session-1"
+            }
+           }
+          ],
+          "asInt": "410"
+         },
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "gemini-2.5-pro"
+            }
+           },
+           {
+            "key": "type",
+            "value": {
+             "stringValue": "thought"
+            }
+           },
+           {
+            "key": "session.id",
+            "value": {
+             "stringValue": "gem-session-1"
+            }
+           }
+          ],
+          "asInt": "900"
+         },
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "gemini-2.5-pro"
+            }
+           },
+           {
+            "key": "type",
+            "value": {
+             "stringValue": "cache"
+            }
+           },
+           {
+            "key": "session.id",
+            "value": {
+             "stringValue": "gem-session-1"
+            }
+           }
+          ],
+          "asInt": "4000"
+         }
+        ]
+       }
+      },
+      {
+       "name": "gen_ai.client.token.usage",
+       "unit": "{token}",
+       "sum": {
+        "aggregationTemporality": 2,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "gen_ai.token.type",
+            "value": {
+             "stringValue": "input"
+            }
+           },
+           {
+            "key": "gen_ai.request.model",
+            "value": {
+             "stringValue": "gemini-2.5-pro"
+            }
+           }
+          ],
+          "asInt": "9100"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

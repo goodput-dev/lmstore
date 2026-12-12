@@ -1,0 +1,270 @@
+{
+ "resourceSpans": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "github-copilot"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "1.0.12"
+      }
+     }
+    ]
+   },
+   "scopeSpans": [
+    {
+     "scope": {
+      "name": "github.copilot"
+     },
+     "spans": [
+      {
+       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "spanId": "0000000000000001",
+       "name": "invoke_agent",
+       "kind": 1,
+       "startTimeUnixNano": "1765000000000000000",
+       "endTimeUnixNano": "1765000006000000000",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "invoke_agent"
+         }
+        },
+        {
+         "key": "gen_ai.provider.name",
+         "value": {
+          "stringValue": "github"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "copilot"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "cp-conv-1"
+         }
+        },
+        {
+         "key": "gen_ai.request.model",
+         "value": {
+          "stringValue": "claude-sonnet-4.5"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens",
+         "value": {
+          "intValue": "21000"
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens",
+         "value": {
+          "intValue": "900"
+         }
+        },
+        {
+         "key": "gen_ai.usage.cache_read.input_tokens",
+         "value": {
+          "intValue": "15000"
+         }
+        },
+        {
+         "key": "github.copilot.turn_count",
+         "value": {
+          "intValue": "2"
+         }
+        },
+        {
+         "key": "github.copilot.cost",
+         "value": {
+          "doubleValue": 1.0
+         }
+        },
+        {
+         "key": "github.copilot.nano_aiu",
+         "value": {
+          "intValue": "2000000"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "spanId": "0000000000000002",
+       "name": "chat claude-sonnet-4.5",
+       "kind": 3,
+       "startTimeUnixNano": "1765000001000000000",
+       "endTimeUnixNano": "1765000003000000000",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "chat"
+         }
+        },
+        {
+         "key": "gen_ai.provider.name",
+         "value": {
+          "stringValue": "github"
+         }
+        },
+        {
+         "key": "gen_ai.request.model",
+         "value": {
+          "stringValue": "claude-sonnet-4.5"
+         }
+        },
+        {
+         "key": "gen_ai.response.model",
+         "value": {
+          "stringValue": "claude-sonnet-4.5"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "cp-conv-1"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens",
+         "value": {
+          "intValue": "10000"
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens",
+         "value": {
+          "intValue": "400"
+         }
+        },
+        {
+         "key": "gen_ai.usage.cache_read.input_tokens",
+         "value": {
+          "intValue": "7000"
+         }
+        },
+        {
+         "key": "gen_ai.usage.cache_write.input_tokens",
+         "value": {
+          "intValue": "500"
+         }
+        },
+        {
+         "key": "github.copilot.turn_id",
+         "value": {
+          "stringValue": "cp-turn-1"
+         }
+        }
+       ],
+       "status": {},
+       "parentSpanId": "0000000000000001"
+      },
+      {
+       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "spanId": "0000000000000003",
+       "name": "execute_tool bash",
+       "kind": 1,
+       "startTimeUnixNano": "1765000002100000000",
+       "endTimeUnixNano": "1765000003100000000",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "execute_tool"
+         }
+        },
+        {
+         "key": "gen_ai.tool.name",
+         "value": {
+          "stringValue": "bash"
+         }
+        },
+        {
+         "key": "gen_ai.tool.call.id",
+         "value": {
+          "stringValue": "tc_1"
+         }
+        }
+       ],
+       "status": {},
+       "parentSpanId": "0000000000000001"
+      },
+      {
+       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "spanId": "0000000000000004",
+       "name": "chat claude-sonnet-4.5",
+       "kind": 3,
+       "startTimeUnixNano": "1765000003200000000",
+       "endTimeUnixNano": "1765000005200000000",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "chat"
+         }
+        },
+        {
+         "key": "gen_ai.provider.name",
+         "value": {
+          "stringValue": "github"
+         }
+        },
+        {
+         "key": "gen_ai.request.model",
+         "value": {
+          "stringValue": "claude-sonnet-4.5"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "cp-conv-1"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens",
+         "value": {
+          "intValue": "11000"
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens",
+         "value": {
+          "intValue": "500"
+         }
+        },
+        {
+         "key": "gen_ai.usage.cache_read.input_tokens",
+         "value": {
+          "intValue": "8000"
+         }
+        },
+        {
+         "key": "github.copilot.turn_id",
+         "value": {
+          "stringValue": "cp-turn-2"
+         }
+        }
+       ],
+       "status": {},
+       "parentSpanId": "0000000000000001"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

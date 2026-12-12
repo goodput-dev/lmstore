@@ -1,0 +1,195 @@
+{
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "cline"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "3.40.0"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "scope": {
+      "name": "cline"
+     },
+     "logRecords": [
+      {
+       "timeUnixNano": "1765000000000000000",
+       "observedTimeUnixNano": "1765000000000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "distinct_id",
+         "value": {
+          "stringValue": "user-1"
+         }
+        },
+        {
+         "key": "ulid",
+         "value": {
+          "stringValue": "01JCLINETASK"
+         }
+        },
+        {
+         "key": "apiProvider",
+         "value": {
+          "stringValue": "anthropic"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "task.created"
+       }
+      },
+      {
+       "timeUnixNano": "1765000001000000000",
+       "observedTimeUnixNano": "1765000001000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "distinct_id",
+         "value": {
+          "stringValue": "user-1"
+         }
+        },
+        {
+         "key": "ulid",
+         "value": {
+          "stringValue": "01JCLINETASK"
+         }
+        },
+        {
+         "key": "tokensIn",
+         "value": {
+          "intValue": "120"
+         }
+        },
+        {
+         "key": "tokensOut",
+         "value": {
+          "intValue": "350"
+         }
+        },
+        {
+         "key": "cacheWriteTokens",
+         "value": {
+          "intValue": "4000"
+         }
+        },
+        {
+         "key": "cacheReadTokens",
+         "value": {
+          "intValue": "9000"
+         }
+        },
+        {
+         "key": "totalCost",
+         "value": {
+          "doubleValue": 0.0242
+         }
+        },
+        {
+         "key": "provider",
+         "value": {
+          "stringValue": "anthropic"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-4-5"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "task.tokens"
+       }
+      },
+      {
+       "timeUnixNano": "1765000002000000000",
+       "observedTimeUnixNano": "1765000002000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "distinct_id",
+         "value": {
+          "stringValue": "user-1"
+         }
+        },
+        {
+         "key": "ulid",
+         "value": {
+          "stringValue": "01JCLINETASK"
+         }
+        },
+        {
+         "key": "tool",
+         "value": {
+          "stringValue": "write_to_file"
+         }
+        },
+        {
+         "key": "modelId",
+         "value": {
+          "stringValue": "claude-sonnet-4-5"
+         }
+        },
+        {
+         "key": "autoApproved",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "success",
+         "value": {
+          "boolValue": true
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "task.tool_used"
+       }
+      },
+      {
+       "timeUnixNano": "1765000003000000000",
+       "observedTimeUnixNano": "1765000003000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "distinct_id",
+         "value": {
+          "stringValue": "user-1"
+         }
+        },
+        {
+         "key": "ulid",
+         "value": {
+          "stringValue": "01JCLINETASK"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "task.ai_output.rejected"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

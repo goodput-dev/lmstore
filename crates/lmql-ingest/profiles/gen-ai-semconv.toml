@@ -1,0 +1,65 @@
+# OpenTelemetry GenAI semantic conventions (v0.1 and the older pre-v0.1
+# names): https://opentelemetry.io/docs/specs/semconv/gen-ai/
+#
+# Runs after the harness profiles and the other conventions, and fills the
+# canonical attributes LMStore reads (sessions, spend, the UI) from either
+# generation of names. Nothing is overwritten.
+name = "gen-ai-semconv"
+description = "OpenTelemetry GenAI semantic conventions (v0.1 and older names)"
+priority = 1
+
+[detect]
+attribute_prefix = ["gen_ai."]
+metric_prefix = ["gen_ai."]
+event_prefix = ["gen_ai."]
+
+[common]
+session = ["gen_ai.conversation.id", "session.id"]
+model = ["gen_ai.request.model", "gen_ai.response.model"]
+tokens_in = ["gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens"]
+tokens_out = ["gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens"]
+tokens_cache_read = ["gen_ai.usage.cache_read.input_tokens", "gen_ai.usage.cache_read_input_tokens"]
+tokens_cache_write = ["gen_ai.usage.cache_creation.input_tokens", "gen_ai.usage.cache_write.input_tokens", "gen_ai.usage.cache_creation_input_tokens"]
+tokens_reasoning = ["gen_ai.usage.reasoning.output_tokens", "gen_ai.usage.reasoning_tokens"]
+cost_usd = ["agent.cost.usd", "gen_ai.usage.cost"]
+tool_name = ["gen_ai.tool.name"]
+
+[[event]]
+match = ["gen_ai.client.inference.operation.details", "gen_ai.choice", "gen_ai.content.completion"]
+kind = { default = "llm_call" }
+cost_basis = "unknown"
+
+[[metric]]
+match = ["gen_ai.client.token.usage"]
+canonical = "agent.tokens"
+type = { from = ["gen_ai.token.type"], map = { input = "input", output = "output", cache_read = "cache_read", cache_creation = "cache_write", cache_write = "cache_write" } }
+model = ["gen_ai.request.model", "gen_ai.response.model"]
+
+[[metric]]
+match = ["gen_ai.client.operation.duration"]
+canonical = "agent.latency"
+model = ["gen_ai.request.model", "gen_ai.response.model"]
+
+[[metric]]
+match = ["gen_ai.client.inference.usage.*"]
+canonical = "agent.tokens"
+type = { from = ["gen_ai.token.type"], map = { cache_creation = "cache_write" } }
+model = ["gen_ai.request.model", "gen_ai.response.model"]
+
+# Spans. `chat`, `text_completion` and `generate_content` operations are
+# model calls; usage on other spans (agents, chains) is not counted twice.
+[[span]]
+when = ["gen_ai.operation.name"]
+kind = { from = ["gen_ai.operation.name"], strict = true, map = { chat = "llm_call", text_completion = "llm_call", generate_content = "llm_call", embeddings = "embedding", execute_tool = "tool", invoke_agent = "agent", create_agent = "agent", invoke_workflow = "chain" } }
+
+[[span]]
+cost_basis = "unknown"
+[span.set]
+"gen_ai.request.model" = ["gen_ai.response.model"]
+"gen_ai.provider.name" = ["gen_ai.system"]
+"gen_ai.usage.input_tokens" = ["gen_ai.usage.prompt_tokens"]
+"gen_ai.usage.output_tokens" = ["gen_ai.usage.completion_tokens"]
+"gen_ai.usage.cache_read.input_tokens" = ["gen_ai.usage.cache_read_input_tokens"]
+"gen_ai.usage.cache_write.input_tokens" = ["gen_ai.usage.cache_creation.input_tokens", "gen_ai.usage.cache_creation_input_tokens"]
+"gen_ai.usage.reasoning.output_tokens" = ["gen_ai.usage.reasoning_tokens"]
+"agent.cost.usd" = ["gen_ai.usage.cost"]

@@ -1,0 +1,291 @@
+{
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "claude-code"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "2.1.40"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "scope": {
+      "name": "com.anthropic.claude_code.events"
+     },
+     "logRecords": [
+      {
+       "timeUnixNano": "1765000000000000000",
+       "observedTimeUnixNano": "1765000000000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "user_prompt"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "sdk-session-1"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "sdk-prompt-1"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "1"
+         }
+        },
+        {
+         "key": "app.entrypoint",
+         "value": {
+          "stringValue": "sdk-py"
+         }
+        },
+        {
+         "key": "prompt_length",
+         "value": {
+          "intValue": "42"
+         }
+        },
+        {
+         "key": "prompt",
+         "value": {
+          "stringValue": "<REDACTED>"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "claude_code.user_prompt"
+       }
+      },
+      {
+       "timeUnixNano": "1765000001000000000",
+       "observedTimeUnixNano": "1765000001000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_request"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "sdk-session-1"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "sdk-prompt-1"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "2"
+         }
+        },
+        {
+         "key": "app.entrypoint",
+         "value": {
+          "stringValue": "sdk-py"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-haiku-4-5"
+         }
+        },
+        {
+         "key": "input_tokens",
+         "value": {
+          "intValue": "30"
+         }
+        },
+        {
+         "key": "output_tokens",
+         "value": {
+          "intValue": "12"
+         }
+        },
+        {
+         "key": "cache_read_tokens",
+         "value": {
+          "intValue": "0"
+         }
+        },
+        {
+         "key": "cache_creation_tokens",
+         "value": {
+          "intValue": "1800"
+         }
+        },
+        {
+         "key": "cost_usd",
+         "value": {
+          "doubleValue": 0.00261
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": "900"
+         }
+        },
+        {
+         "key": "ttft_ms",
+         "value": {
+          "intValue": "300"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "claude_code.api_request"
+       }
+      },
+      {
+       "timeUnixNano": "1765000002000000000",
+       "observedTimeUnixNano": "1765000002000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "tool_decision"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "sdk-session-1"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "sdk-prompt-1"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "3"
+         }
+        },
+        {
+         "key": "app.entrypoint",
+         "value": {
+          "stringValue": "sdk-py"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "Write"
+         }
+        },
+        {
+         "key": "decision",
+         "value": {
+          "stringValue": "reject"
+         }
+        },
+        {
+         "key": "source",
+         "value": {
+          "stringValue": "config"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "claude_code.tool_decision"
+       }
+      },
+      {
+       "timeUnixNano": "1765000003000000000",
+       "observedTimeUnixNano": "1765000003000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "tool_decision"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "sdk-session-1"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "sdk-prompt-1"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "3"
+         }
+        },
+        {
+         "key": "app.entrypoint",
+         "value": {
+          "stringValue": "sdk-py"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "Write"
+         }
+        },
+        {
+         "key": "decision",
+         "value": {
+          "stringValue": "reject"
+         }
+        },
+        {
+         "key": "source",
+         "value": {
+          "stringValue": "config"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "claude_code.tool_decision"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

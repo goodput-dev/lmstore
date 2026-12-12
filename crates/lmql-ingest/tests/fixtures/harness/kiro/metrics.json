@@ -1,0 +1,107 @@
+{
+ "resourceMetrics": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "kiro-enterprise"
+      }
+     },
+     {
+      "key": "kiro.profile.id",
+      "value": {
+       "stringValue": "prof-1"
+      }
+     },
+     {
+      "key": "kiro.account.id",
+      "value": {
+       "stringValue": "111122223333"
+      }
+     }
+    ]
+   },
+   "scopeMetrics": [
+    {
+     "scope": {
+      "name": "kiro.enterprise.metrics"
+     },
+     "metrics": [
+      {
+       "name": "kiro.daily.credits",
+       "unit": "",
+       "sum": {
+        "aggregationTemporality": 1,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "kiro.user.id",
+            "value": {
+             "stringValue": "kuser-1"
+            }
+           },
+           {
+            "key": "kiro.client.type",
+            "value": {
+             "stringValue": "KIRO_IDE"
+            }
+           },
+           {
+            "key": "date",
+            "value": {
+             "stringValue": "2025-12-05"
+            }
+           }
+          ],
+          "asDouble": 37.5
+         }
+        ]
+       }
+      },
+      {
+       "name": "kiro.daily.messages",
+       "unit": "",
+       "sum": {
+        "aggregationTemporality": 1,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "kiro.user.id",
+            "value": {
+             "stringValue": "kuser-1"
+            }
+           },
+           {
+            "key": "kiro.client.type",
+            "value": {
+             "stringValue": "KIRO_IDE"
+            }
+           },
+           {
+            "key": "date",
+            "value": {
+             "stringValue": "2025-12-05"
+            }
+           }
+          ],
+          "asInt": "30"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

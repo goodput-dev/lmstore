@@ -1,0 +1,75 @@
+# Qwen Code (a Gemini CLI fork): ~/.qwen/settings.json "telemetry" or
+# QWEN_TELEMETRY_*; headers only via OTEL_EXPORTER_OTLP_HEADERS.
+# https://github.com/QwenLM/qwen-code/blob/main/docs/developers/development/telemetry.md
+# Note: logPrompts defaults to true in Qwen Code.
+name = "qwen-code"
+description = "Qwen Code"
+harness = "qwen-code"
+priority = 100
+surface = { default = "cli" }
+
+[detect]
+service_name = ["qwen-code"]
+event_prefix = ["qwen-code."]
+metric_prefix = ["qwen-code."]
+span_name_prefix = ["qwen-code."]
+
+[common]
+session = ["session.id"]
+turn = ["prompt_id", "qwen-code.prompt_id"]
+model = ["model", "qwen-code.model"]
+
+[[event]]
+match = ["qwen-code.api_response"]
+kind = { default = "llm_call" }
+tokens_in = ["input_token_count"]
+tokens_out = ["output_token_count"]
+tokens_cache_read = ["cached_content_token_count"]
+tokens_reasoning = ["thoughts_token_count"]
+duration_ms = ["duration_ms"]
+
+[[event]]
+match = ["qwen-code.api_error"]
+kind = { default = "llm_error" }
+
+[[event]]
+match = ["qwen-code.user_prompt"]
+kind = { default = "user_prompt" }
+
+[[event]]
+match = ["qwen-code.tool_call"]
+kind = { default = "tool_call" }
+tool_name = ["function_name"]
+duration_ms = ["duration_ms"]
+decision = { from = ["decision"], map = { accept = "accept", reject = "reject", modify = "modify", auto_accept = "auto" } }
+
+[[metric]]
+match = ["qwen-code.token.usage"]
+canonical = "agent.tokens"
+type = { from = ["type"], map = { input = "input", output = "output", thought = "reasoning", cache = "cache_read" } }
+
+[[metric]]
+match = ["qwen-code.session.count"]
+canonical = "agent.sessions"
+
+[[metric]]
+match = ["qwen-code.tool.call.count"]
+canonical = "agent.tool.calls"
+type = { from = ["decision"] }
+
+[[span]]
+match = ["qwen-code.interaction"]
+kind = { default = "agent" }
+
+[[span]]
+match = ["qwen-code.llm_request"]
+kind = { default = "llm_call" }
+
+[[span]]
+match = ["qwen-code.tool*"]
+kind = { default = "tool" }
+
+[[span]]
+[span.set]
+"gen_ai.conversation.id" = ["session.id"]
+"agent.turn.id" = ["qwen-code.prompt_id"]

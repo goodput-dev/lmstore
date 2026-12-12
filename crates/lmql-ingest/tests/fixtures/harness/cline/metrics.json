@@ -1,0 +1,77 @@
+{
+ "resourceMetrics": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "cline"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "3.40.0"
+      }
+     }
+    ]
+   },
+   "scopeMetrics": [
+    {
+     "scope": {
+      "name": "cline"
+     },
+     "metrics": [
+      {
+       "name": "cline.tokens.input.total",
+       "unit": "",
+       "sum": {
+        "aggregationTemporality": 1,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "claude-sonnet-4-5"
+            }
+           }
+          ],
+          "asInt": "120"
+         }
+        ]
+       }
+      },
+      {
+       "name": "cline.cost.total",
+       "unit": "",
+       "sum": {
+        "aggregationTemporality": 1,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "claude-sonnet-4-5"
+            }
+           }
+          ],
+          "asDouble": 0.0242
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

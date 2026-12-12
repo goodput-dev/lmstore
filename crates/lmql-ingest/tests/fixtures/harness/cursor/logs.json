@@ -1,0 +1,235 @@
+{
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "cursor"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "2.3.0"
+      }
+     },
+     {
+      "key": "cursor.team.id",
+      "value": {
+       "intValue": "4242"
+      }
+     },
+     {
+      "key": "cursor.surface",
+      "value": {
+       "stringValue": "desktop"
+      }
+     },
+     {
+      "key": "cursor.user.email",
+      "value": {
+       "stringValue": "dev@example.com"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "scope": {
+      "name": "cursor.telemetry"
+     },
+     "logRecords": [
+      {
+       "timeUnixNano": "1765000000000000000",
+       "observedTimeUnixNano": "1765000000000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "cursor.conversation.id",
+         "value": {
+          "stringValue": "cur-conv-1"
+         }
+        },
+        {
+         "key": "cursor.model.name",
+         "value": {
+          "stringValue": "claude-4.5-sonnet"
+         }
+        },
+        {
+         "key": "cursor.usage_event.id",
+         "value": {
+          "stringValue": "ue-1"
+         }
+        },
+        {
+         "key": "cursor.event.id",
+         "value": {
+          "stringValue": "evt-1"
+         }
+        },
+        {
+         "key": "cursor.request.id",
+         "value": {
+          "stringValue": "req-1"
+         }
+        },
+        {
+         "key": "cursor.api.request.input_tokens",
+         "value": {
+          "intValue": "3000"
+         }
+        },
+        {
+         "key": "cursor.api.request.output_tokens",
+         "value": {
+          "intValue": "500"
+         }
+        },
+        {
+         "key": "cursor.api.request.cache_read_tokens",
+         "value": {
+          "intValue": "20000"
+         }
+        },
+        {
+         "key": "cursor.api.request.cache_creation_tokens",
+         "value": {
+          "intValue": "800"
+         }
+        },
+        {
+         "key": "cursor.api.billable",
+         "value": {
+          "boolValue": true
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "api_request"
+       },
+       "eventName": "cursor.api.request"
+      },
+      {
+       "timeUnixNano": "1765000001000000000",
+       "observedTimeUnixNano": "1765000001000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "cursor.conversation.id",
+         "value": {
+          "stringValue": "cur-conv-1"
+         }
+        },
+        {
+         "key": "cursor.model.name",
+         "value": {
+          "stringValue": "claude-4.5-sonnet"
+         }
+        },
+        {
+         "key": "cursor.usage_event.id",
+         "value": {
+          "stringValue": "ue-1"
+         }
+        },
+        {
+         "key": "cursor.event.id",
+         "value": {
+          "stringValue": "evt-1"
+         }
+        },
+        {
+         "key": "cursor.request.id",
+         "value": {
+          "stringValue": "req-1"
+         }
+        },
+        {
+         "key": "cursor.api.request.input_tokens",
+         "value": {
+          "intValue": "3000"
+         }
+        },
+        {
+         "key": "cursor.api.request.output_tokens",
+         "value": {
+          "intValue": "500"
+         }
+        },
+        {
+         "key": "cursor.api.request.cache_read_tokens",
+         "value": {
+          "intValue": "20000"
+         }
+        },
+        {
+         "key": "cursor.api.request.cache_creation_tokens",
+         "value": {
+          "intValue": "800"
+         }
+        },
+        {
+         "key": "cursor.api.billable",
+         "value": {
+          "boolValue": true
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "api_request"
+       },
+       "eventName": "cursor.api.request"
+      },
+      {
+       "timeUnixNano": "1765000002000000000",
+       "observedTimeUnixNano": "1765000002000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "cursor.conversation.id",
+         "value": {
+          "stringValue": "cur-conv-1"
+         }
+        },
+        {
+         "key": "cursor.model.name",
+         "value": {
+          "stringValue": "claude-4.5-sonnet"
+         }
+        },
+        {
+         "key": "cursor.usage_event.id",
+         "value": {
+          "stringValue": "ue-1"
+         }
+        },
+        {
+         "key": "cursor.event.id",
+         "value": {
+          "stringValue": "evt-2"
+         }
+        },
+        {
+         "key": "cursor.api.billable",
+         "value": {
+          "boolValue": false
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "api_error"
+       },
+       "eventName": "cursor.api.error"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

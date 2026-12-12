@@ -1,0 +1,44 @@
+# Vercel AI SDK telemetry (`experimental_telemetry: { isEnabled: true }`):
+# https://ai-sdk.dev/docs/ai-sdk-core/telemetry
+#
+# Usage is recorded on both the outer call span (`ai.generateText`) and the
+# provider call (`ai.generateText.doGenerate`). Only the provider call is a
+# model call here, so tokens are not counted twice.
+name = "vercel-ai"
+description = "Vercel AI SDK spans (ai.*)"
+priority = 20
+
+[detect]
+span_name_prefix = ["ai."]
+attribute_prefix = ["ai.model.", "ai.usage.", "ai.telemetry."]
+
+[[span]]
+match = ["ai.generateText.doGenerate", "ai.streamText.doStream", "ai.generateObject.doGenerate", "ai.streamObject.doStream"]
+kind = { default = "llm_call" }
+[span.set]
+"gen_ai.request.model" = ["gen_ai.request.model", "ai.model.id"]
+"gen_ai.provider.name" = ["gen_ai.system", "ai.model.provider"]
+"gen_ai.usage.input_tokens" = ["gen_ai.usage.input_tokens", "ai.usage.inputTokens", "ai.usage.promptTokens"]
+"gen_ai.usage.output_tokens" = ["gen_ai.usage.output_tokens", "ai.usage.outputTokens", "ai.usage.completionTokens"]
+"gen_ai.usage.cache_read.input_tokens" = ["ai.usage.cachedInputTokens"]
+"gen_ai.usage.reasoning.output_tokens" = ["ai.usage.reasoningTokens"]
+
+[[span]]
+match = ["ai.embed.doEmbed", "ai.embedMany.doEmbed"]
+kind = { default = "embedding" }
+
+[[span]]
+match = ["ai.toolCall"]
+kind = { default = "tool" }
+[span.set]
+"gen_ai.tool.name" = ["ai.toolCall.name"]
+
+[[span]]
+match = ["ai.generateText", "ai.streamText", "ai.generateObject", "ai.streamObject", "ai.embed", "ai.embedMany"]
+kind = { default = "chain" }
+
+[[span]]
+match = ["ai.*"]
+[span.set]
+"gen_ai.conversation.id" = ["ai.telemetry.metadata.sessionId", "ai.telemetry.metadata.session_id", "ai.telemetry.metadata.conversationId", "ai.telemetry.metadata.threadId"]
+"user.id" = ["ai.telemetry.metadata.userId", "ai.telemetry.metadata.user_id"]

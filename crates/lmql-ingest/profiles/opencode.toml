@@ -1,0 +1,32 @@
+# OpenCode: OTEL_EXPORTER_OTLP_ENDPOINT / OTEL_EXPORTER_OTLP_HEADERS; traces
+# and logs as OTLP/HTTP JSON. https://opencode.ai/docs/troubleshooting
+# Model calls are `LLM.stream` spans with GenAI semconv usage; cost is on
+# `SessionStep.attempt` (`opencode.usage.cost_usd`).
+name = "opencode"
+description = "OpenCode"
+harness = "opencode"
+priority = 100
+surface = { from = ["opencode.client"], default = "cli" }
+
+[detect]
+service_name = ["opencode"]
+resource_attribute_prefix = ["opencode."]
+
+[common]
+session = ["session.id", "opencode.session.id", "gen_ai.conversation.id"]
+model = ["gen_ai.request.model"]
+
+[[span]]
+match = ["LLM.stream"]
+kind = { default = "llm_call" }
+
+[[span]]
+match = ["SessionStep.attempt"]
+kind = { default = "step" }
+cost_basis = "estimate"
+[span.set]
+"agent.cost.usd" = ["opencode.usage.cost_usd"]
+
+[[span]]
+[span.set]
+"gen_ai.conversation.id" = ["session.id", "opencode.session.id", "opencode.session"]

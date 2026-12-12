@@ -80,6 +80,16 @@ wal_sync_mode = "Periodic"
 # Maximum WAL size before forcing segment flush (256MB default)
 max_wal_size_bytes = 268435456
 
+# Harness profiles normalise coding-agent and LLM-library telemetry into
+# canonical columns (session, model, tokens, cost, tool decisions). See
+# documentation/docs/guides/harness-profiles.md.
+profiles = true
+# A directory of extra profiles (*.toml); a file named like a built-in
+# profile replaces it.
+# profiles_dir = "/etc/lmstore/profiles"
+# Recent event ids remembered to drop repeated deliveries (0 = off)
+dedupe_window = 200000
+
 # =============================================================================
 # Index Configuration
 # =============================================================================

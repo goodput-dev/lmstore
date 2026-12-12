@@ -423,6 +423,19 @@ pub struct IngestConfig {
 
     /// Maximum WAL size before forced segment flush
     pub max_wal_size_bytes: usize,
+
+    /// Normalise coding-agent and LLM-library telemetry with harness
+    /// profiles (canonical sessions, tokens, cost; see
+    /// docs/design/coding-harness-telemetry.md)
+    pub profiles: bool,
+
+    /// Directory of extra profile files (`*.toml`); a file named like a
+    /// built-in profile replaces it
+    pub profiles_dir: Option<std::path::PathBuf>,
+
+    /// How many recent event ids to remember per server for dropping
+    /// repeated deliveries (0 disables deduplication)
+    pub dedupe_window: usize,
 }
 
 impl Default for IngestConfig {
@@ -432,6 +445,9 @@ impl Default for IngestConfig {
             channel_buffer_size: 100_000,
             wal_sync_mode: WalSyncMode::Periodic,
             max_wal_size_bytes: 256 * 1024 * 1024, // 256MB
+            profiles: true,
+            profiles_dir: None,
+            dedupe_window: 200_000,
         }
     }
 }

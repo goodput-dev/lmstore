@@ -1,0 +1,80 @@
+# GitHub Copilot: the Copilot CLI / runtime (`service.name` github-copilot)
+# and Copilot Chat in VS Code (`copilot-chat`). Both send GenAI semconv
+# spans (`invoke_agent` > `chat {model}` / `execute_tool`); the
+# gen-ai-semconv profile fills the canonical usage attributes.
+# https://docs.github.com/en/copilot/reference/enterprise-administrators/opentelemetry-reference
+# https://code.visualstudio.com/docs/agents/guides/monitoring-agents
+#
+# `github.copilot.cost` is a billing multiplier, not dollars, so it is kept
+# as `agent.cost.multiplier`. Usage on the root `invoke_agent` span repeats
+# its `chat` children, so only `chat` spans count as model calls.
+name = "copilot"
+description = "GitHub Copilot CLI and Copilot Chat in VS Code"
+harness = "copilot"
+priority = 100
+surface = { from = ["service.name"], strict = true, map = { github-copilot = "cli", copilot-chat = "vscode" } }
+
+[detect]
+service_name = ["github-copilot", "copilot-chat"]
+scope_prefix = ["github.copilot", "copilot-chat"]
+event_prefix = ["copilot_chat."]
+metric_prefix = ["github.copilot.", "copilot_chat."]
+
+[common]
+session = ["gen_ai.conversation.id", "session.id"]
+model = ["gen_ai.request.model", "gen_ai.response.model"]
+
+[[event]]
+match = ["copilot_chat.agent.turn"]
+kind = { default = "turn" }
+turn = ["turn.index"]
+
+[[event]]
+match = ["copilot_chat.tool.call"]
+kind = { default = "tool_result" }
+tool_name = ["gen_ai.tool.name"]
+duration_ms = ["duration_ms"]
+
+[[event]]
+match = ["copilot_chat.session.start"]
+kind = { default = "session_start" }
+
+[[event]]
+match = ["gen_ai.client.inference.operation.details"]
+kind = { default = "llm_details" }
+
+[[metric]]
+match = ["github.copilot.code.lines_added"]
+canonical = "agent.code.lines"
+type = { default = "added" }
+
+[[metric]]
+match = ["github.copilot.code.lines_removed"]
+canonical = "agent.code.lines"
+type = { default = "removed" }
+
+[[metric]]
+match = ["github.copilot.tool.call.count", "copilot_chat.tool.call.count"]
+canonical = "agent.tool.calls"
+
+[[metric]]
+match = ["copilot_chat.session.count"]
+canonical = "agent.sessions"
+
+[[span]]
+match = ["invoke_agent*"]
+kind = { default = "agent" }
+
+[[span]]
+match = ["chat*"]
+kind = { default = "llm_call" }
+
+[[span]]
+match = ["execute_tool*"]
+kind = { default = "tool" }
+
+[[span]]
+[span.set]
+"agent.cost.multiplier" = ["github.copilot.cost"]
+"agent.turn.id" = ["github.copilot.turn_id"]
+"gen_ai.conversation.id" = ["session.id"]

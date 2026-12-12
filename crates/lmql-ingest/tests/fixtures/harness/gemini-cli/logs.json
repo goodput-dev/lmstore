@@ -1,0 +1,368 @@
+{
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "gemini-cli"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "v22.11.0"
+      }
+     },
+     {
+      "key": "session.id",
+      "value": {
+       "stringValue": "gem-session-1"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "scope": {
+      "name": "gemini-cli"
+     },
+     "logRecords": [
+      {
+       "timeUnixNano": "1765000000000000000",
+       "observedTimeUnixNano": "1765000000000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "gem-session-1"
+         }
+        },
+        {
+         "key": "installation.id",
+         "value": {
+          "stringValue": "inst-1"
+         }
+        },
+        {
+         "key": "interactive",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "gemini_cli.user_prompt"
+         }
+        },
+        {
+         "key": "prompt_length",
+         "value": {
+          "intValue": "25"
+         }
+        },
+        {
+         "key": "prompt_id",
+         "value": {
+          "stringValue": "gem-prompt-1"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "User prompt. Length: 25."
+       }
+      },
+      {
+       "timeUnixNano": "1765000001000000000",
+       "observedTimeUnixNano": "1765000001000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "gem-session-1"
+         }
+        },
+        {
+         "key": "installation.id",
+         "value": {
+          "stringValue": "inst-1"
+         }
+        },
+        {
+         "key": "interactive",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "gemini_cli.api_request"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "gemini-2.5-pro"
+         }
+        },
+        {
+         "key": "prompt_id",
+         "value": {
+          "stringValue": "gem-prompt-1"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "API request to gemini-2.5-pro."
+       }
+      },
+      {
+       "timeUnixNano": "1765000002000000000",
+       "observedTimeUnixNano": "1765000002000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "gem-session-1"
+         }
+        },
+        {
+         "key": "installation.id",
+         "value": {
+          "stringValue": "inst-1"
+         }
+        },
+        {
+         "key": "interactive",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "gemini_cli.api_response"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "gemini-2.5-pro"
+         }
+        },
+        {
+         "key": "status_code",
+         "value": {
+          "intValue": "200"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": "3100"
+         }
+        },
+        {
+         "key": "input_token_count",
+         "value": {
+          "intValue": "9100"
+         }
+        },
+        {
+         "key": "output_token_count",
+         "value": {
+          "intValue": "410"
+         }
+        },
+        {
+         "key": "cached_content_token_count",
+         "value": {
+          "intValue": "4000"
+         }
+        },
+        {
+         "key": "thoughts_token_count",
+         "value": {
+          "intValue": "900"
+         }
+        },
+        {
+         "key": "tool_token_count",
+         "value": {
+          "intValue": "0"
+         }
+        },
+        {
+         "key": "total_token_count",
+         "value": {
+          "intValue": "10410"
+         }
+        },
+        {
+         "key": "prompt_id",
+         "value": {
+          "stringValue": "gem-prompt-1"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "API response from gemini-2.5-pro. Status: 200. Duration: 3100ms."
+       }
+      },
+      {
+       "timeUnixNano": "1765000003000000000",
+       "observedTimeUnixNano": "1765000003000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "gem-session-1"
+         }
+        },
+        {
+         "key": "installation.id",
+         "value": {
+          "stringValue": "inst-1"
+         }
+        },
+        {
+         "key": "interactive",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "gemini_cli.tool_call"
+         }
+        },
+        {
+         "key": "function_name",
+         "value": {
+          "stringValue": "read_file"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": "12"
+         }
+        },
+        {
+         "key": "success",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "decision",
+         "value": {
+          "stringValue": "accept"
+         }
+        },
+        {
+         "key": "prompt_id",
+         "value": {
+          "stringValue": "gem-prompt-1"
+         }
+        },
+        {
+         "key": "tool_type",
+         "value": {
+          "stringValue": "native"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "Tool call: read_file. Decision: accept. Success: true. Duration: 12ms."
+       }
+      },
+      {
+       "timeUnixNano": "1765000004000000000",
+       "observedTimeUnixNano": "1765000004000000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "gem-session-1"
+         }
+        },
+        {
+         "key": "installation.id",
+         "value": {
+          "stringValue": "inst-1"
+         }
+        },
+        {
+         "key": "interactive",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "gemini_cli.tool_call"
+         }
+        },
+        {
+         "key": "function_name",
+         "value": {
+          "stringValue": "run_shell_command"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": "0"
+         }
+        },
+        {
+         "key": "success",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "decision",
+         "value": {
+          "stringValue": "reject"
+         }
+        },
+        {
+         "key": "prompt_id",
+         "value": {
+          "stringValue": "gem-prompt-1"
+         }
+        },
+        {
+         "key": "tool_type",
+         "value": {
+          "stringValue": "native"
+         }
+        }
+       ],
+       "body": {
+        "stringValue": "Tool call: run_shell_command. Decision: reject."
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

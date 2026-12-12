@@ -1,0 +1,88 @@
+# OpenAI Codex CLI (`codex`, `codex exec`): ~/.codex/config.toml [otel].
+# https://developers.openai.com/codex/config-advanced and openai/codex
+# codex-rs/otel. Log events carry `event.name` = `codex.*`; tokens arrive on
+# `codex.sse_event` with `event.kind = response.completed`; cost on
+# `codex.turn_cost` (`usage.estimated_usd`, an estimate).
+name = "codex"
+description = "OpenAI Codex CLI"
+harness = "codex"
+priority = 100
+surface = { from = ["service.name"], strict = true, map = { codex_cli_rs = "cli", codex_exec = "exec" }, default = "cli" }
+
+[detect]
+service_name = ["codex_cli_rs", "codex_exec", "codex-cli", "codex"]
+event_prefix = ["codex."]
+metric_prefix = ["codex."]
+
+[common]
+session = ["conversation.id"]
+turn = ["turn.id"]
+model = ["model"]
+
+[[event]]
+match = ["codex.sse_event"]
+kind = { from = ["event.kind"], strict = true, map = { "response.completed" = "llm_call" } }
+tokens_in = ["input_token_count"]
+tokens_out = ["output_token_count"]
+tokens_cache_read = ["cached_token_count"]
+tokens_cache_write = ["cache_write_token_count"]
+tokens_reasoning = ["reasoning_token_count"]
+duration_ms = ["duration_ms"]
+
+[[event]]
+match = ["codex.turn_cost"]
+kind = { default = "turn_cost" }
+cost_usd = ["usage.estimated_usd"]
+cost_basis = "estimate"
+
+[[event]]
+match = ["codex.api_request"]
+kind = { default = "api_request" }
+duration_ms = ["duration_ms"]
+
+[[event]]
+match = ["codex.user_prompt"]
+kind = { default = "user_prompt" }
+
+[[event]]
+match = ["codex.agent_response"]
+kind = { default = "assistant_response" }
+
+[[event]]
+match = ["codex.tool_decision"]
+kind = { default = "tool_decision" }
+tool_name = ["tool_name"]
+decision = { from = ["decision"], map = { approved = "accept", approved_with_amendment = "modify", approved_for_session = "accept", approved_mcp_policy_amendment = "accept", approved_with_network_policy_allow = "accept", denied = "reject", denied_with_network_policy_deny = "reject", timed_out = "reject", abort = "reject" } }
+
+[[event]]
+match = ["codex.tool_result"]
+kind = { default = "tool_result" }
+tool_name = ["tool_name"]
+duration_ms = ["duration_ms"]
+
+[[metric]]
+match = ["codex.turn.token_usage"]
+canonical = "agent.tokens"
+type = { from = ["token_type"], map = { input = "input", cached_input = "cache_read", output = "output", reasoning_output = "reasoning", total = "total" } }
+session = ["conversation.id"]
+
+[[metric]]
+match = ["codex.turn.cost_microusd"]
+canonical = "agent.cost.microusd"
+cost_basis = "estimate"
+session = ["conversation.id"]
+
+[[metric]]
+match = ["codex.tool.call"]
+canonical = "agent.tool.calls"
+
+[[metric]]
+match = ["codex.approval.requested"]
+canonical = "agent.tool.decisions"
+type = { from = ["approved"] }
+
+[[span]]
+[span.set]
+"gen_ai.conversation.id" = ["conversation.id"]
+"gen_ai.request.model" = ["model"]
+"gen_ai.usage.reasoning.output_tokens" = ["codex.usage.reasoning_output_tokens"]

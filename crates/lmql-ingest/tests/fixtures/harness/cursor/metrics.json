@@ -1,0 +1,138 @@
+{
+ "resourceMetrics": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "cursor"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "2.3.0"
+      }
+     },
+     {
+      "key": "cursor.team.id",
+      "value": {
+       "intValue": "4242"
+      }
+     },
+     {
+      "key": "cursor.surface",
+      "value": {
+       "stringValue": "desktop"
+      }
+     },
+     {
+      "key": "cursor.user.email",
+      "value": {
+       "stringValue": "dev@example.com"
+      }
+     }
+    ]
+   },
+   "scopeMetrics": [
+    {
+     "scope": {
+      "name": "cursor.telemetry"
+     },
+     "metrics": [
+      {
+       "name": "cursor.token.usage",
+       "unit": "{token}",
+       "sum": {
+        "aggregationTemporality": 1,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "cursor.token.type",
+            "value": {
+             "stringValue": "input"
+            }
+           },
+           {
+            "key": "cursor.model.name",
+            "value": {
+             "stringValue": "claude-4.5-sonnet"
+            }
+           },
+           {
+            "key": "cursor.api.status",
+            "value": {
+             "stringValue": "success"
+            }
+           }
+          ],
+          "asInt": "3000"
+         },
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "cursor.token.type",
+            "value": {
+             "stringValue": "cache_creation"
+            }
+           },
+           {
+            "key": "cursor.model.name",
+            "value": {
+             "stringValue": "claude-4.5-sonnet"
+            }
+           },
+           {
+            "key": "cursor.api.status",
+            "value": {
+             "stringValue": "success"
+            }
+           }
+          ],
+          "asInt": "800"
+         }
+        ]
+       }
+      },
+      {
+       "name": "cursor.cost.usage",
+       "unit": "USD",
+       "sum": {
+        "aggregationTemporality": 1,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000060000000000",
+          "attributes": [
+           {
+            "key": "cursor.model.name",
+            "value": {
+             "stringValue": "claude-4.5-sonnet"
+            }
+           },
+           {
+            "key": "cursor.api.status",
+            "value": {
+             "stringValue": "success"
+            }
+           }
+          ],
+          "asDouble": 0.0213
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

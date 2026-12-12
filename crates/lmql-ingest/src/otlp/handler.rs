@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tracing::{debug, error};
 
+use crate::profiles::{Deduper, ProfileSet};
 use crate::receiver::SpanSender;
 use crate::records::RecordPipelines;
 
@@ -115,6 +116,8 @@ pub struct OtlpStats {
     pub log_records_received: u64,
     /// Metric data points received
     pub data_points_received: u64,
+    /// Log records dropped as repeats of an already received event
+    pub duplicate_events_dropped: u64,
 }
 
 /// Converts exports and hands them to the span pipeline or record buffers.
@@ -122,6 +125,9 @@ pub struct OtlpHandler {
     spans: SpanSender,
     records: Option<Arc<RecordPipelines>>,
     default_project: String,
+    profiles: Arc<ProfileSet>,
+    dedupe: Arc<Deduper>,
+    duplicates_dropped: AtomicU64,
     spans_received: AtomicU64,
     requests_received: AtomicU64,
     log_records_received: AtomicU64,
@@ -136,6 +142,9 @@ impl OtlpHandler {
             spans,
             records: None,
             default_project: default_project.into(),
+            profiles: Arc::new(ProfileSet::builtin()),
+            dedupe: Arc::new(Deduper::default()),
+            duplicates_dropped: AtomicU64::new(0),
             spans_received: AtomicU64::new(0),
             requests_received: AtomicU64::new(0),
             log_records_received: AtomicU64::new(0),
@@ -149,6 +158,24 @@ impl OtlpHandler {
         self
     }
 
+    /// Normalise records with these harness profiles (default: the
+    /// built-in ones; [`ProfileSet::empty`] stores records as received).
+    pub fn with_profiles(mut self, profiles: Arc<ProfileSet>) -> Self {
+        self.profiles = profiles;
+        self
+    }
+
+    /// Drop repeated events with this deduplication window.
+    pub fn with_deduper(mut self, dedupe: Arc<Deduper>) -> Self {
+        self.dedupe = dedupe;
+        self
+    }
+
+    /// The profiles in effect.
+    pub fn profiles(&self) -> &Arc<ProfileSet> {
+        &self.profiles
+    }
+
     /// Statistics so far.
     pub fn stats(&self) -> OtlpStats {
         OtlpStats {
@@ -156,6 +183,7 @@ impl OtlpHandler {
             requests_received: self.requests_received.load(Ordering::Relaxed),
             log_records_received: self.log_records_received.load(Ordering::Relaxed),
             data_points_received: self.data_points_received.load(Ordering::Relaxed),
+            duplicate_events_dropped: self.duplicates_dropped.load(Ordering::Relaxed),
         }
     }
 
@@ -189,7 +217,7 @@ impl OtlpHandler {
             .flat_map(|rs| &rs.scope_spans)
             .map(|ss| ss.spans.len())
             .sum();
-        let spans: Vec<lmql_core::Span> = match ctx.project_choice(&self.default_project) {
+        let mut spans: Vec<lmql_core::Span> = match ctx.project_choice(&self.default_project) {
             ProjectChoice::Fixed(project) => request
                 .resource_spans
                 .iter()
@@ -201,6 +229,9 @@ impl OtlpHandler {
                 .flat_map(|rs| convert_resource_spans(rs, default))
                 .collect(),
         };
+        for span in &mut spans {
+            self.profiles.apply_span(span);
+        }
         let rejected = total - spans.len();
         let partial_success = (rejected > 0).then(|| ExportTracePartialSuccess {
             rejected_spans: rejected as i64,
@@ -234,13 +265,27 @@ impl OtlpHandler {
     ) -> Result<ExportLogsServiceResponse, ExportError> {
         let records = self.records("logs")?;
         let choice = ctx.project_choice(&self.default_project);
-        let events: Vec<_> = request
+        let mut events: Vec<_> = request
             .resource_logs
             .iter()
             .flat_map(|rl| convert_resource_logs(rl, choice))
             .collect();
         self.log_records_received
             .fetch_add(events.len() as u64, Ordering::Relaxed);
+        for e in &mut events {
+            self.profiles.apply_event(e);
+        }
+        let before = events.len();
+        events.retain(|e| match &e.event_uid {
+            Some(uid) => self.dedupe.first_time(&e.project, uid),
+            None => true,
+        });
+        let dropped = before - events.len();
+        if dropped > 0 {
+            self.duplicates_dropped
+                .fetch_add(dropped as u64, Ordering::Relaxed);
+            debug!(dropped, "Dropped repeated log records");
+        }
         debug!(records = events.len(), "Received log records");
         records.events.ingest(events).await.map_err(|e| {
             error!(error = %e, "Failed to ingest log records");
@@ -266,11 +311,14 @@ impl OtlpHandler {
             .flat_map(|sm| &sm.metrics)
             .filter(|m| m.data.is_none())
             .count();
-        let points: Vec<_> = request
+        let mut points: Vec<_> = request
             .resource_metrics
             .iter()
             .flat_map(|rm| convert_resource_metrics(rm, choice))
             .collect();
+        for p in &mut points {
+            self.profiles.apply_metric(p);
+        }
         self.data_points_received
             .fetch_add(points.len() as u64, Ordering::Relaxed);
         debug!(points = points.len(), "Received metric data points");

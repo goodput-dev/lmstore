@@ -146,3 +146,63 @@ fn claude_code_metrics_are_delta_sums() {
         types
     );
 }
+
+#[test]
+fn claude_code_profile_fills_canonical_columns() {
+    let profiles = lmql_ingest::ProfileSet::builtin();
+    let mut events = Vec::new();
+    for body in fixtures("logs") {
+        let request = ExportLogsServiceRequest::decode(body.as_slice()).unwrap();
+        for rl in &request.resource_logs {
+            events.extend(convert_resource_logs(rl, ProjectChoice::Fixed("cc")));
+        }
+    }
+    for e in &mut events {
+        profiles.apply_event(e);
+        assert_eq!(e.harness.as_deref(), Some("claude-code"));
+        assert!(e.session_id.is_some(), "{:?}", e.event_name);
+        assert!(e.event_uid.is_some());
+    }
+    let api = events
+        .iter()
+        .find(|e| e.event_name.as_deref() == Some("claude_code.api_request"))
+        .unwrap();
+    assert!(api.model.as_deref().unwrap().contains("haiku"));
+    assert!(api.tokens_in.unwrap() > 0 && api.tokens_out.unwrap() > 0);
+    assert!(api.cost_usd.unwrap() > 0.0);
+    assert!(api.duration_ms.is_some());
+    assert_eq!(api.attributes["agent.event.kind"], "llm_call");
+    assert_eq!(api.attributes["agent.cost.basis"], "estimate");
+    let session = api.session_id.clone();
+    assert!(events.iter().all(|e| e.session_id == session));
+
+    let mut points = Vec::new();
+    for body in fixtures("metrics") {
+        let request = ExportMetricsServiceRequest::decode(body.as_slice()).unwrap();
+        for rm in &request.resource_metrics {
+            points.extend(convert_resource_metrics(rm, ProjectChoice::Fixed("cc")));
+        }
+    }
+    for p in &mut points {
+        profiles.apply_metric(p);
+        assert_eq!(p.harness.as_deref(), Some("claude-code"));
+    }
+    let tokens: Vec<_> = points
+        .iter()
+        .filter(|p| p.metric == "claude_code.token.usage")
+        .collect();
+    assert!(tokens
+        .iter()
+        .all(|p| p.attributes["agent.metric"] == "agent.tokens"));
+    let types: std::collections::BTreeSet<_> = tokens
+        .iter()
+        .filter_map(|p| p.metric_type.clone())
+        .collect();
+    assert!(
+        types.contains("input") && types.contains("output"),
+        "{types:?}"
+    );
+    assert!(types
+        .iter()
+        .all(|t| ["input", "output", "cache_read", "cache_write"].contains(&t.as_str())));
+}

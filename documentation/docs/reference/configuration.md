@@ -61,6 +61,9 @@ segments go to the bucket while the WAL (`data_dir/wal`) and indexes
 | `channel_buffer_size` | `LMQL_INGEST_CHANNEL_BUFFER_SIZE` | `100000` |
 | `wal_sync_mode` (`Always`, `Periodic`, `Never`) | `LMQL_INGEST_WAL_SYNC_MODE` | `Periodic` |
 | `max_wal_size_bytes` | `LMQL_INGEST_MAX_WAL_SIZE_BYTES` | `268435456` |
+| `profiles` (normalise agent and LLM-library telemetry with [harness profiles](../guides/harness-profiles.md)) | `LMQL_INGEST_PROFILES` | `true` |
+| `profiles_dir` (extra or replacement profile files, `*.toml`) | `LMQL_INGEST_PROFILES_DIR` | - |
+| `dedupe_window` (recent event ids remembered to drop repeated deliveries; `0` = off) | `LMQL_INGEST_DEDUPE_WINDOW` | `200000` |
 
 ### `[auth]`
 

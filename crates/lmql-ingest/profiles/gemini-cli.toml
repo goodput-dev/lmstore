@@ -1,0 +1,77 @@
+# Gemini CLI: ~/.gemini/settings.json "telemetry" (or GEMINI_TELEMETRY_*).
+# https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/telemetry.md
+# Events carry `event.name` = `gemini_cli.*` (the body is a sentence); no
+# cost is reported. Spans use GenAI semconv (filled in by gen-ai-semconv).
+name = "gemini-cli"
+description = "Gemini CLI"
+harness = "gemini-cli"
+priority = 100
+surface = { default = "cli" }
+
+[detect]
+service_name = ["gemini-cli"]
+event_prefix = ["gemini_cli."]
+metric_prefix = ["gemini_cli."]
+scope_prefix = ["gemini-cli"]
+
+[common]
+session = ["session.id"]
+turn = ["prompt_id"]
+model = ["model", "model_name", "gen_ai.request.model"]
+
+[[event]]
+match = ["gemini_cli.api_response"]
+kind = { default = "llm_call" }
+tokens_in = ["input_token_count"]
+tokens_out = ["output_token_count"]
+tokens_cache_read = ["cached_content_token_count"]
+tokens_reasoning = ["thoughts_token_count"]
+duration_ms = ["duration_ms"]
+
+[[event]]
+match = ["gemini_cli.api_error"]
+kind = { default = "llm_error" }
+duration_ms = ["duration"]
+
+[[event]]
+match = ["gemini_cli.api_request"]
+kind = { default = "api_request" }
+
+[[event]]
+match = ["gemini_cli.user_prompt"]
+kind = { default = "user_prompt" }
+
+[[event]]
+match = ["gemini_cli.tool_call"]
+kind = { default = "tool_call" }
+tool_name = ["function_name"]
+duration_ms = ["duration_ms"]
+decision = { from = ["decision"], map = { accept = "accept", reject = "reject", modify = "modify", auto_accept = "auto" } }
+
+[[event]]
+match = ["gen_ai.client.inference.operation.details"]
+kind = { default = "llm_details" }
+
+[[metric]]
+match = ["gemini_cli.token.usage"]
+canonical = "agent.tokens"
+type = { from = ["type"], map = { input = "input", output = "output", thought = "reasoning", cache = "cache_read", tool = "tool" } }
+
+[[metric]]
+match = ["gemini_cli.lines.changed"]
+canonical = "agent.code.lines"
+type = { from = ["type"] }
+
+[[metric]]
+match = ["gemini_cli.session.count"]
+canonical = "agent.sessions"
+
+[[metric]]
+match = ["gemini_cli.tool.call.count"]
+canonical = "agent.tool.calls"
+type = { from = ["decision"] }
+
+[[span]]
+[span.set]
+"gen_ai.conversation.id" = ["session.id"]
+"agent.turn.id" = ["prompt_id"]
