@@ -227,10 +227,9 @@ console.log(result.rows);
 
 ## Rate Limiting
 
-The API implements rate limiting to prevent abuse:
-
-- Default: 100 requests per minute per IP
-- Configurable via `LMQL_RATE_LIMIT` environment variable
+The HTTP API has one rate limiter for the whole server (not per client or
+IP): 100 requests per second with bursts of up to 200. It is not configurable
+yet.
 
 When rate limited, the API returns HTTP 429:
 

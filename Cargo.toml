@@ -110,15 +110,15 @@ tempfile = "3.10"
 criterion = { version = "0.5", features = ["async_tokio", "html_reports"] }
 
 # Internal crates
-lmql-core = { path = "crates/lmql-core" }
-lmql-auth = { path = "crates/lmql-auth" }
-lmql-eval = { path = "crates/lmql-eval" }
-lmql-storage = { path = "crates/lmql-storage" }
-lmql-index = { path = "crates/lmql-index" }
-lmql-ingest = { path = "crates/lmql-ingest" }
-lmql-transport = { path = "crates/lmql-transport" }
-lmql-server = { path = "crates/lmql-server" }
-lmql-query = { path = "crates/lmql-query" }
+lmql-core = { path = "crates/lmql-core", version = "0.1.0" }
+lmql-auth = { path = "crates/lmql-auth", version = "0.1.0" }
+lmql-eval = { path = "crates/lmql-eval", version = "0.1.0" }
+lmql-storage = { path = "crates/lmql-storage", version = "0.1.0" }
+lmql-index = { path = "crates/lmql-index", version = "0.1.0" }
+lmql-ingest = { path = "crates/lmql-ingest", version = "0.1.0" }
+lmql-transport = { path = "crates/lmql-transport", version = "0.1.0" }
+lmql-server = { path = "crates/lmql-server", version = "0.1.0" }
+lmql-query = { path = "crates/lmql-query", version = "0.1.0" }
 
 [profile.release]
 lto = true

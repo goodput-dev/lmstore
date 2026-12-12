@@ -27,6 +27,16 @@ LMStore is an open-source trace store for AI observability. It takes OpenTelemet
 - **Give each team its own project:** users, organizations, roles, and project-scoped ingest and API keys; queries only ever read what the caller may see.
 - **Run it yourself:** one Rust binary with the UI built in, data on local disk or S3-compatible storage, no hosted service in the loop.
 
+## Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/goodput-dev/lmstore/main/install.sh | sh   # Linux, macOS
+brew install goodput-dev/tap/lmstore                                                     # Homebrew
+docker run --rm -p 8080:8080 -p 4317:4317 -p 4318:4318 ghcr.io/goodput-dev/lmstore:latest --no-auth
+```
+
+Prebuilt binaries (web UI included) and the VS Code extension `.vsix` are on [Releases](https://github.com/goodput-dev/lmstore/releases); see [Installing LMStore](documentation/docs/getting-started/installation.md) for every method.
+
 ## Quickstart in 60 seconds
 
 Build the server with the web UI (Rust 1.95+, Node 20.19+) and start it with an administrator, a query key and an ingest key for the `default` project:
@@ -146,7 +156,7 @@ Every ```lmql block in this README, [`docs/language.md`](docs/language.md) and `
 
 ## VS Code extension
 
-[`extensions/vscode`](extensions/vscode/) shows recent traces and agent sessions of your project in the editor, opens them in the web UI, and with **LMStore: Connect This Editor's Agents** sends GitHub Copilot and Cline telemetry to LMStore. It is not on the Marketplace yet: `npm ci && npm run package` builds a `.vsix`. Guide: [VS Code extension](documentation/docs/guides/vscode.md).
+[`extensions/vscode`](extensions/vscode/) shows recent traces and agent sessions of your project in the editor, opens them in the web UI, and with **LMStore: Connect This Editor's Agents** sends GitHub Copilot and Cline telemetry to LMStore. It is not on the Marketplace yet: install `lmstore-vscode-<version>.vsix` from [Releases](https://github.com/goodput-dev/lmstore/releases) with `code --install-extension`, or build one with `npm ci && npm run package`. Guide: [VS Code extension](documentation/docs/guides/vscode.md).
 
 <p align="center">
   <img src="docs/assets/vscode.png" alt="VS Code with the LMStore extension: the Traces view lists recent traces with duration, span count and errors, one invoke_agent trace expanded to its chat and execute_tool spans with a failed refund_order call; the Agent sessions view lists three claude-code sessions with events, tokens and cost; the selected chat span's attributes are open as JSON in the editor" width="760">

@@ -7,6 +7,10 @@ See what your LLM applications and coding agents did without leaving the editor.
 
 Open any trace or session in LMStore's web UI from its inline button.
 
+## Install
+
+Not on the Marketplace yet. Download `lmstore-vscode-<version>.vsix` from [LMStore's releases](https://github.com/goodput-dev/lmstore/releases) and run `code --install-extension lmstore-vscode-<version>.vsix` (or **Extensions: Install from VSIX...**).
+
 ## Connect
 
 1. Run **LMStore: Connect to Server** and enter the server URL (for example `http://localhost:8080`) and an API key. Create a key under **Projects & keys** in the web UI. Leave the key empty if the server runs with `--no-auth`.
