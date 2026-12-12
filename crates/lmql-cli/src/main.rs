@@ -26,7 +26,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Run the LMStore server: HTTP query API, OTLP gRPC ingest, metrics
+    /// Run the LMStore server: HTTP query API and web UI, OTLP gRPC and
+    /// OTLP/HTTP ingest, metrics
     ///
     /// Configuration comes from the config file (if any), then `LMQL_*`
     /// environment variables (`LMQL_<SECTION>_<KEY>`, e.g.

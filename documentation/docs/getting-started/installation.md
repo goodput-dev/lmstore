@@ -3,6 +3,7 @@
 ## Requirements
 
 - Rust 1.95 or later
+- Node.js 20.19 or later, only to build the web UI
 - Linux, macOS, or Windows
 
 ## Install from Source
@@ -18,6 +19,19 @@ cargo build --release
 The binaries will be available in `target/release/`:
 
 - `lmstore` - the LMStore server (`lmstore server`) and CLI for running LMQL queries
+
+### With the web UI
+
+The web UI is embedded into the binary at build time with the `ui` feature.
+Build the UI first:
+
+```bash
+npm --prefix ui ci && npm --prefix ui run build
+cargo build --release -p lmql-cli --features ui
+```
+
+Without the feature, `lmstore server` answers `/ui/` with a page that
+explains how to build it. See [Web UI](../guides/web-ui.md).
 
 ## Verify Installation
 
@@ -37,10 +51,11 @@ cargo install --path crates/lmql-cli   # installs the `lmstore` binary
 
 ```bash
 docker build -t lmstore .
-docker run --rm -p 8080:8080 -p 4317:4317 -e LMQL_AUTH_API_KEYS=dev-secret lmstore
+docker run --rm -p 8080:8080 -p 4317:4317 -p 4318:4318 -e LMQL_AUTH_API_KEYS=dev-secret lmstore
 ```
 
-The image runs `lmstore server` with its data in `/var/lib/lmql/data`.
+The image runs `lmstore server` with its data in `/var/lib/lmql/data`. It is
+built without the web UI.
 
 ## Next Steps
 

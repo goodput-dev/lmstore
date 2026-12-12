@@ -12,7 +12,7 @@ source "$(dirname "$0")/lib.sh"
 
 start_server "$WORK/server.log"
 
-SEND="uv run --with opentelemetry-sdk --with opentelemetry-exporter-otlp-proto-grpc scripts/screenshots/genai_spans.py --endpoint $OTLP --traces 40"
+SEND="uv run --with opentelemetry-sdk --with opentelemetry-exporter-otlp-proto-grpc scripts/screenshots/genai_spans.py --endpoint $OTLP --key $API_KEY --traces 40"
 SENT=$(cd "$ROOT" && $SEND 2>/dev/null)
 sleep 3   # one segment flush
 
@@ -31,7 +31,7 @@ HERO_Q='from spans(project = "support")
     | sed -E 's#data_dir[^ ]*=[^ ]*#data_dir=~/.lmql/data#'
   echo
   prompt "uv run --with opentelemetry-sdk --with opentelemetry-exporter-otlp-proto-grpc \\"
-  printf '\033[1m%s\033[0m\n' "    scripts/screenshots/genai_spans.py --endpoint $OTLP --traces 40"
+  printf '\033[1m%s\033[0m\n' "    scripts/screenshots/genai_spans.py --endpoint $OTLP --key $API_KEY --traces 40"
   echo "$SENT"
   echo
   prompt "lmstore query '$(echo "$HERO_Q" | head -1)"

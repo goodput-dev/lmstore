@@ -14,17 +14,26 @@ Routes are at the root (`/query`, `/query/explain`, `/health`, `/status`,
 
 ## Authentication
 
-API key authentication is on by default. Configure keys with
-`LMQL_AUTH_API_KEYS=key1,key2` (or `lmstore server --api-key <key>`) and send
-one with every request:
+Authentication is on by default. A request authenticates with one of:
+
+- a **config API key** (`--api-key`, `LMQL_AUTH_API_KEYS`), which acts as a
+  server administrator;
+- a **project API key** (`lms_key_...`) created in the web UI or with
+  `POST /api/projects/{project}/keys`, which reads only its project;
+- the **session cookie** set by `POST /api/auth/login` (the web UI).
+
+Send a key as a header:
 
 ```bash
 curl -H "Authorization: Bearer <key>" ...   # or: -H "X-API-Key: <key>"
 ```
 
-`/health` and `/metrics` are public. Without any configured key every other
-route answers `401`; `LMQL_AUTH_ENABLED=false` (or `--no-auth`) turns
-authentication off for local development.
+`/health`, `/metrics`, the sign-in endpoints and the web UI's files are
+public. Without any configured key or user every other route answers `401`;
+`LMQL_AUTH_ENABLED=false` (or `--no-auth`) turns authentication off for local
+development. Users, roles, keys and quotas are described in
+[Accounts, projects and keys](accounts.md), which also lists the `/api/*`
+endpoints.
 
 ## Endpoints
 
@@ -41,11 +50,15 @@ Content-Type: application/json
 
 {
   "query": "from spans() | where span.start_time > ago(1h) | limit 10",
+  "project": "default",
   "timeout_ms": 30000
 }
 ```
 
-`timeout_ms` is optional (default 30000).
+`timeout_ms` is optional (default 30000). `project` (or the `x-lmql-project`
+header) names the project for sources that name none. A signed-in user who
+can read several projects must name one; see
+[Querying a project](accounts.md#querying-a-project).
 
 **Response**
 

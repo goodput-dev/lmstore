@@ -2,7 +2,7 @@
 
 # LMStore
 
-**See what your models actually did: store every LLM and agent trace over OpenTelemetry, and ask it questions in LMQL.**
+**See what your models and coding agents actually did: store every LLM trace, agent event and token count over OpenTelemetry, browse it in a web UI, and ask it questions in LMQL.**
 
 [![Test](https://github.com/goodput-dev/lmstore/actions/workflows/test.yml/badge.svg)](https://github.com/goodput-dev/lmstore/actions/workflows/test.yml)
 [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue.svg)](LICENSE)
@@ -13,55 +13,53 @@
 
 </div>
 
-LMStore is an open-source trace store and query engine for AI observability. It ingests OpenTelemetry traces over OTLP gRPC, keeps them in columnar segments on local disk or object storage, and answers queries written in **LMQL**, its trace-native query language. LMQL reads left to right like a shell pipeline and knows what a trace is, so "an LLM call followed by a failed tool call within 10 seconds" is one `match` stage rather than a self-join.
+LMStore is an open-source trace store for AI observability. It takes OpenTelemetry traces, logs and metrics over OTLP gRPC and OTLP/HTTP, and the Langfuse and LangSmith SDKs' own APIs. It keeps them in columnar segments on local disk or object storage, per project, behind accounts and keys. You read them in a web UI, from VS Code, or with **LMQL**, a query language that knows what a trace is: "an LLM call followed by a failed tool call within 10 seconds" is one `match` stage, not a self-join.
 
 <p align="center">
-  <img src="docs/assets/hero.png" alt="Terminal: lmstore server starts and reports its HTTP API, OTLP gRPC and metrics listeners; a Python script sends 40 agent traces with OpenTelemetry GenAI spans over OTLP gRPC; lmstore query then runs an LMQL match query that finds traces where a chat span is followed within 10 seconds by a failed tool call, and prints a table of trace IDs, the chat model span and the failed execute_tool refund_order span with status 'error: upstream timeout'" width="860">
+  <img src="docs/assets/ui-trace.png" alt="LMStore web UI, trace view of an invoke_agent support-bot run: stat tiles for duration, 5 spans, tokens in and out and 1 error above a waterfall of two chat gpt-4o-mini calls and two execute_tool calls, the failed refund_order call shown in red; a side panel shows the selected chat span's model, tokens and GenAI attributes" width="860">
 </p>
 
 ## Why LMStore
 
 - **Answer "what happened in that agent run" in one query:** sequence (`->`, `within`) and parent/child patterns run per trace, and the spans they bind come back as columns.
-- **Keep every token count you already emit:** GenAI semantic-convention attributes (`gen_ai.request.model`, `gen_ai.usage.*`) are plain fields you can filter, group and sum, and the common ones are pushed down into the segment scan.
-- **Point your existing instrumentation at it:** any OpenTelemetry SDK or collector that exports OTLP over gRPC works unchanged; projects come from `service.namespace` or `service.name`.
-- **Run it yourself:** one Rust binary, data on local disk or S3-compatible storage, and no hosted service in the loop.
-- **See what a query will cost before it runs:** `--explain` and `POST /query/explain` show the plan, the time range and the predicates pushed into the scan.
+- **See what your coding agents cost:** Claude Code's events and metrics land as queryable rows, with sessions, tokens, cache reads, cost and rejected tool decisions in the UI.
+- **Keep the instrumentation you have:** any OpenTelemetry SDK or collector works unchanged, and Langfuse or LangSmith SDKs need only a new host and key.
+- **Give each team its own project:** users, organizations, roles, and project-scoped ingest and API keys; queries only ever read what the caller may see.
+- **Run it yourself:** one Rust binary with the UI built in, data on local disk or S3-compatible storage, no hosted service in the loop.
 
 ## Quickstart in 60 seconds
 
-Build from source (Rust 1.95+) and start the server with an API key for the HTTP API:
+Build the server with the web UI (Rust 1.95+, Node 20.19+) and start it with an administrator, a query key and an ingest key for the `default` project:
 
 ```bash
 git clone https://github.com/goodput-dev/lmstore && cd lmstore
-cargo build --release -p lmql-cli
-./target/release/lmstore server --api-key dev-secret
+npm --prefix ui ci && npm --prefix ui run build
+cargo build --release -p lmql-cli --features ui
+LMQL_AUTH_ADMIN_PASSWORD='choose-a-password' ./target/release/lmstore server \
+  --admin-email you@example.com --api-key dev-secret --ingest-key default=lms_ingest_quickstart
 ```
 
-It listens on **8080** (HTTP query API: `/query`, `/query/explain`, `/health`, `/status`, `/metrics`, `/admin/...`), **4317** (OTLP gRPC) and **9090** (Prometheus metrics), and stores data in `~/.lmql/data`. OTLP/HTTP on 4318 is not implemented yet: export over gRPC.
+It listens on **8080** (web UI at `/ui/`, HTTP query and accounts API), **4317** (OTLP gRPC), **4318** (OTLP/HTTP, Langfuse and LangSmith APIs) and **9090** (Prometheus metrics), and stores data in `~/.lmql/data`.
 
-In a second terminal, send a test trace (Linux; elsewhere drop `--network host` and use `host.docker.internal:4317`):
+In a second terminal, send 40 agent runs with OpenTelemetry GenAI spans (`chat` and `execute_tool`, some failing):
 
 ```bash
-docker run --rm --network host \
-  ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:latest \
-  traces --otlp-insecure --otlp-endpoint localhost:4317 --traces 1 --service quickstart-demo
+uv run --with opentelemetry-sdk --with opentelemetry-exporter-otlp-proto-grpc \
+  scripts/screenshots/genai_spans.py --endpoint localhost:4317 --key lms_ingest_quickstart
 ```
 
-Spans become queryable when the server writes them to a segment (every 10s by default). Query over HTTP, or read the data directory directly with the CLI:
+Open <http://localhost:8080/ui/> and sign in, or query over HTTP once the spans are flushed to a segment (every 10s by default):
 
 ```bash
-curl -X POST http://localhost:8080/query \
+curl -s -X POST http://localhost:8080/query \
   -H "Authorization: Bearer dev-secret" -H "Content-Type: application/json" \
-  -d '{"query": "from spans() | where span.start_time > ago(1h) | limit 10"}'
-
-./target/release/lmstore query 'from spans() | where span.start_time > ago(1h)
-  | select span.name, span.service, span.duration_ms | limit 10'
+  -d '{"project": "default", "query": "from spans() | where span.status matches \"^error\" | select span.name, span.status | limit 5"}'
 ```
 
-For LLM traffic, send real GenAI spans instead: [`scripts/screenshots/genai_spans.py`](scripts/screenshots/genai_spans.py) uses the OpenTelemetry Python SDK to emit agent runs with `chat` and `execute_tool` spans. Then ask for tokens by model:
+`./target/release/lmstore query '...'` reads the same data directory directly. Tokens by model:
 
 ```lmql
-from spans(project = "support")
+from spans(project = "default")
 | where span.attributes.gen_ai.operation.name = "chat"
 | summarize
     calls = count(),
@@ -75,99 +73,117 @@ from spans(project = "support")
   <img src="docs/assets/tokens.png" alt="Terminal: lmstore query summarizing chat spans by gen_ai.request.model, returning calls, input_tokens, output_tokens and p95_ms for gpt-4o-mini, gpt-4o and claude-sonnet-4" width="760">
 </p>
 
-## LMQL at a glance
+## Web UI
 
-A query starts with `from spans()` or `from traces()` and passes rows through `|` stages. Fields are `span.`-prefixed: `span.name`, `span.status`, `span.duration_ms`, `span.start_time`, `span.service`, `span.attributes.<key>`, `span.resource.<key>`.
+Sign in, pick a project, and browse traces as a waterfall, follow coding-agent sessions step by step, run LMQL in a console, see tokens and spend by model, and manage projects, keys and members. The UI uses the same `/query` API as the CLI.
 
-Failed tool calls in the last hour, slowest first:
+<p align="center">
+  <img src="docs/assets/ui-session.png" alt="LMStore web UI, session view: a Claude Code session with tiles for duration, model calls, tool decisions with rejections, and tokens and cost, above a step table of user prompts, API requests with model, tokens, duration and cost, and tool decisions" width="430">
+  <img src="docs/assets/ui-spend.png" alt="LMStore web UI, spend view: tiles for model calls, input and output tokens and reported cost, bar lists of tokens by model and cost by model, and a table by model and source" width="430">
+</p>
 
-```lmql
-from spans(project = "support")
-| where span.start_time > ago(1h) and span.status matches "^error"
-| sort span.duration_ms desc
-| select span.trace_id, span.name, span.status, span.duration_ms
-| limit 20
+More: [sign-in](docs/assets/ui-login.png), [traces](docs/assets/ui-traces.png), [sessions](docs/assets/ui-sessions.png), [LMQL console](docs/assets/ui-query.png), [projects and keys](docs/assets/ui-projects.png). Without `--features ui`, `/ui/` explains how to build it. Guide: [Web UI](documentation/docs/guides/web-ui.md).
+
+## Send data
+
+| Source | Endpoint | Guide |
+|---|---|---|
+| OpenTelemetry SDKs and collectors | OTLP gRPC `:4317`, OTLP/HTTP `:4318/v1/{traces,logs,metrics}` (protobuf or JSON, gzip) | [OTLP ingest](documentation/docs/api/otlp-ingest.md) |
+| Langfuse SDK (v2 batch API, v3+ OpenTelemetry) | `LANGFUSE_HOST=http://host:4318`, ingest key as the secret key | [SDK compatibility](documentation/docs/api/sdk-compat.md) |
+| LangSmith SDK | `LANGSMITH_ENDPOINT=http://host:4318`, ingest key as the API key | [SDK compatibility](documentation/docs/api/sdk-compat.md) |
+| Coding agents | OTLP/HTTP with an ingest key; see below | [Coding agents](documentation/docs/guides/coding-agents.md) |
+
+Traces become rows of `from spans()`, OTLP logs of `from events()`, OTLP metrics of `from metrics()`. With authentication on (the default), every export needs a key (`Authorization: Bearer`, `x-lmstore-key` or `x-api-key`). A project **ingest key** always writes into its own project.
+
+Clients that take only a URL and cannot send headers can put the key in the path: `http://host:4318/k/<key>/v1/traces` (and `/v1/logs`, `/v1/metrics`). The key then shows up in settings files and in proxy logs, so give each such client its own ingest key, never an API key ([details](documentation/docs/api/otlp-ingest.md#key-in-path-endpoint)).
+
+## Coding agents
+
+Point a coding agent's OpenTelemetry exporter at `:4318` with an ingest key. For Claude Code:
+
+```bash
+export CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOGS_EXPORTER=otlp OTEL_METRICS_EXPORTER=otlp
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer lms_ingest_..."
 ```
 
-Agent runs where a failed span sits directly under the agent span:
+| Harness | Today |
+|---|---|
+| Claude Code (and the Agent SDK) | Works: events and metrics are stored, and the UI's Sessions and Spend pages show sessions, tokens, cache reads, cost and tool decisions. Tested against recorded Claude Code exports. |
+| GitHub Copilot (VS Code) | Works: its GenAI spans are stored; the VS Code extension writes the settings (key-in-path endpoint). |
+| Cline | Stored; the VS Code extension produces the `CLINE_OTEL_*` variables. |
+| Codex CLI, Gemini CLI, Copilot CLI | Stored and queryable under their own attribute names; their tokens and cost are not mapped into Sessions and Spend yet. |
+
+Per-harness settings: [Coding agents](documentation/docs/guides/coding-agents.md). Normalising every harness into one schema (harness profiles), `lmstore connect <harness>`, and server-pushed sources such as Cursor and Kiro are designed, not built ([design](docs/design/coding-harness-telemetry.md)).
+
+## LMQL at a glance
+
+A query starts with `from spans()`, `from traces()`, `from events()` or `from metrics()` and passes rows through `|` stages. Span fields are `span.`-prefixed: `span.name`, `span.status`, `span.duration_ms`, `span.start_time`, `span.attributes.<key>`, `span.resource.<key>`.
+
+Agent runs where an LLM call is followed by a failed tool call within 10 seconds:
 
 ```lmql
 from spans(project = "support")
 | toTraces
 | match {
-    parent_of(span(span.name matches "^invoke_agent"), span(span.status matches "^error"))
+    llm: span(span.name matches "^chat")
+    -> failed: span(span.status matches "^error") within 10s
   }
+| select trace.trace_id, llm.name, failed.name, failed.status
 | limit 20
 ```
 
-Compare two models' latency side by side:
+What Claude Code spent per model this week:
 
 ```lmql
-diff (
-  from spans() | where span.attributes.gen_ai.request.model = "gpt-4o"
-  | summarize p95_ms = p95(span.duration_ms) by span.service
-) vs (
-  from spans() | where span.attributes.gen_ai.request.model = "gpt-4o-mini"
-  | summarize p95_ms = p95(span.duration_ms) by span.service
-)
+from events(project = "coding-agents")
+| where event.name = "claude_code.api_request" and event.time > ago(7d)
+| summarize calls = count(), cost = sum(event.attributes.cost_usd)
+  by event.attributes.model
 ```
 
-Every ```lmql block in this README, [`docs/language.md`](docs/language.md) and `documentation/docs/` is parsed in CI (`crates/lmql-query/tests/doc_examples.rs`). The [language reference](docs/language.md) covers the grammar, fields, functions and current limitations.
+Every ```lmql block in this README, [`docs/language.md`](docs/language.md) and `documentation/docs/` is parsed in CI. `--explain` (or `POST /query/explain`) shows the plan, the time range and the predicates pushed into the segment scan. The [language reference](docs/language.md) covers the grammar, fields, functions and limitations.
 
-`--explain` (or `POST /query/explain`) shows the plan before you run it, including the time range and the predicates pushed into the segment scan:
+## VS Code extension
 
-<p align="center">
-  <img src="docs/assets/explain.png" alt="Terminal: curl POST /query/explain for a query filtering the last hour and gen_ai.request.model = gpt-4o, piped to jq; the plan shows Aggregate over Filter over SpanScan with project=support, a time_range and pushdown of start_time and request_model in (gpt-4o)" width="860">
-</p>
-
-## Web UI
-
-`lmstore server` can serve a web UI at `/ui/`: sign in, pick a project, browse traces as a waterfall, follow coding-agent sessions step by step, run LMQL in a console and see tokens and spend by model. It talks to the same `/query` API as the CLI and only reads the projects your account can see.
+[`extensions/vscode`](extensions/vscode/) shows recent traces and agent sessions of your project in the editor, opens them in the web UI, and with **LMStore: Connect This Editor's Agents** sends GitHub Copilot and Cline telemetry to LMStore. It is not on the Marketplace yet: `npm ci && npm run package` builds a `.vsix`. Guide: [VS Code extension](documentation/docs/guides/vscode.md).
 
 <p align="center">
-  <img src="docs/assets/ui-trace.png" alt="LMStore web UI, trace view: stat tiles for duration, span count, tokens and errors above a waterfall of an invoke_agent span with two chat gpt-4o-mini calls and two tool calls, one of them failed and shown in red; a side panel shows the selected span's model, tokens and attributes" width="860">
+  <img src="docs/assets/vscode.png" alt="VS Code with the LMStore extension: the Traces view lists recent traces with duration, span count and errors, one invoke_agent trace expanded to its chat and execute_tool spans with a failed refund_order call; the Agent sessions view lists three claude-code sessions with events, tokens and cost; the selected chat span's attributes are open as JSON in the editor" width="760">
 </p>
+
+## Scoring spans
+
+`lmstore eval` runs [Rhai](https://rhai.rs) scorers over the spans of a query: six built in (`length`, `relevance`, `safety`, `coherence`, `errors`, `latency`) or your own `.rhai` files. It prints a score per span and a summary per scorer, and `--emit` stores the scores back as `lmstore.score` events linked to their spans.
 
 <p align="center">
-  <img src="docs/assets/ui-session.png" alt="LMStore web UI, session view: a coding-agent session with tiles for duration, 13 model calls, 13 tool decisions with one rejected, and tokens and cost, above a step table of user prompts, API requests with model, tokens, duration and cost, and tool decisions such as Read accept and Bash accept" width="430">
-  <img src="docs/assets/ui-spend.png" alt="LMStore web UI, spend view: tiles for model calls, input and output tokens and reported cost, bar lists of tokens by model and cost by model, and a table by model and source" width="430">
+  <img src="docs/assets/eval.png" alt="Terminal: lmstore eval against a running server scores chat and execute_tool spans with the errors and latency scorers; a failed execute_tool refund_order span scores 0 with label timeout; the summary shows 40 spans per scorer, errors 88 percent pass and latency 100 percent" width="760">
 </p>
 
-More: [traces](docs/assets/ui-traces.png), [LMQL console](docs/assets/ui-query.png), [projects and keys](docs/assets/ui-projects.png).
-
-The UI is a Vue app in [`ui/`](ui/), embedded into the binary with the `ui` feature:
-
-```bash
-npm --prefix ui ci && npm --prefix ui run build
-cargo build --release -p lmql-cli --features ui
-LMQL_AUTH_ADMIN_EMAIL=you@example.com LMQL_AUTH_ADMIN_PASSWORD='choose-a-password' \
-  ./target/release/lmstore server      # then open http://localhost:8080/ui/
-```
-
-Without the feature, `/ui/` explains how to build it. Accounts, projects and keys are described in [Accounts and keys](documentation/docs/api/accounts.md).
+The content scorers are heuristics for flagging outliers, not a judge of quality. Guide: [Scoring spans](documentation/docs/guides/scorers.md).
 
 ## Features
 
 | Area | What exists today |
 |---|---|
-| **Ingest** | OTLP gRPC (`:4317`) with a write-ahead log; project from `service.namespace`, `lmql.project` or `service.name` (or the `x-lmql-project` header) |
-| **SDK compatibility** | Langfuse (OpenTelemetry and batch ingestion) and LangSmith (runs API) SDKs send to LMStore with only a host and key change ([guide](documentation/docs/api/sdk-compat.md)) |
-| **Query language** | `where`, `select`, `summarize ... by` (`count`, `count(distinct)`, `sum`, `avg`, `min`, `max`, `p50`/`p90`/`p95`/`p99`), `sort`, `limit`, `toTraces`, `match` with `->`/`within`, `not`, `parent_of`/`child_of`/`ancestor_of`/`descendant_of`, `let` + `exists`, `window tumble/hop`, `diff ... vs ...`, regex (`matches`) and full-text (`match`); SQL `SELECT` is also accepted |
-| **Web UI** | Traces and waterfall, coding-agent sessions, LMQL console, tokens and spend, projects and keys (`--features ui`) |
-| **VS Code** | [Extension](extensions/vscode/) with recent traces and agent sessions, and one command to send GitHub Copilot and Cline telemetry to LMStore |
-| **Scorers** | `lmstore eval` runs Rhai scorers (length, relevance, safety, coherence, errors, latency, or your own) over a query's spans and can store the scores as `lmstore.score` events ([guide](documentation/docs/guides/scorers.md)) |
-| **Query surfaces** | HTTP `POST /query` and `/query/explain` with API-key auth; `lmstore query` with `--explain`, `--profile`, `--estimate` and table, JSON or CSV output |
-| **Storage** | Vortex columnar segments with per-range checksums, scan pushdown (time, project, name, service, status, kind, GenAI model and token columns, attributes), local disk or S3-compatible object storage, hot/archive tiers and retention |
-| **Indexes** | Trace index, time buckets, numeric range and full-text (Tantivy) indexes |
-| **Operations** | Prometheus metrics, `/health` and `/status`, admin API, scheduled compaction, index repair, retention and blob GC; `lmstore storage verify / migrate / compact / delete-project ...` |
+| **Ingest** | OTLP gRPC and OTLP/HTTP (protobuf and JSON, gzip) for traces, logs and metrics, with a write-ahead log; key-in-path route for header-less clients |
+| **SDK compatibility** | Langfuse (OpenTelemetry and batch ingestion) and LangSmith (runs API) |
+| **Accounts** | Users (Argon2id passwords), organizations, roles (`viewer`, `member`, `admin`, `owner`), projects, ingest and API keys (stored hashed), daily quotas per project |
+| **Web UI** | Traces and waterfall, coding-agent sessions, LMQL console, tokens and spend, projects, keys and members (`--features ui`) |
+| **Query language** | `where`, `select`, `summarize ... by` (`count`, `count(distinct)`, `sum`, `avg`, `min`, `max`, `p50`/`p90`/`p95`/`p99`), `sort`, `limit`, `toTraces`, `match` with `->`/`within`, `not`, `parent_of`/`child_of`/`ancestor_of`/`descendant_of`, `let` + `exists`, `window tumble/hop`, `diff ... vs ...`, regex and full-text; SQL `SELECT` is also accepted |
+| **Query surfaces** | HTTP `POST /query` and `/query/explain`; `lmstore query` with `--explain`, `--profile`, `--estimate` and table, JSON or CSV output; the VS Code extension |
+| **Scorers** | `lmstore eval` with built-in and custom Rhai scorers; scores stored as events |
+| **Storage** | Vortex columnar segments with per-range checksums, scan pushdown (time, project, name, service, status, kind, GenAI model and token columns), local disk or S3-compatible object storage, hot/archive tiers and retention |
+| **Operations** | Prometheus metrics, `/health` and `/status`, admin API, compaction, index repair, retention and blob GC; `lmstore storage ...` |
 | **Configuration** | TOML file (`--config`, see [`config/example.toml`](config/example.toml)), `LMQL_*` environment variables, flags |
 
 ## Roadmap
 
-- Telemetry from coding agents (Claude Code, Codex, Gemini CLI, Copilot, …): one-command connection, OTLP logs and metrics, one schema across harnesses ([design](docs/design/coding-harness-telemetry.md))
-- OTLP over HTTP (port 4318)
-- Evals, datasets and experiments on top of stored traces: scores in the web UI, datasets built from queries, and experiment comparisons (scorers exist: `lmstore eval`)
-- `sort` and `where` over aggregated rows, and null-safe comparisons on missing attributes ([known limitations](docs/language.md#11-known-limitations))
+- Harness profiles that map every coding agent onto one schema (`event.session_id`, `event.model`, `event.tokens_in`, `event.cost_usd`, ...), and `lmstore connect <harness>`
+- Server-pushed and non-OTLP agent sources: Cursor, Kiro, Continue, Aider, local session-file importers
+- Scores in the web UI, datasets built from queries, and experiment comparisons
+- Login with a Goodput account (the device-flow endpoints answer `501` for now) and a shared identity store for distributed deployments
+- `sort` and `where` over aggregated rows ([known limitations](docs/language.md#12-known-limitations))
 
 Longer notes: [docs/roadmap.md](docs/roadmap.md).
 
@@ -188,10 +204,10 @@ LMStore is where the suite's traces land: point ultrallm's or route-switch's Ope
 
 ## Docs and configuration
 
-- **Getting started:** [installation](documentation/docs/getting-started/installation.md), [quickstart](documentation/docs/getting-started/quickstart.md), [configuration](documentation/docs/getting-started/configuration.md) (config file and `LMQL_*` variables).
+- **Getting started:** [installation](documentation/docs/getting-started/installation.md), [quickstart](documentation/docs/getting-started/quickstart.md), [configuration](documentation/docs/getting-started/configuration.md).
+- **Using LMStore:** [web UI](documentation/docs/guides/web-ui.md), [accounts, projects and keys](documentation/docs/api/accounts.md), [OTLP ingest](documentation/docs/api/otlp-ingest.md), [Langfuse and LangSmith](documentation/docs/api/sdk-compat.md), [coding agents](documentation/docs/guides/coding-agents.md), [VS Code](documentation/docs/guides/vscode.md), [scorers](documentation/docs/guides/scorers.md).
 - **LMQL:** [language reference](docs/language.md), [guides](documentation/docs/guides/), [use cases](documentation/docs/use-cases/index.md).
-- **APIs:** [REST API](documentation/docs/api/rest-api.md), [CLI](documentation/docs/api/cli.md), [OTLP ingest](documentation/docs/api/otlp-ingest.md), [Langfuse and LangSmith SDKs](documentation/docs/api/sdk-compat.md).
-- **Internals:** [architecture](docs/architecture.md), [segment format v2](docs/segment-format-v2.md), [performance](docs/performance.md).
+- **APIs and internals:** [REST API](documentation/docs/api/rest-api.md), [CLI](documentation/docs/api/cli.md), [architecture](docs/architecture.md), [segment format v2](docs/segment-format-v2.md), [performance](docs/performance.md).
 
 The docs site sources are in [`documentation/`](documentation/) (MkDocs), published at [lmstore.goodput.dev](https://lmstore.goodput.dev).
 
@@ -201,18 +217,13 @@ The docs site sources are in [`documentation/`](documentation/) (MkDocs), publis
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-```
-
-`scripts/screenshots/run.sh` regenerates the images in `docs/assets/` from a real server, real OTLP spans and real queries (it needs `uv`, `jq` and a headless Chromium). `scripts/screenshots/ui_shots.py` captures the web UI from a running server; `agent_events.py` sends sample coding-agent sessions for it.
-
-The web UI has its own checks:
-
-```bash
 cd ui && npm ci && npm run typecheck && npm test && npm run build
 ```
 
+Screenshots are regenerated from a real server: `scripts/screenshots/run.sh` (terminal captures) and `scripts/screenshots/ui.sh` (web UI, `lmstore eval`, and the VS Code extension with `LMSTORE_SHOT_VSCODE`). They need `uv`, `jq` and a headless Chromium.
+
 ## Contributing, security, licence
 
-Issues and pull requests are welcome; run the three commands above before opening one. Report security problems privately through GitHub's "Report a vulnerability", not in a public issue.
+Issues and pull requests are welcome; run the checks above before opening one. Report security problems privately through GitHub's "Report a vulnerability", not in a public issue.
 
-[Apache-2.0](LICENSE). Copyright 2026 Goodput.
+[Apache-2.0](LICENSE). © Goodput.

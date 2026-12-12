@@ -30,6 +30,8 @@ Gzip-compressed requests are accepted.
 | `POST /v1/traces` | traces |
 | `POST /v1/logs` | logs |
 | `POST /v1/metrics` | metrics |
+| `POST /k/{key}/v1/traces`, `/k/{key}/v1/logs`, `/k/{key}/v1/metrics` | the same, with the key in the path ([below](#key-in-path-endpoint)) |
+| `POST /api/public/otel/v1/traces`, `POST /otel/v1/traces` | traces from the Langfuse and LangSmith SDKs ([SDK compatibility](sdk-compat.md)) |
 
 - **Request bodies:** binary protobuf (`Content-Type: application/x-protobuf`,
   the default) or OTLP JSON (`Content-Type: application/json`).
@@ -98,10 +100,44 @@ comes from `x-lmql-project` or the resource attributes.
 A request without a key gets `401` over HTTP or `UNAUTHENTICATED` over gRPC.
 Rejected requests are counted in `lmql_ingest_auth_failures_total{transport}`.
 
-## Coding agents (Claude Code)
+Keys created in the web UI or through `/api/projects/{project}/keys` work the
+same way; see [Accounts, projects and keys](accounts.md).
 
-Claude Code exports its events as OTLP logs and its usage as OTLP metrics.
-To send them to LMStore:
+### Key-in-path endpoint
+
+Some clients take only an endpoint URL and cannot send headers: GitHub
+Copilot's VS Code settings and Cline's `CLINE_OTEL_*` variables, for example.
+For them, LMStore accepts the key as the first path segment:
+
+```
+http://localhost:4318/k/<key>/v1/traces
+http://localhost:4318/k/<key>/v1/logs
+http://localhost:4318/k/<key>/v1/metrics
+```
+
+so the OTLP endpoint to configure is `http://localhost:4318/k/<key>`. The key
+in the path replaces any `Authorization` header and is checked exactly like a
+header key.
+
+!!! warning "The key is part of the URL"
+    URLs end up in places headers do not: the client's settings files,
+    shell history, proxy and load-balancer access logs, and error messages.
+    Without TLS the key also crosses the network in clear text (as a header
+    key would).
+
+    - Use a **project ingest key** created for that one client, never an API
+      key or a `--api-key` admin key: the route accepts any key, and an admin
+      key in a URL can write to every project.
+    - Revoke the key when the client no longer needs it.
+    - Prefer headers wherever the client supports them.
+    - Serve the endpoint over TLS (`[tls]`) when it leaves the machine.
+
+## Coding agents
+
+Claude Code, Codex, Gemini CLI, Copilot and Cline export OTLP logs, metrics
+or traces. [Coding-agent telemetry](../guides/coding-agents.md) has the
+settings for each and says which ones the UI understands today. For Claude
+Code:
 
 ```bash
 export CLAUDE_CODE_ENABLE_TELEMETRY=1
@@ -115,14 +151,14 @@ claude
 
 Then query:
 
-```
+```lmql
 from events()
 | where event.name = "claude_code.api_request"
 | summarize cost = sum(event.attributes.cost_usd), n = count()
     by model = event.attributes.model
 ```
 
-```
+```lmql
 from metrics()
 | where metric.name = "claude_code.token.usage"
 | summarize tokens = sum(metric.value) by type = metric.attributes.type
