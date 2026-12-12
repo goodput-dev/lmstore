@@ -24,6 +24,8 @@ lmstore eval --server http://localhost:8080 --api-key lms_key_... \
 
 The content scorers are simple heuristics: they are useful for flagging outliers, not as a judge of quality. They read the request and response from the span's `input.value` / `output.value`, `gen_ai.prompt` / `gen_ai.completion` or `gen_ai.input.messages` / `gen_ai.output.messages` attributes. Spans without content are skipped. Most SDKs capture content only when you turn it on.
 
+![lmstore eval output](https://raw.githubusercontent.com/goodput-dev/lmstore/main/docs/assets/eval.png)
+
 ## Write a scorer
 
 A scorer is a [Rhai](https://rhai.rs) file with a `score(span)` function:

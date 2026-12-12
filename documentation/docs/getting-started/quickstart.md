@@ -142,7 +142,23 @@ from spans()
 | limit 20
 ```
 
+## Open the Web UI
+
+With a binary built with `--features ui` ([Installation](installation.md#with-the-web-ui)),
+start the server with an administrator and open `http://localhost:8080/ui/`:
+
+```bash
+LMQL_AUTH_ADMIN_PASSWORD='choose-a-long-one' \
+  lmstore server --admin-email you@example.com --api-key dev-secret
+```
+
+Create projects and their keys under **Projects & keys**. See
+[Web UI](../guides/web-ui.md) and [Accounts, projects and keys](../api/accounts.md).
+
 ## Next Steps
+
+- [Coding agents](../guides/coding-agents.md) - Send Claude Code, Codex, Gemini CLI, Copilot or Cline telemetry
+- [Langfuse and LangSmith SDKs](../api/sdk-compat.md) - Point an existing SDK at LMStore
 
 - [Language Overview](../language/overview.md) - Learn LMQL syntax
 - [Configuration](configuration.md) - Configure storage backends

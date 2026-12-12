@@ -4,6 +4,19 @@
 
 Implementation roadmap for LMQL: MVP-first approach with dev focus initially, ops later.
 
+## Status (December 2026)
+
+The phases below are the original plan; some tables in it (such as "OTLP ingest: gRPC only" in the MVP definition) describe the MVP, not today. Built since:
+
+- OTLP/HTTP, and OTLP logs and metrics (`from events()`, `from metrics()`)
+- accounts and tenancy: users, organizations, roles, projects, ingest and API keys, quotas
+- the web UI (`--features ui`)
+- Langfuse and LangSmith compatible ingest, and the key-in-path route
+- the VS Code extension (`extensions/vscode`)
+- Rhai scorers and `lmstore eval`
+
+Next, in no fixed order: harness profiles and `lmstore connect` for coding agents ([design](design/coding-harness-telemetry.md)); scores, datasets and experiments in the UI; sign-in with a Goodput account; `sort` and `where` over aggregated rows.
+
 ## Phase Structure
 
 ```

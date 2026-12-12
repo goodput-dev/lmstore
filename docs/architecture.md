@@ -20,8 +20,11 @@
 
 ### 2.1 Inputs
 
-- OTLP/gRPC and OTLP/HTTP from collectors.
-- Collector pipelines use receivers, processors, and exporters.
+- OTLP/gRPC (`:4317`) and OTLP/HTTP (`:4318`, protobuf or JSON) for traces, logs and metrics.
+- The Langfuse ingestion API and the LangSmith runs API, served on the OTLP/HTTP listener and converted to OTLP spans (`lmql-server/src/api/compat`). Records that arrive in two halves (start, then end) are held in memory until both halves are in, for at most 10 minutes.
+- Every request is authenticated with an ingest key, a project API key or an admin key; a project key fixes the project (`lmql-server/src/middleware/ingest_auth.rs`).
+
+Traces become spans. Logs become **events** and metric data points become **metric points**; both are stored as record segments of their own under `records/events/` and `records/metrics/`, with the span segment layout and retention (`lmql-storage/src/records.rs`), and are read with `from events()` / `from metrics()`.
 
 ### 2.2 Contract
 
@@ -143,6 +146,8 @@ Distributed control and batch transport in step 6 MUST use `async-nng`.
 1. Every query executes in an authenticated tenant context.
 2. Tenant/project filters are enforced before planning fanout.
 3. Encryption at rest and in transit is mandatory.
+
+As built: the identity store (`lmql-auth`, a sled database in `<data_dir>/auth`) holds users, organizations with roles, projects, project-scoped ingest and API keys, browser sessions and daily quotas. A request's principal (config key, stored key or signed-in user) decides which projects a query may read; scoped callers cannot name other projects or read files. The web UI (`ui/`, embedded with `--features ui`) is a client of the same `/api/*` and `/query` endpoints. User-facing reference: `documentation/docs/api/accounts.md`.
 
 ## 8. Dual query surface (BTQL-inspired)
 

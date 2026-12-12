@@ -1,24 +1,26 @@
 # CLI Reference
 
-The `lmstore` command-line tool provides commands for running LMQL queries and managing the LMStore server.
+The `lmstore` binary runs the server and works with its data.
 
-## Command Categories
+## Commands
 
-| Command | Component | Purpose |
-|---------|-----------|---------|
-| `lmstore query` | LMQL | Execute queries |
-| `lmstore explain` | LMQL | Show query plan |
-| `lmstore server` | LMStore | Start server |
-| `lmstore admin` | LMStore | Server administration |
+| Command | Purpose |
+|---------|---------|
+| `lmstore server` | Run the server: HTTP API and web UI, OTLP gRPC and OTLP/HTTP ingest, metrics |
+| `lmstore query` | Run an LMQL query over a local data directory |
+| `lmstore eval` | Score spans with Rhai scorers, locally or against a server |
+| `lmstore storage` | Segment maintenance: list, verify, migrate, retention, compaction, project deletion |
+| `lmstore index` | Index lookups |
+| `lmstore admin` | Server and cluster status through the admin API |
+
+`lmstore <command> --help` lists every option.
 
 ## Installation
 
 ```bash
-cargo build --release
+cargo build --release -p lmql-cli                  # add --features ui for the web UI
 ./target/release/lmstore --help
 ```
-
-## Commands
 
 ### lmstore server
 
@@ -42,6 +44,8 @@ lmstore server [OPTIONS]
 | `--api-key <KEY>` | Accepted API key (repeatable) | - |
 | `--ingest-key <PROJECT=KEY>` | Accepted OTLP ingest key for PROJECT (repeatable) | - |
 | `--no-auth` | Disable authentication of the API and OTLP ingest (development only) | - |
+| `--admin-email <EMAIL>` | Create this server administrator on start if missing (password from `LMQL_AUTH_ADMIN_PASSWORD`), with an organization and project named `default` | - |
+| `--allow-signup` | Let anyone create an account in the web UI | off |
 
 Flags override `LMQL_*` environment variables, which override the config
 file; see [Configuration](../reference/configuration.md). Logging follows
@@ -57,13 +61,19 @@ lmstore server --api-key dev-secret
 # Custom addresses
 lmstore server --http-address 0.0.0.0:9000 --otlp-address 0.0.0.0:4320 --api-key dev-secret
 
+# With a web UI administrator (binary built with --features ui)
+LMQL_AUTH_ADMIN_PASSWORD='choose-a-long-one' lmstore server --admin-email you@example.com
+
 # From a config file, with debug logging
 RUST_LOG=debug lmstore server --config config/example.toml
 ```
 
 ### lmstore query
 
-Execute an LMQL query.
+Run an LMQL query. `lmstore query` reads the data directory directly
+(`~/.lmql/data` by default, the directory `lmstore server` writes); it does
+not go through a server. To query a server, use `POST /query`
+([REST API](rest-api.md)).
 
 ```bash
 lmstore query [OPTIONS] <QUERY>
@@ -73,119 +83,65 @@ lmstore query [OPTIONS] <QUERY>
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `--format <FORMAT>` | Output format: `table`, `json`, `csv` | `table` |
+| `-d, --data-dir <PATH>` | Data directory | `~/.lmql/data` |
+| `-f, --format <FORMAT>` | Output format: `table`, `json`, `csv` | `table` |
 | `--max-rows <N>` | Maximum rows to display | `100` |
-| `--server <URL>` | Server URL | `http://localhost:8080` |
+| `--explain` | Show the plan without running the query | - |
+| `--profile` | Run the query with per-operator timings | - |
+| `--estimate` | Estimate the query's cost without running it | - |
 
 **Examples**
 
 ```bash
-# Simple query
 lmstore query "from spans() | limit 10"
-
-# JSON output
 lmstore query --format json "from spans() | limit 10"
-
-# CSV output
 lmstore query --format csv "from spans() | select span.name, span.duration_ms"
-
-# Connect to remote server
-lmstore query --server http://lmql.example.com:8080 "from spans() | limit 10"
-
-# Multi-line query
-lmstore query "
-  from spans()
-  | where span.start_time > ago(1h)
-  | summarize count() by span.resource.service_name
-  | sort count desc
-"
-```
-
-## Output Formats
-
-### Table (default)
-
-```
-┌──────────────────┬─────────────┬─────────┐
-│ span.name        │ duration_ms │ service │
-├──────────────────┼─────────────┼─────────┤
-│ http.request     │ 125         │ api     │
-│ db.query         │ 45          │ api     │
-│ cache.get        │ 2           │ api     │
-└──────────────────┴─────────────┴─────────┘
-```
-
-### JSON
-
-```json
-[
-  {"span.name": "http.request", "duration_ms": 125, "service": "api"},
-  {"span.name": "db.query", "duration_ms": 45, "service": "api"}
-]
-```
-
-### CSV
-
-```csv
-span.name,duration_ms,service
-http.request,125,api
-db.query,45,api
-```
-
-## Environment Variables
-
-| Variable | Description |
-|----------|-------------|
-| `LMQL_SERVER` | Default server URL |
-| `LMQL_FORMAT` | Default output format |
-| `LMQL_MAX_ROWS` | Default max rows |
-
-```bash
-export LMQL_SERVER=http://lmql.example.com:8080
-export LMQL_FORMAT=json
-lmstore query "from spans() | limit 10"
-```
-
-## Exit Codes
-
-| Code | Description |
-|------|-------------|
-| `0` | Success |
-| `1` | Query error (parse error, type error) |
-| `2` | Connection error |
-| `3` | Timeout |
-
-## Shell Completion
-
-Generate shell completions:
-
-```bash
-# Bash
-lmstore completions bash > /etc/bash_completion.d/lmstore
-
-# Zsh
-lmstore completions zsh > ~/.zsh/completions/_lmql
-
-# Fish
-lmstore completions fish > ~/.config/fish/completions/lmql.fish
-```
-
-## Tips
-
-### Query from File
-
-```bash
+lmstore query --explain 'from spans() | where span.start_time > ago(1h) | summarize n = count() by span.name'
 lmstore query "$(cat query.lmql)"
 ```
 
-### Pipe to jq
+### lmstore eval
 
-```bash
-lmstore query --format json "from spans() | limit 10" | jq '.[].span.name'
-```
+Run scorers over the spans of a query and print a score per span and a
+summary per scorer. See [Scoring spans](../guides/scorers.md).
 
-### Watch Mode
+| Option | Description | Default |
+|--------|-------------|---------|
+| `-q, --query <LMQL>` | Spans to score | spans with a model, last 24 hours, at most 1000 |
+| `-s, --scorers <PATH>` | Scorer file or directory of `*.rhai` files (repeatable) | - |
+| `--only <NAME>` | Run only these scorers (repeatable) | all |
+| `--no-builtin` | Leave out the built-in scorers | - |
+| `--list` | List the scorers and exit | - |
+| `-d, --data-dir <PATH>` | Data directory to query (ignored with `--server`) | `~/.lmql/data` |
+| `--server <URL>` | Query a running server instead | - |
+| `--api-key <KEY>` | API key for `--server`; env `LMSTORE_API_KEY` | - |
+| `-p, --project <NAME>` | Project to query and to send scores to | - |
+| `--emit <URL>` | Send scores to this OTLP/HTTP endpoint as `lmstore.score` events | - |
+| `--ingest-key <KEY>` | Ingest key for `--emit`; env `LMSTORE_INGEST_KEY` | - |
+| `-f, --format <FORMAT>` | `table` or `json` | `table` |
+| `--max-rows <N>` | Score rows to print (the summary covers all) | `50` |
 
-```bash
-watch -n 5 'lmstore query "from spans() | where span.start_time > ago(5m) | summarize count()"'
-```
+### lmstore storage
+
+Maintenance commands. They run through a reachable server's admin API
+(`--server`, env `LMQL_SERVER`, default `http://localhost:8080`, with
+`--api-key` / `LMQL_API_KEY`), or directly on the data directory with
+`--offline`.
+
+| Subcommand | Purpose |
+|------------|---------|
+| `list` | List segments |
+| `verify [--segment S]` | Verify segment integrity |
+| `migrate [--dry-run] [--checksums]` | Rewrite legacy segments as format v2 |
+| `retention ...` | Move old segments to the archive tier and delete expired ones |
+| `gc-blobs` | Delete media blobs no segment references |
+| `repair-indexes` | Finish or undo operations interrupted by a crash |
+| `backfill-trace-index` | Index segments the trace index does not cover yet |
+| `compact` | Merge small segments |
+| `delete-project <PROJECT> [--dry-run]` | Delete all data of a project |
+
+### lmstore admin
+
+`status`, `list-workers`, `stats`, `config`, `drain-worker`, `ready`,
+`scale-status` and `recommend`, each against `--server` (default
+`http://localhost:8080`).

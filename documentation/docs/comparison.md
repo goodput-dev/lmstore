@@ -463,9 +463,8 @@ Query translation guide:
 
 ### From Datadog/Honeycomb
 
-1. **Configure OTLP export** (OTLP/gRPC on port 4317; OTLP/HTTP on 4318 is not implemented yet) to send traces to LMStore alongside your existing platform
+1. **Configure OTLP export** (OTLP/gRPC on port 4317 or OTLP/HTTP on 4318) to send traces to LMStore alongside your existing platform
 2. **Use LMQL for deep analysis** while keeping existing platform for dashboards
-3. **Optionally migrate** dashboards to Grafana with LMQL as data source
 
 ## Performance Benchmarks
 

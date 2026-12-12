@@ -24,7 +24,16 @@
 - **Object-Storage Native** — S3/MinIO as source of truth with tiered hot/warm/cold storage
 - **Sub-Second Visibility** — Hot WAL architecture for querying recently ingested data
 - **Distributed Scaling** — Independent horizontal scaling of ingest and query nodes
-- **OpenTelemetry Compatible** — Native OTLP ingestion over gRPC (port 4317); OTLP/HTTP (4318) is not implemented yet
+- **OpenTelemetry Compatible** — OTLP traces, logs and metrics over gRPC (port 4317) and OTLP/HTTP (port 4318), with project-scoped ingest keys
+
+## Around the Store
+
+- **[Web UI](guides/web-ui.md)** — Sign in, browse traces as a waterfall, follow coding-agent sessions, run LMQL, see tokens and spend
+- **[Accounts, projects and keys](api/accounts.md)** — Users, organizations, roles, project ingest and API keys, quotas
+- **[Langfuse and LangSmith SDKs](api/sdk-compat.md)** — Send traces from those SDKs by changing only the host and key
+- **[Coding agents](guides/coding-agents.md)** — Claude Code, Codex, Gemini CLI, Copilot and Cline telemetry
+- **[VS Code extension](guides/vscode.md)** — Traces and agent sessions in the editor
+- **[Scoring spans](guides/scorers.md)** — Rhai scorers over a query's spans with `lmstore eval`
 
 ## Quick Example
 

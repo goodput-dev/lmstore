@@ -21,7 +21,7 @@ The API key is kept in VS Code's secret storage.
 - **GitHub Copilot:** writes the user settings `github.copilot.chat.otel.enabled`, `exporterType` (`otlp-http`) and `otlpEndpoint`. Reload the window afterwards.
 - **Cline:** Cline reads its OpenTelemetry settings only from the environment VS Code starts with, so the command copies `CLINE_OTEL_*` variables to the clipboard and opens them in an editor. Add them to your shell profile and start VS Code from that shell (`code .`).
 
-Neither agent can send custom headers from these settings, so the endpoint carries the ingest key in its path (`http://host:4318/k/<key>`), which LMStore accepts. Use a key dedicated to this purpose. Prompt and response content is not exported unless you turn on `github.copilot.chat.otel.captureContent`.
+Neither agent can send custom headers from these settings, so the endpoint carries the ingest key in its path (`http://host:4318/k/<key>`), which LMStore accepts for project ingest keys only (admin and API keys get `403` there). Use an ingest key dedicated to this purpose. Prompt and response content is not exported unless you turn on `github.copilot.chat.otel.captureContent`.
 
 ## Settings
 

@@ -61,6 +61,14 @@ nav:
     - Installation: getting-started/installation.md
     - Quickstart: getting-started/quickstart.md
     - Configuration: getting-started/configuration.md
+  - Using LMStore:
+    - Web UI: guides/web-ui.md
+    - Accounts, Projects and Keys: api/accounts.md
+    - Ingest (OTLP): api/otlp-ingest.md
+    - Langfuse and LangSmith SDKs: api/sdk-compat.md
+    - Coding Agents: guides/coding-agents.md
+    - VS Code Extension: guides/vscode.md
+    - Scoring Spans: guides/scorers.md
   - Why LMQL?: comparison.md
   - Use Cases:
     - Overview: use-cases/index.md
@@ -84,15 +92,11 @@ nav:
     - Query Engine: architecture/query-engine.md
   - API Reference:
     - REST API: api/rest-api.md
-    - OTLP Ingest: api/otlp-ingest.md
-    - Accounts and Keys: api/accounts.md
-    - Langfuse and LangSmith SDKs: api/sdk-compat.md
     - CLI: api/cli.md
   - Guides:
     - Filtering Spans: guides/filtering-spans.md
     - Trace Analysis: guides/trace-analysis.md
     - Aggregations: guides/aggregations.md
-    - Scoring Spans: guides/scorers.md
   - Operations:
     - Overview: operations/index.md
     - Deployment: operations/deployment.md

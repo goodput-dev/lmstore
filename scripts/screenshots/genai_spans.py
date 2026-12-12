@@ -6,7 +6,7 @@ calls carrying gen_ai.request.model and token usage, and `execute_tool` spans,
 some of which fail. The data is seeded, so every run sends the same shapes.
 
   uv run --with opentelemetry-sdk --with opentelemetry-exporter-otlp-proto-grpc \
-      scripts/screenshots/genai_spans.py --endpoint localhost:4317 --traces 40
+      scripts/screenshots/genai_spans.py --endpoint localhost:4317 --key lms_ingest_... --traces 40
 """
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ TOOLS = ["search_docs", "lookup_order", "refund_order"]
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--endpoint", default="localhost:4317")
+    ap.add_argument("--key", default="", help="ingest or API key (sent as Authorization: Bearer)")
     ap.add_argument("--traces", type=int, default=40)
     ap.add_argument("--seed", type=int, default=7)
     args = ap.parse_args()
@@ -36,7 +37,8 @@ def main() -> None:
     provider = TracerProvider(
         resource=Resource.create({"service.name": "support-agent", "service.namespace": "support"})
     )
-    exporter = OTLPSpanExporter(endpoint=args.endpoint, insecure=True)
+    headers = {"authorization": f"Bearer {args.key}"} if args.key else None
+    exporter = OTLPSpanExporter(endpoint=args.endpoint, insecure=True, headers=headers)
     provider.add_span_processor(BatchSpanProcessor(exporter))
     tracer = provider.get_tracer("genai-demo")
 

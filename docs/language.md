@@ -23,6 +23,9 @@ LMQL operates on OpenTelemetry-aligned entities:
 
 - Span: name, context IDs, parent, kind, timestamps, attributes, status, resource.
 - Trace: the set of spans that share a `trace_id`.
+- Event: one OTLP log record (`from events()`), such as a coding agent's
+  `claude_code.api_request`.
+- Metric point: one OTLP metric data point (`from metrics()`).
 
 ## 3. Stream types
 
@@ -34,6 +37,7 @@ LMQL operates on OpenTelemetry-aligned entities:
 
 - `from spans(...)` gives a `SpanStream`
 - `from traces(...)` gives a `TraceStream`
+- `from events(...)` and `from metrics(...)` give a `TableStream` of records
 - `toTraces` turns a `SpanStream` into a `TraceStream`
 - `summarize ... by ...` gives a `TableStream`
 
@@ -46,7 +50,7 @@ example `having` on a `TableStream`.
 query        = { let_binding } , [ mode ] , source , { "|" , stage } ;
 let_binding  = "let" , ident , "=" , ( span_match | expr ) , ";" ;
 mode         = "batch" | "streaming" ;
-source       = "from" , ( "spans" | "traces" ) , [ "(" , [ "project" , "=" , string ] , ")" ] ;
+source       = "from" , ( "spans" | "traces" | "events" | "metrics" ) , [ "(" , [ "project" , "=" , string ] , ")" ] ;
 stage        = where | select | summarize | to_traces | match | window | having | sort | limit | anomaly ;
 where        = "where" , expr ;
 select       = "select" , [ "distinct" ] , ( "*" | projection , { "," , projection } ) ;
@@ -242,15 +246,38 @@ curl -X POST localhost:8080/query/explain -H "Authorization: Bearer $KEY" \
 The plan shows the shape of each stage and the predicates pushed into the
 segment scan (`pushdown=[...]`), including the time range.
 
-## 11. Known limitations
+## 11. Events and metrics
+
+OTLP logs are stored as events and OTLP metrics as metric points, in the same
+project as spans. Their fields are `event.`- and `metric.`-prefixed
+(`event.name`, `event.time`, `event.attributes.<key>`, `metric.name`,
+`metric.value`, `metric.attributes.<key>`, ...); the full list is in
+[OTLP ingest](../documentation/docs/api/otlp-ingest.md#event-and-metric-fields).
+
+```lmql
+from events(project = "claude-code")
+| where event.name = "claude_code.api_request" and event.time > ago(7d)
+| summarize calls = count(), cost = sum(event.attributes.cost_usd)
+  by event.attributes.model
+```
+
+```lmql
+from metrics()
+| where metric.name = "claude_code.token.usage"
+| summarize tokens = sum(metric.value) by metric.attributes.type
+```
+
+## 12. Known limitations
 
 - `sort` and `where` after `summarize` or `select` do not take effect yet;
   sort spans before projecting them.
 - `summarize` directly after `match` returns zero rows; use `select` with the
   bound spans.
-- OTLP/HTTP ingest (port 4318) is not implemented; send OTLP over gRPC.
+- `events()` and `metrics()` support `where`, `select`, `sort`,
+  `summarize ... by` and `limit`; trace operators (`toTraces`, `match`) apply
+  to spans only.
 
-## 12. Errors
+## 13. Errors
 
 Parse errors give the line and column of the first unexpected token, for
 example `parse error at line 1, column 32: expected end of query, found contains`.
