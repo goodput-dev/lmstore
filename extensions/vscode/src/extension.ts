@@ -172,7 +172,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Lmstor
         const ingestKey =
           options?.ingestKey ??
           (await vscode.window.showInputBox({
-            prompt: `Ingest key the agents send with (to ${base}). Empty if the server runs without auth.`,
+            prompt: `Project ingest key the agents send with (to ${base}); API and admin keys are rejected in URLs. Empty if the server runs without auth.`,
             placeHolder: 'lms_ingest_…',
             password: true,
             ignoreFocusOut: true,

@@ -116,8 +116,13 @@ http://localhost:4318/k/<key>/v1/metrics
 ```
 
 so the OTLP endpoint to configure is `http://localhost:4318/k/<key>`. The key
-in the path replaces any `Authorization` header and is checked exactly like a
-header key.
+in the path replaces any `Authorization` header.
+
+Only **project ingest keys** are accepted in the path: keys from
+`auth.ingest_keys` (`--ingest-key PROJECT=KEY`) and stored `lms_ingest_` keys
+created in the web UI or the accounts API. Admin keys (`auth.api_keys`,
+`--api-key`) and API keys (`lms_key_`, any role) get `403` with a
+`PERMISSION_DENIED` status here, even though they can ingest from a header.
 
 !!! warning "The key is part of the URL"
     URLs end up in places headers do not: the client's settings files,
@@ -125,9 +130,9 @@ header key.
     Without TLS the key also crosses the network in clear text (as a header
     key would).
 
-    - Use a **project ingest key** created for that one client, never an API
-      key or a `--api-key` admin key: the route accepts any key, and an admin
-      key in a URL can write to every project.
+    - Use a **project ingest key** created for that one client. The route
+      rejects admin and API keys (`403`), so a leaked URL can at most write
+      to that one project.
     - Revoke the key when the client no longer needs it.
     - Prefer headers wherever the client supports them.
     - Serve the endpoint over TLS (`[tls]`) when it leaves the machine.

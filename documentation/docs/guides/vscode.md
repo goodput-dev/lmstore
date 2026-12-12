@@ -56,8 +56,9 @@ The key is kept in VS Code's secret storage, not in settings.
 
 Neither agent can send custom headers from these settings, so the endpoint
 carries the ingest key in its path (`http://host:4318/k/<key>`). The key then
-sits in your settings file and in request URLs: use a key dedicated to this
-editor and revoke it when you stop using it. See
+sits in your settings file and in request URLs, so this endpoint accepts only
+project ingest keys (admin and API keys get `403`): use an ingest key dedicated
+to this editor and revoke it when you stop using it. See
 [key-in-path endpoint](../api/otlp-ingest.md#key-in-path-endpoint).
 
 For Claude Code, Codex and Gemini CLI, set their exporters as described in

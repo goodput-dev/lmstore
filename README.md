@@ -95,7 +95,7 @@ More: [sign-in](docs/assets/ui-login.png), [traces](docs/assets/ui-traces.png), 
 
 Traces become rows of `from spans()`, OTLP logs of `from events()`, OTLP metrics of `from metrics()`. With authentication on (the default), every export needs a key (`Authorization: Bearer`, `x-lmstore-key` or `x-api-key`). A project **ingest key** always writes into its own project.
 
-Clients that take only a URL and cannot send headers can put the key in the path: `http://host:4318/k/<key>/v1/traces` (and `/v1/logs`, `/v1/metrics`). The key then shows up in settings files and in proxy logs, so give each such client its own ingest key, never an API key ([details](documentation/docs/api/otlp-ingest.md#key-in-path-endpoint)).
+Clients that take only a URL and cannot send headers can put the key in the path: `http://host:4318/k/<key>/v1/traces` (and `/v1/logs`, `/v1/metrics`). The key then shows up in settings files and in proxy logs, so the route accepts only project ingest keys (admin and API keys get `403`); give each such client its own ingest key ([details](documentation/docs/api/otlp-ingest.md#key-in-path-endpoint)).
 
 ## Coding agents
 

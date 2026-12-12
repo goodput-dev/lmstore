@@ -124,7 +124,8 @@ or the matching `GEMINI_TELEMETRY_ENABLED`, `GEMINI_TELEMETRY_OTLP_ENDPOINT`,
 ## GitHub Copilot
 
 **VS Code (Copilot Chat).** Its settings take an endpoint URL but no headers,
-so the key goes in the path:
+so the key goes in the path (a project ingest key: the path endpoint rejects
+admin and API keys with `403`):
 
 ```json
 {
