@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
+mod eval_cmd;
 mod storage_cmd;
 
 #[derive(Parser)]
@@ -62,6 +63,13 @@ enum Commands {
         #[arg(long, default_value = "100")]
         max_rows: usize,
     },
+
+    /// Score spans with Rhai scorers (built-in or your own)
+    ///
+    /// Runs every scorer over the spans of a query and prints the scores
+    /// and a summary per scorer. With --emit, sends them back to LMStore as
+    /// `lmstore.score` events linked to their spans.
+    Eval(eval_cmd::EvalArgs),
 
     /// Storage operations
     ///
@@ -1810,6 +1818,8 @@ async fn main() -> anyhow::Result<()> {
                 execute_query(&data_dir, &query, format, max_rows).await?;
             }
         }
+
+        Commands::Eval(args) => eval_cmd::run(args).await?,
 
         Commands::Storage { command, remote } => {
             let target = |data_dir: Option<PathBuf>| storage_cmd::Target {
