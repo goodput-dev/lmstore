@@ -120,12 +120,39 @@ Every ```lmql block in this README, [`docs/language.md`](docs/language.md) and `
   <img src="docs/assets/explain.png" alt="Terminal: curl POST /query/explain for a query filtering the last hour and gen_ai.request.model = gpt-4o, piped to jq; the plan shows Aggregate over Filter over SpanScan with project=support, a time_range and pushdown of start_time and request_model in (gpt-4o)" width="860">
 </p>
 
+## Web UI
+
+`lmstore server` can serve a web UI at `/ui/`: sign in, pick a project, browse traces as a waterfall, follow coding-agent sessions step by step, run LMQL in a console and see tokens and spend by model. It talks to the same `/query` API as the CLI and only reads the projects your account can see.
+
+<p align="center">
+  <img src="docs/assets/ui-trace.png" alt="LMStore web UI, trace view: stat tiles for duration, span count, tokens and errors above a waterfall of an invoke_agent span with two chat gpt-4o-mini calls and two tool calls, one of them failed and shown in red; a side panel shows the selected span's model, tokens and attributes" width="860">
+</p>
+
+<p align="center">
+  <img src="docs/assets/ui-session.png" alt="LMStore web UI, session view: a coding-agent session with tiles for duration, 13 model calls, 13 tool decisions with one rejected, and tokens and cost, above a step table of user prompts, API requests with model, tokens, duration and cost, and tool decisions such as Read accept and Bash accept" width="430">
+  <img src="docs/assets/ui-spend.png" alt="LMStore web UI, spend view: tiles for model calls, input and output tokens and reported cost, bar lists of tokens by model and cost by model, and a table by model and source" width="430">
+</p>
+
+More: [traces](docs/assets/ui-traces.png), [LMQL console](docs/assets/ui-query.png), [projects and keys](docs/assets/ui-projects.png).
+
+The UI is a Vue app in [`ui/`](ui/), embedded into the binary with the `ui` feature:
+
+```bash
+npm --prefix ui ci && npm --prefix ui run build
+cargo build --release -p lmql-cli --features ui
+LMQL_AUTH_ADMIN_EMAIL=you@example.com LMQL_AUTH_ADMIN_PASSWORD='choose-a-password' \
+  ./target/release/lmstore server      # then open http://localhost:8080/ui/
+```
+
+Without the feature, `/ui/` explains how to build it. Accounts, projects and keys are described in [Accounts and keys](documentation/docs/api/accounts.md).
+
 ## Features
 
 | Area | What exists today |
 |---|---|
 | **Ingest** | OTLP gRPC (`:4317`) with a write-ahead log; project from `service.namespace`, `lmql.project` or `service.name` (or the `x-lmql-project` header) |
 | **Query language** | `where`, `select`, `summarize ... by` (`count`, `count(distinct)`, `sum`, `avg`, `min`, `max`, `p50`/`p90`/`p95`/`p99`), `sort`, `limit`, `toTraces`, `match` with `->`/`within`, `not`, `parent_of`/`child_of`/`ancestor_of`/`descendant_of`, `let` + `exists`, `window tumble/hop`, `diff ... vs ...`, regex (`matches`) and full-text (`match`); SQL `SELECT` is also accepted |
+| **Web UI** | Traces and waterfall, coding-agent sessions, LMQL console, tokens and spend, projects and keys (`--features ui`) |
 | **Query surfaces** | HTTP `POST /query` and `/query/explain` with API-key auth; `lmstore query` with `--explain`, `--profile`, `--estimate` and table, JSON or CSV output |
 | **Storage** | Vortex columnar segments with per-range checksums, scan pushdown (time, project, name, service, status, kind, GenAI model and token columns, attributes), local disk or S3-compatible object storage, hot/archive tiers and retention |
 | **Indexes** | Trace index, time buckets, numeric range and full-text (Tantivy) indexes |
@@ -137,7 +164,6 @@ Every ```lmql block in this README, [`docs/language.md`](docs/language.md) and `
 - Telemetry from coding agents (Claude Code, Codex, Gemini CLI, Copilot, …): one-command connection, OTLP logs and metrics, one schema across harnesses ([design](docs/design/coding-harness-telemetry.md))
 - OTLP over HTTP (port 4318)
 - Evals, datasets and experiments on top of stored traces: scores attached to traces, datasets built from queries, and experiment comparisons
-- A web UI for browsing traces and running LMQL
 - `sort` and `where` over aggregated rows, and null-safe comparisons on missing attributes ([known limitations](docs/language.md#11-known-limitations))
 
 Longer notes: [docs/roadmap.md](docs/roadmap.md).
@@ -174,7 +200,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-`scripts/screenshots/run.sh` regenerates the images in `docs/assets/` from a real server, real OTLP spans and real queries (it needs `uv`, `jq` and a headless Chromium).
+`scripts/screenshots/run.sh` regenerates the images in `docs/assets/` from a real server, real OTLP spans and real queries (it needs `uv`, `jq` and a headless Chromium). `scripts/screenshots/ui_shots.py` captures the web UI from a running server; `agent_events.py` sends sample coding-agent sessions for it.
+
+The web UI has its own checks:
+
+```bash
+cd ui && npm ci && npm run typecheck && npm test && npm run build
+```
 
 ## Contributing, security, licence
 

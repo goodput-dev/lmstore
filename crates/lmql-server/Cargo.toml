@@ -8,7 +8,12 @@ description = "LMStore server (HTTP/gRPC API)"
 repository.workspace = true
 homepage.workspace = true
 
+[features]
+# Serve the web UI (ui/dist, built with `npm --prefix ui run build`) at /ui/
+ui = ["dep:rust-embed"]
+
 [dependencies]
+rust-embed = { workspace = true, optional = true }
 lmql-core = { workspace = true }
 lmql-auth = { workspace = true }
 lmql-storage = { workspace = true }

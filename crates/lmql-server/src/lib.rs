@@ -426,6 +426,7 @@ async fn start_otlp_receiver(
     if !auth.is_enabled() {
         warn!("OTLP ingest authentication is disabled: any client can write to any project");
     }
+    auth.warn_if_unusable();
     let interceptor = auth.grpc_interceptor();
 
     // Build gRPC server with optional TLS
