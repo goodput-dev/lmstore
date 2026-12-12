@@ -24,7 +24,8 @@ first start the administrator gets an organization and a project, both named
 ways to create users.
 
 A binary built without the feature answers `/ui/` with a page that explains
-how to build it. The Docker image is built without it.
+how to build it. The release binaries and the Docker image
+(`ghcr.io/goodput-dev/lmstore`) are built with it.
 
 ## Pages
 
