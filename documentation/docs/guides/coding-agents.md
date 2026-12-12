@@ -1,107 +1,96 @@
 # Coding-agent telemetry
 
-Most coding agents already export OpenTelemetry. Point them at LMStore's
-OTLP/HTTP port (4318) with a project **ingest key**, and their events, metrics
-and traces land in that project:
+Coding agents already export OpenTelemetry. LMStore ingests each agent's own
+OTLP (events, metrics and traces), maps it onto one schema with
+[harness profiles](harness-profiles.md), and shows the result on the
+**Sessions** and **Spend** pages of the web UI and in the VS Code extension.
+No plugin or hook runs inside the agent.
 
-- OTLP **logs** become rows of `from events()`: prompts, API requests with
-  model, tokens and cost, tool decisions.
-- OTLP **metrics** become rows of `from metrics()`: token and cost counters,
-  lines of code, sessions.
-- OTLP **traces** become rows of `from spans()`, as for any other application.
+## Connect an agent in one command
 
-The web UI's **Sessions** and **Spend** pages, and the VS Code extension's
-**Agent sessions** view, read these events.
-
-Create an ingest key first: in the web UI under **Projects & keys** (type
-"Ingest key"), with `POST /api/projects/{project}/keys`
-(`{"name": "claude-code", "kind": "ingest"}`), or on the command line with
-`lmstore server --ingest-key claude-code=<key>`. See
+Create a project **ingest key** first: in the web UI under **Projects &
+keys** (type "Ingest key"), with `POST /api/projects/{project}/keys`
+(`{"name": "agents", "kind": "ingest"}`), or with
+`lmstore server --ingest-key agents=<key>`. See
 [Accounts, projects and keys](../api/accounts.md).
 
-The examples below use `http://localhost:4318` and `lms_ingest_...`; replace
-them with your server's address and your key.
-
-## What works today
-
-| Harness | Signals | Status |
-|---|---|---|
-| **Claude Code** (and the Agent SDK) | logs, metrics | Works. Tested against payloads recorded from Claude Code 2.1. Sessions and Spend show its sessions, tokens, cost and tool decisions. |
-| **GitHub Copilot** in VS Code | traces (GenAI semantic conventions), metrics | Works through the key-in-path endpoint; the [VS Code extension](vscode.md) writes the settings. Its runs are spans: they appear under **Traces**, and under **Sessions** when the spans carry `gen_ai.conversation.id`. |
-| **Cline** | logs, metrics | Stored through the key-in-path endpoint; the VS Code extension produces the environment variables. |
-| **Codex CLI** | logs, metrics, traces | Stored and queryable with their own attribute names. Sessions are grouped by `conversation.id`; tokens and cost are not yet mapped, so Sessions and Spend show them empty. |
-| **Gemini CLI** | logs, metrics, traces | Stored and queryable with their own attribute names. Sessions are grouped by `session.id`; tokens are not yet mapped. |
-| **GitHub Copilot CLI** | traces, metrics | Stored (OTLP/HTTP JSON is accepted); appears under **Traces**. Not tested against a recorded export. |
-
-"Not yet mapped" means the data is there under the harness's own names (for
-example `event.attributes.input_token_count`) and you can query it with LMQL,
-but the canonical columns (`event.model`, `event.tokens_in`,
-`event.cost_usd`, `event.session_id`, ...) are still empty. Filling them per
-harness is the job of *harness profiles*, which are designed but not built.
-
-Not built yet (see the [design](https://github.com/goodput-dev/lmstore/blob/main/docs/design/coding-harness-telemetry.md)):
-
-- harness profiles that fill the canonical columns for every harness;
-- `lmstore connect <harness>`, one command that writes each harness's config;
-- deduplication and session stitching;
-- Cursor and Kiro (enterprise, pushed from the vendor's servers), Continue,
-  Aider, importers for local session files, and capture through the ultrallm
-  proxy.
-
-## Claude Code
-
-Claude Code exports events as OTLP logs and usage as OTLP metrics. Set these
-in the shell that starts `claude`, or in the `env` block of
-`~/.claude/settings.json`:
+Then:
 
 ```bash
-export CLAUDE_CODE_ENABLE_TELEMETRY=1
-export OTEL_LOGS_EXPORTER=otlp
-export OTEL_METRICS_EXPORTER=otlp
-export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer lms_ingest_..."
-claude
+lmstore connect claude-code --endpoint http://localhost:4318 --key lms_ingest_...          # print
+lmstore connect claude-code --endpoint http://localhost:4318 --key lms_ingest_... --write  # apply
 ```
 
-Logs are exported every 5 seconds and metrics every 60 seconds. Prompt text is
-redacted unless you set `OTEL_LOG_USER_PROMPTS=1`. The Agent SDK runs the same
-binary: pass the same variables through its `env` option.
+Without `--write`, `connect` prints exactly what it would change. With
+`--write` it merges the settings into the agent's own config file, keeping
+every other setting and a `.bak` copy of the old file, or writes an
+environment file (mode 0600) for agents configured through the environment.
+Restart the agent afterwards.
 
-```lmql
-from events()
-| where event.name = "claude_code.api_request"
-| summarize calls = count(), cost = sum(event.attributes.cost_usd),
-    input_tokens = sum(event.attributes.input_tokens)
-  by event.attributes.model
+Prompt and response content stays **off** unless you pass
+`--content prompts` or `--content full`. Gemini CLI and Qwen Code log prompts
+by default; `connect` turns that off explicitly.
+
+## Supported agents
+
+| Agent | `connect` writes | Signals | What you get |
+|---|---|---|---|
+| **Claude Code** | `env` in `~/.claude/settings.json` (`--scope managed` prints an admin-managed file) | events, metrics; traces with `--traces` (beta) | sessions, turns, model calls with tokens and estimated cost, tool decisions, lines of code, commits |
+| **Claude Agent SDK** | prints the `env` option for Python and TypeScript | as Claude Code | as Claude Code, with surface `sdk-py` / `sdk-ts` |
+| **Codex CLI** | `[otel]` in `~/.codex/config.toml` | events, metrics; traces with `--traces` | sessions, tokens (incl. cached and reasoning), estimated cost per turn, tool decisions |
+| **Gemini CLI** | `telemetry` in `~/.gemini/settings.json` | events, metrics, traces | sessions, turns, tokens (incl. cached and thoughts), tool decisions; no cost (Gemini CLI reports none) |
+| **Qwen Code** | `telemetry` in `~/.qwen/settings.json`, headers in an env file | events, metrics, traces | as Gemini CLI |
+| **GitHub Copilot CLI** | env file | traces, metrics | sessions, model calls with tokens; Copilot's cost is a billing multiplier and is kept as `agent.cost.multiplier`, not dollars. **Needs an `https://` endpoint**: Copilot CLI silently drops `http://` ones. |
+| **GitHub Copilot in VS Code** | VS Code user settings (key in the URL path) | traces, events, metrics | sessions, model calls with tokens, tool calls |
+| **OpenCode** | env file | traces, logs | sessions, model calls with tokens and estimated cost |
+| **Goose** | env file | traces | sessions, model calls with tokens, tool calls |
+| **Cline** | env file (`CLINE_OTEL_*`) | events, metrics | tasks as sessions, tokens and estimated cost, tool approvals, accepted/rejected output |
+| **Cursor** (enterprise) | prints the dashboard steps | events, metrics, pushed from Cursor's servers | sessions, model calls with tokens; repeats are dropped on `cursor.event.id` |
+| **Kiro** (enterprise) | prints the AWS secret to create | events, daily metrics, pushed from AWS | sessions, model calls, tool calls; usage in credits |
+
+Each profile is tested against golden OTLP payloads shaped from the agent's
+documented format; Claude Code's are also recorded from a real session. See
+[harness profiles](harness-profiles.md) for exactly which fields map where.
+
+Cursor and Kiro push from the vendor's cloud, so LMStore's OTLP/HTTP port
+must be reachable from the internet over HTTPS (behind your ingress or a TLS
+proxy).
+
+## Per agent
+
+The settings `connect` writes, for reference or for configuring by hand.
+Replace `http://localhost:4318` and `lms_ingest_...` with your server and key.
+
+### Claude Code
+
+```json
+{
+  "env": {
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+    "OTEL_LOGS_EXPORTER": "otlp",
+    "OTEL_METRICS_EXPORTER": "otlp",
+    "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "http://localhost:4318",
+    "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer lms_ingest_..."
+  }
+}
 ```
 
-```lmql
-from metrics()
-| where metric.name = "claude_code.token.usage"
-| summarize tokens = sum(metric.value) by metric.attributes.type
-```
+A repository's `.claude/settings.json` cannot set exporters, so this goes in
+`~/.claude/settings.json` or in managed settings. The **Agent SDK** runs the
+same binary: pass the same variables through `ClaudeAgentOptions(env=...)`
+(Python) or `options.env` (TypeScript, spreading `process.env` first).
 
-## Codex CLI
-
-In `~/.codex/config.toml` (the OTLP/HTTP endpoint is the full signal path):
+### Codex CLI
 
 ```toml
 [otel]
+exporter = { otlp-http = { endpoint = "http://localhost:4318/v1/logs", protocol = "binary", headers = { Authorization = "Bearer lms_ingest_..." } } }
+metrics_exporter = { otlp-http = { endpoint = "http://localhost:4318/v1/metrics", protocol = "binary", headers = { Authorization = "Bearer lms_ingest_..." } } }
 log_user_prompt = false
-exporter = { otlp-http = {
-  endpoint = "http://localhost:4318/v1/logs",
-  protocol = "binary",
-  headers = { "Authorization" = "Bearer lms_ingest_..." }
-}}
 ```
 
-Codex's events are named `codex.*` (`codex.api_request`, `codex.sse_event`,
-`codex.tool_decision`, ...); token counts arrive on `codex.sse_event`.
-
-## Gemini CLI
-
-In `~/.gemini/settings.json`:
+### Gemini CLI and Qwen Code
 
 ```json
 {
@@ -110,22 +99,28 @@ In `~/.gemini/settings.json`:
     "target": "local",
     "otlpEndpoint": "http://localhost:4318",
     "otlpProtocol": "http",
-    "otlpHeaders": "Authorization=Bearer lms_ingest_...",
+    "otlpHeaders": { "Authorization": "Bearer lms_ingest_..." },
     "logPrompts": false
   }
 }
 ```
 
-or the matching `GEMINI_TELEMETRY_ENABLED`, `GEMINI_TELEMETRY_OTLP_ENDPOINT`,
-`GEMINI_TELEMETRY_OTLP_PROTOCOL`, `GEMINI_TELEMETRY_OTLP_HEADERS` and
-`GEMINI_TELEMETRY_LOG_PROMPTS` variables. Gemini CLI logs prompts by default;
-`logPrompts: false` turns that off.
+Qwen Code has no headers setting: `connect` puts
+`OTEL_EXPORTER_OTLP_HEADERS` in `~/.config/lmstore/connect/qwen-code.env`.
 
-## GitHub Copilot
+### GitHub Copilot
 
-**VS Code (Copilot Chat).** Its settings take an endpoint URL but no headers,
-so the key goes in the path (a project ingest key: the path endpoint rejects
-admin and API keys with `403`):
+Copilot CLI:
+
+```bash
+export COPILOT_OTEL_ENABLED=true
+export OTEL_EXPORTER_OTLP_ENDPOINT=https://lmstore.example.com:4318
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer lms_ingest_..."
+```
+
+Copilot Chat in VS Code takes a URL but no headers, so the key goes in the
+path (project ingest keys only; read the
+[security note on keys in URLs](../api/otlp-ingest.md#key-in-path-endpoint)):
 
 ```json
 {
@@ -137,59 +132,69 @@ admin and API keys with `403`):
 ```
 
 The [VS Code extension](vscode.md)'s **LMStore: Connect This Editor's Agents**
-writes exactly these settings. Read the
-[security note on keys in URLs](../api/otlp-ingest.md#key-in-path-endpoint)
-first.
+writes the same settings.
 
-**Copilot CLI:**
+### OpenCode, Goose, Cline
+
+Environment variables, which `connect` writes to
+`~/.config/lmstore/connect/<agent>.env`:
 
 ```bash
-export COPILOT_OTEL_ENABLED=true
+# OpenCode and Goose
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer lms_ingest_..."
-```
 
-Copilot's runs are spans (`invoke_agent` > `chat {model}` / `execute_tool`),
-so query them with `from spans()` and open them under **Traces** (and
-**Sessions**, grouped by `gen_ai.conversation.id`):
-
-```lmql
-from spans()
-| where span.attributes.gen_ai.operation.name = "chat"
-| summarize calls = count(), input_tokens = sum(span.attributes.gen_ai.usage.input_tokens)
-  by span.attributes.gen_ai.request.model
-```
-
-## Cline
-
-Cline reads its exporter settings only from the environment VS Code starts
-with, and cannot send headers, so use the key-in-path endpoint:
-
-```bash
+# Cline (start VS Code from a shell that has these)
 export CLINE_OTEL_TELEMETRY_ENABLED=true
 export CLINE_OTEL_LOGS_EXPORTER=otlp
 export CLINE_OTEL_METRICS_EXPORTER=otlp
 export CLINE_OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-export CLINE_OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318/k/lms_ingest_...
-code .
+export CLINE_OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+export CLINE_OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer lms_ingest_..."
 ```
 
-## Any other harness
+## Queries
 
-Any agent with a standard OpenTelemetry exporter can send to
-`http://localhost:4318` (OTLP/HTTP, protobuf or JSON) or `localhost:4317`
-(gRPC) with `Authorization: Bearer <ingest key>`. Find what it sent with:
+The canonical columns work the same for every agent:
 
 ```lmql
+// Spend and tokens by agent and model, last 7 days
 from events()
-| where event.time > ago(1h)
-| summarize n = count() by event.service_name, event.name
+| where event.time > ago(7d) and event.attributes.agent.event.kind = "llm_call"
+| summarize calls = count(), cost = sum(event.cost_usd),
+    input = sum(event.tokens_in), cache_read = sum(event.tokens_cache_read)
+  by event.harness, event.model
 ```
+
+```lmql
+// Tool decisions per tool
+from events()
+| where event.tool_decision is not null
+| summarize n = count(), rejected = sum(case when event.tool_decision = "reject" then 1 else 0 end)
+  by event.harness, event.tool_name
+```
+
+```lmql
+// Model calls of span-based agents (Copilot, OpenCode, Goose)
+from spans()
+| where span.attributes.agent.event.kind = "llm_call"
+| summarize calls = count(), input = sum(span.attributes.gen_ai.usage.input_tokens)
+  by span.attributes.agent.harness.name, span.attributes.gen_ai.request.model
+```
+
+## Not built yet
+
+- A stored `sessions()` source and synthetic spans for event-only agents
+  (the UI groups events by session instead).
+- Importers for local session files (Claude Code, Codex, Gemini history),
+  Continue, Aider, and pollers for vendor usage APIs.
+- Capture through the ultrallm proxy for agents without telemetry.
 
 ## Try it without an agent
 
-`scripts/screenshots/agent_events.py` sends seeded Claude Code-shaped sessions
-(prompts, API requests, tool decisions) over OTLP/HTTP JSON:
+`scripts/fixtures/harness_fixtures.py` holds a documented-format OTLP payload
+for every agent above; `scripts/screenshots/agent_events.py` sends seeded
+Claude Code-shaped sessions:
 
 ```bash
 python3 scripts/screenshots/agent_events.py --endpoint http://localhost:4318 \
