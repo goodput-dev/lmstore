@@ -38,6 +38,11 @@ pub enum IngestAuthError {
     Invalid,
     #[error("this key cannot ingest: use an ingest key or a member API key")]
     Forbidden,
+    #[error(
+        "only project ingest keys may be sent in the URL path: send admin and API keys \
+         in the Authorization header instead"
+    )]
+    PathKeyForbidden,
     #[error("{0}")]
     QuotaExceeded(String),
 }
@@ -47,7 +52,7 @@ impl IngestAuthError {
     pub fn http_status(&self) -> u16 {
         match self {
             IngestAuthError::Missing | IngestAuthError::Invalid => 401,
-            IngestAuthError::Forbidden => 403,
+            IngestAuthError::Forbidden | IngestAuthError::PathKeyForbidden => 403,
             IngestAuthError::QuotaExceeded(_) => 429,
         }
     }
@@ -58,7 +63,9 @@ impl IngestAuthError {
             IngestAuthError::Missing | IngestAuthError::Invalid => {
                 tonic::Status::unauthenticated(self.to_string())
             }
-            IngestAuthError::Forbidden => tonic::Status::permission_denied(self.to_string()),
+            IngestAuthError::Forbidden | IngestAuthError::PathKeyForbidden => {
+                tonic::Status::permission_denied(self.to_string())
+            }
             IngestAuthError::QuotaExceeded(_) => {
                 tonic::Status::resource_exhausted(self.to_string())
             }
@@ -227,6 +234,26 @@ impl IngestAuth {
         &self,
         get: impl Fn(&str) -> Option<&'a str>,
     ) -> Result<IngestContext, IngestAuthError> {
+        self.authenticate_inner(get, false)
+    }
+
+    /// Authenticate a request whose key came from the URL path
+    /// (`/k/{key}/v1/...`). URLs end up in client settings, proxy and access
+    /// logs, so only project ingest keys (configured `auth.ingest_keys` or
+    /// stored `lms_ingest_` keys) are accepted there: admin keys and API keys
+    /// are rejected with [`IngestAuthError::PathKeyForbidden`] (403).
+    pub fn authenticate_path_key<'a>(
+        &self,
+        get: impl Fn(&str) -> Option<&'a str>,
+    ) -> Result<IngestContext, IngestAuthError> {
+        self.authenticate_inner(get, true)
+    }
+
+    fn authenticate_inner<'a>(
+        &self,
+        get: impl Fn(&str) -> Option<&'a str>,
+        path_key: bool,
+    ) -> Result<IngestContext, IngestAuthError> {
         let header_project = get(PROJECT_HEADER)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -249,6 +276,9 @@ impl IngestAuth {
             });
         }
         if self.inner.admin_keys.contains(&hash) {
+            if path_key {
+                return Err(IngestAuthError::PathKeyForbidden);
+            }
             return Ok(IngestContext {
                 scope: IngestScope::Admin,
                 header_project,
@@ -257,6 +287,9 @@ impl IngestAuth {
         if let Some(store) = &self.inner.store {
             match store.lookup_key(key) {
                 Ok(Some((stored, project))) => {
+                    if path_key && stored.kind != lmql_auth::KeyKind::Ingest {
+                        return Err(IngestAuthError::PathKeyForbidden);
+                    }
                     if !stored.kind.can_ingest() {
                         return Err(IngestAuthError::Forbidden);
                     }
@@ -426,6 +459,48 @@ mod tests {
         assert!(matches!(err, IngestAuthError::QuotaExceeded(_)), "{err}");
         assert_eq!(err.http_status(), 429);
         assert_eq!(err.grpc_status().code(), tonic::Code::ResourceExhausted);
+    }
+
+    #[test]
+    fn path_keys_must_be_project_ingest_keys() {
+        use lmql_auth::{KeyKind, Role};
+        let store = Arc::new(AuthStore::temporary().unwrap());
+        let org = store.create_org("acme", "", None).unwrap();
+        let p = store.create_project(&org.id, "checkout", "").unwrap();
+        let (ingest, _) = store.create_key(&p.id, KeyKind::Ingest, "", None).unwrap();
+        let (member, _) = store
+            .create_key(&p.id, KeyKind::Api { role: Role::Member }, "", None)
+            .unwrap();
+        let (viewer, _) = store
+            .create_key(&p.id, KeyKind::Api { role: Role::Viewer }, "", None)
+            .unwrap();
+        let auth = IngestAuth::new(&config(true)).with_store(Some(store));
+        let path = |k: &str| {
+            let value = format!("Bearer {}", k);
+            auth.authenticate_path_key(|name| (name == "authorization").then_some(value.as_str()))
+                .map(|ctx| ctx.scope)
+        };
+        // Project ingest keys: configured and stored
+        assert_eq!(
+            path("lms_ingest_a"),
+            Ok(IngestScope::Project("team-a".into()))
+        );
+        assert_eq!(
+            path("lms_ingest_b"),
+            Ok(IngestScope::Project("team-b".into()))
+        );
+        assert_eq!(path(&ingest), Ok(IngestScope::Project("checkout".into())));
+        // Admin (config API) keys and stored API keys: 403, even though they
+        // could ingest from a header
+        for key in ["admin-key", member.as_str(), viewer.as_str()] {
+            let err = path(key).unwrap_err();
+            assert_eq!(err, IngestAuthError::PathKeyForbidden, "{key}");
+            assert_eq!(err.http_status(), 403);
+        }
+        assert!(auth_with(&auth, &[("authorization", "admin-key")]).is_ok());
+        assert!(auth_with(&auth, &[("authorization", &format!("Bearer {member}"))]).is_ok());
+        // Unknown keys are still 401
+        assert_eq!(path("nope"), Err(IngestAuthError::Invalid));
     }
 
     #[test]
