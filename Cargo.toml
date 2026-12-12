@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/lmql-core",
+    "crates/lmql-auth",
     "crates/lmql-storage",
     "crates/lmql-index",
     "crates/lmql-ingest",
@@ -69,6 +70,9 @@ once_cell = "1.19"
 thiserror = "1.0"
 anyhow = "1.0"
 
+# Password hashing
+argon2 = { version = "0.5", features = ["std"] }
+
 # Utilities
 uuid = { version = "1.7", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
@@ -101,6 +105,7 @@ criterion = { version = "0.5", features = ["async_tokio", "html_reports"] }
 
 # Internal crates
 lmql-core = { path = "crates/lmql-core" }
+lmql-auth = { path = "crates/lmql-auth" }
 lmql-storage = { path = "crates/lmql-storage" }
 lmql-index = { path = "crates/lmql-index" }
 lmql-ingest = { path = "crates/lmql-ingest" }

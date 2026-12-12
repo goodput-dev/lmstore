@@ -85,6 +85,7 @@ nav:
   - API Reference:
     - REST API: api/rest-api.md
     - OTLP Ingest: api/otlp-ingest.md
+    - Accounts and Keys: api/accounts.md
     - CLI: api/cli.md
   - Guides:
     - Filtering Spans: guides/filtering-spans.md

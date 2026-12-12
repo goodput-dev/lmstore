@@ -8,7 +8,90 @@ use std::sync::Arc;
 
 use crate::catalog::TableRegistry;
 
+/// The projects a query may read. Set per request by the server from the
+/// caller's API key or session; `None` in [`ExecutionContext`] means
+/// unrestricted (admin keys, local mode without auth).
+///
+/// Every span, trace, event and metric scan resolves its project against
+/// the scope: a source naming a project outside it fails with
+/// `PermissionDenied`, and a source naming none reads the default project.
+/// Scoped queries cannot read local files (`from csv(...)` etc.) or
+/// registered tables.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectScope {
+    allowed: std::collections::BTreeSet<String>,
+    default: Option<String>,
+}
+
+impl ProjectScope {
+    /// A scope over `allowed`, reading `default` when a source names no
+    /// project (the only allowed project if there is exactly one).
+    pub fn new(
+        allowed: impl IntoIterator<Item = String>,
+        default: Option<String>,
+    ) -> lmql_core::Result<Self> {
+        let allowed: std::collections::BTreeSet<String> = allowed.into_iter().collect();
+        if let Some(d) = &default {
+            if !allowed.contains(d) {
+                return Err(lmql_core::Error::PermissionDenied {
+                    reason: format!("no access to project {:?}", d),
+                });
+            }
+        }
+        let default = default.or_else(|| {
+            (allowed.len() == 1)
+                .then(|| allowed.iter().next().cloned())
+                .flatten()
+        });
+        Ok(Self { allowed, default })
+    }
+
+    /// A scope of exactly one project.
+    pub fn single(project: impl Into<String>) -> Self {
+        let project = project.into();
+        Self {
+            allowed: std::iter::once(project.clone()).collect(),
+            default: Some(project),
+        }
+    }
+
+    pub fn allows(&self, project: &str) -> bool {
+        self.allowed.contains(project)
+    }
+
+    pub fn allowed(&self) -> impl Iterator<Item = &str> {
+        self.allowed.iter().map(String::as_str)
+    }
+
+    pub fn default_project(&self) -> Option<&str> {
+        self.default.as_deref()
+    }
+
+    /// The project a source reads: `requested` if allowed, else the
+    /// default when nothing was requested.
+    pub fn resolve(&self, requested: Option<&str>) -> lmql_core::Result<String> {
+        match requested {
+            Some(p) if self.allows(p) => Ok(p.to_string()),
+            Some(p) => Err(lmql_core::Error::PermissionDenied {
+                reason: format!("no access to project {:?}", p),
+            }),
+            None => self
+                .default
+                .clone()
+                .ok_or_else(|| lmql_core::Error::PermissionDenied {
+                    reason: format!(
+                        "name a project: you can read {} projects ({}); use \
+                         from spans(project = \"...\") or pick a project",
+                        self.allowed.len(),
+                        self.allowed.iter().cloned().collect::<Vec<_>>().join(", ")
+                    ),
+                }),
+        }
+    }
+}
+
 /// Execution context providing access to storage and indexes
+#[derive(Clone)]
 pub struct ExecutionContext {
     /// Object storage for reading segments
     pub storage: Arc<dyn ObjectStorage>,
@@ -30,6 +113,8 @@ pub struct ExecutionContext {
     /// Ingest buffers of events and metrics, so that `events()` and
     /// `metrics()` see records not yet flushed (None: storage only)
     pub records: Option<Arc<RecordPipelines>>,
+    /// Projects this query may read (None: unrestricted)
+    pub project_scope: Option<ProjectScope>,
 }
 
 impl ExecutionContext {
@@ -45,7 +130,14 @@ impl ExecutionContext {
             scan_pushdown: true,
             include_archive: false,
             records: None,
+            project_scope: None,
         }
+    }
+
+    /// Restrict queries to the projects of `scope`.
+    pub fn with_project_scope(mut self, scope: Option<ProjectScope>) -> Self {
+        self.project_scope = scope;
+        self
     }
 
     /// Enable or disable scan pushdown.

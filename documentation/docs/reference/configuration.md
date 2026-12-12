@@ -70,6 +70,11 @@ segments go to the bucket while the WAL (`data_dir/wal`) and indexes
 | `api_keys` (plain or `sha256:<hex>`) | `LMQL_AUTH_API_KEYS` | - |
 | `ingest_keys` (project-scoped OTLP keys) | `LMQL_AUTH_INGEST_KEYS` | - |
 | `public_paths` | `LMQL_AUTH_PUBLIC_PATHS` | `/health,/metrics` |
+| `accounts` (users, orgs, projects, stored keys) | `LMQL_AUTH_ACCOUNTS` | `true` |
+| `admin_email` | `LMQL_AUTH_ADMIN_EMAIL` | - |
+| `admin_password` | `LMQL_AUTH_ADMIN_PASSWORD` | - |
+| `allow_signup` | `LMQL_AUTH_ALLOW_SIGNUP` | `false` |
+| `session_ttl_hours` | `LMQL_AUTH_SESSION_TTL_HOURS` | `168` |
 
 Authentication applies to the HTTP API and to both OTLP receivers.
 
@@ -79,6 +84,11 @@ Authentication applies to the HTTP API and to both OTLP receivers.
   commas. An ingest key can only write to its project and cannot query.
 - **API keys:** `api_keys` work for queries and as admin ingest keys, which
   may write to any project.
+
+- **Accounts:** users sign in with email and password. Organizations, projects and
+  stored keys (`lms_ingest_…`, `lms_key_…`) are managed in the UI or the accounts
+  API, and queries only read the caller's projects. See
+  [Accounts and Keys](../api/accounts.md).
 
 See [OTLP Ingestion](../api/otlp-ingest.md#authentication).
 

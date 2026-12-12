@@ -2,6 +2,7 @@
 
 use crate::drain::DrainManager;
 use crate::maintenance::MaintenanceService;
+use lmql_auth::AuthStore;
 use lmql_core::{Config, Error, NodeMode, StorageBackend};
 use lmql_index::{PartitionIndex, TimeBucket, TraceIndex};
 use lmql_ingest::{
@@ -118,6 +119,9 @@ pub struct ServerState {
     pub drain_manager: Arc<DrainManager>,
     /// Storage maintenance (schedule and admin operations)
     pub maintenance: Arc<MaintenanceService>,
+    /// Users, organizations, projects and stored keys (None when
+    /// `auth.accounts` is off)
+    pub auth_store: Option<Arc<AuthStore>>,
 }
 
 impl ServerState {
@@ -131,11 +135,49 @@ impl ServerState {
             "Initializing server state"
         );
 
-        match node_mode {
-            NodeMode::Full => Self::init_full_mode(config).await,
-            NodeMode::IngestOnly => Self::init_ingest_only_mode(config).await,
-            NodeMode::QueryOnly => Self::init_query_only_mode(config).await,
+        let mut state = match node_mode {
+            NodeMode::Full => Self::init_full_mode(config).await?,
+            NodeMode::IngestOnly => Self::init_ingest_only_mode(config).await?,
+            NodeMode::QueryOnly => Self::init_query_only_mode(config).await?,
+        };
+        state.auth_store = Self::open_auth_store(&state.config)?;
+        Ok(state)
+    }
+
+    /// Open the identity store in `<data_dir>/auth` and create the
+    /// configured administrator if missing.
+    fn open_auth_store(config: &Config) -> lmql_core::Result<Option<Arc<AuthStore>>> {
+        if !config.auth.accounts {
+            return Ok(None);
         }
+        let path = std::path::PathBuf::from(&config.storage.data_dir).join("auth");
+        let store = AuthStore::open(&path).map_err(|e| Error::Config(e.to_string()))?;
+        match (&config.auth.admin_email, &config.auth.admin_password) {
+            (Some(email), Some(password)) if !email.trim().is_empty() => {
+                let (user, created) = store
+                    .ensure_admin(email, password)
+                    .map_err(|e| Error::Config(format!("auth.admin_email: {}", e)))?;
+                if created {
+                    info!(email = %user.email, "Created administrator account");
+                }
+            }
+            (Some(email), None)
+                if !email.trim().is_empty()
+                    && store
+                        .user_by_email(email)
+                        .map_err(|e| Error::Config(e.to_string()))?
+                        .is_none() =>
+            {
+                return Err(Error::Config(
+                    "auth.admin_email is set but auth.admin_password is not \
+                     (set LMQL_AUTH_ADMIN_PASSWORD)"
+                        .into(),
+                ));
+            }
+            _ => {}
+        }
+        info!(path = %path.display(), users = store.user_count(), "Identity store opened");
+        Ok(Some(Arc::new(store)))
     }
 
     /// Initialize full mode (both ingest and query)
@@ -197,6 +239,7 @@ impl ServerState {
             executor: Some(executor),
             start_time: Instant::now(),
             drain_manager: Arc::new(DrainManager::new()),
+            auth_store: None,
         })
     }
 
@@ -261,6 +304,7 @@ impl ServerState {
             executor: None,
             start_time: Instant::now(),
             drain_manager: Arc::new(DrainManager::new()),
+            auth_store: None,
         })
     }
 
@@ -322,6 +366,7 @@ impl ServerState {
             executor: Some(executor),
             start_time: Instant::now(),
             drain_manager: Arc::new(DrainManager::new()),
+            auth_store: None,
         })
     }
 

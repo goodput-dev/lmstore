@@ -134,6 +134,18 @@ struct ServerArgs {
     /// development only)
     #[arg(long, conflicts_with_all = ["api_keys", "ingest_keys"])]
     no_auth: bool,
+
+    /// Create this server administrator on start if missing (with an
+    /// organization and project named "default"); the password comes from
+    /// LMQL_AUTH_ADMIN_PASSWORD. Sign in to the UI with it.
+    #[arg(long, value_name = "EMAIL")]
+    admin_email: Option<String>,
+
+    /// Let anyone create an account in the UI (each new user gets their own
+    /// organization). The first account of an empty server can always be
+    /// created.
+    #[arg(long)]
+    allow_signup: bool,
 }
 
 fn parse_ingest_key(spec: &str) -> Result<lmql_core::IngestKeyConfig, String> {
@@ -357,6 +369,12 @@ async fn run_server(args: ServerArgs) -> anyhow::Result<()> {
     }
     if args.no_auth {
         config.auth.enabled = false;
+    }
+    if let Some(email) = args.admin_email {
+        config.auth.admin_email = Some(email);
+    }
+    if args.allow_signup {
+        config.auth.allow_signup = true;
     }
 
     std::fs::create_dir_all(&config.storage.data_dir).map_err(|e| {
