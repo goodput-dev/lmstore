@@ -88,8 +88,8 @@ from spans(project = "default")
 Sign in, pick a project, and browse traces as a waterfall, follow coding-agent sessions step by step, run LMQL in a console, see tokens and spend by model, and manage projects, keys and members. The UI uses the same `/query` API as the CLI.
 
 <p align="center">
-  <img src="docs/assets/ui-session.png" alt="LMStore web UI, session view: a Claude Code session with tiles for duration, model calls, tool decisions with rejections, and tokens and cost, above a step table of user prompts, API requests with model, tokens, duration and cost, and tool decisions" width="430">
-  <img src="docs/assets/ui-spend.png" alt="LMStore web UI, spend view: tiles for model calls, input and output tokens and reported cost, bar lists of tokens by model and cost by model, and a table by model and source" width="430">
+  <img src="docs/assets/ui-session.png" alt="LMStore web UI, session view: a Codex CLI session with tiles for duration, model calls, tool calls with one rejection, and tokens and cost, above a step table of the user prompt, the API request, the model call with tokens, tool decisions (shell accepted, apply_patch rejected), a tool result and the turn cost" width="430">
+  <img src="docs/assets/ui-spend.png" alt="LMStore web UI, spend view: tiles for model calls, input and output tokens and reported cost, then bar lists of cost by agent (Cline, Cursor, Codex, Claude Code) and tokens by agent (Copilot, Gemini CLI, Codex, Qwen Code, OpenCode, Cursor, Goose, Cline and LLM apps), and tokens and cost by model" width="430">
 </p>
 
 More: [sign-in](docs/assets/ui-login.png), [traces](docs/assets/ui-traces.png), [sessions](docs/assets/ui-sessions.png), [LMQL console](docs/assets/ui-query.png), [projects and keys](docs/assets/ui-projects.png). Without `--features ui`, `/ui/` explains how to build it. Guide: [Web UI](documentation/docs/guides/web-ui.md).

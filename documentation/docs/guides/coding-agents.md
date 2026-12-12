@@ -193,8 +193,16 @@ from spans()
 ## Try it without an agent
 
 `scripts/fixtures/harness_fixtures.py` holds a documented-format OTLP payload
-for every agent above; `scripts/screenshots/agent_events.py` sends seeded
-Claude Code-shaped sessions:
+for every agent above. `scripts/fixtures/replay.py` sends them all to a
+running server with timestamps moved to now, giving one session per agent on
+the Sessions and Spend pages:
+
+```bash
+python3 scripts/fixtures/replay.py --endpoint http://localhost:4318 --key lms_ingest_...
+```
+
+`scripts/screenshots/agent_events.py` sends seeded Claude Code-shaped
+sessions:
 
 ```bash
 python3 scripts/screenshots/agent_events.py --endpoint http://localhost:4318 \
