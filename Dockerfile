@@ -2,6 +2,17 @@
 # Multi-stage build for minimal production image
 
 # =============================================================================
+# Web UI Stage (Vue + Vite; embedded into the binary with --features ui)
+# =============================================================================
+FROM node:22-bookworm-slim AS ui
+
+WORKDIR /ui
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci
+COPY ui ./
+RUN npm run build
+
+# =============================================================================
 # Build Stage
 # =============================================================================
 FROM rust:1.95-bookworm AS builder
@@ -22,8 +33,12 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
-# Build the `lmstore` binary (crate lmql-cli); `lmstore server` runs the server.
-RUN cargo build --release --bin lmstore
+# The built web UI, embedded by the `ui` feature (served at /ui/)
+COPY --from=ui /ui/dist ./ui/dist
+
+# Build the `lmstore` binary (crate lmql-cli) with the web UI;
+# `lmstore server` runs the server.
+RUN cargo build --release --locked -p lmql-cli --bin lmstore --features ui
 
 # =============================================================================
 # Runtime Stage
@@ -67,6 +82,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 # Default environment variables
 ENV LMQL_SERVER_HTTP_ADDRESS=0.0.0.0:8080 \
     LMQL_SERVER_OTLP_ADDRESS=0.0.0.0:4317 \
+    LMQL_SERVER_OTLP_HTTP_ADDRESS=0.0.0.0:4318 \
     LMQL_SERVER_OTLP_HTTP_ADDRESS=0.0.0.0:4318 \
     LMQL_SERVER_METRICS_ADDRESS=0.0.0.0:9090 \
     LMQL_STORAGE_DATA_DIR=/var/lib/lmql/data \

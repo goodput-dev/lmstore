@@ -3,3 +3,6 @@ target/
 **/*.rs.bk
 documentation/
 .env
+**/node_modules/
+ui/dist/
+extensions/

@@ -4,7 +4,17 @@ The LMStore extension (`extensions/vscode`) shows an LMStore server's recent
 traces and coding-agent sessions in VS Code, and sends the editor's own agents
 (GitHub Copilot, Cline) to LMStore with one command.
 
-It is not on the Marketplace yet. Build and install it from the repository:
+It is not on the Marketplace yet. Each
+[release](https://github.com/goodput-dev/lmstore/releases) carries it as
+`lmstore-vscode-<version>.vsix`:
+
+```bash
+curl -fsSLO https://github.com/goodput-dev/lmstore/releases/download/v0.1.0/lmstore-vscode-0.1.0.vsix
+code --install-extension lmstore-vscode-0.1.0.vsix
+```
+
+(or **Extensions: Install from VSIX...** in the command palette). To build it
+from the repository instead:
 
 ```bash
 cd extensions/vscode

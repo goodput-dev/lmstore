@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Benchmarking suite for LMStore"
+publish = false
 repository.workspace = true
 homepage.workspace = true
 
