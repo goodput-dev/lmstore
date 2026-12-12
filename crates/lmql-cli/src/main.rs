@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
+mod connect_cmd;
 mod eval_cmd;
 mod storage_cmd;
 
@@ -71,6 +72,14 @@ enum Commands {
     /// and a summary per scorer. With --emit, sends them back to LMStore as
     /// `lmstore.score` events linked to their spans.
     Eval(eval_cmd::EvalArgs),
+
+    /// Point a coding agent's OpenTelemetry export at LMStore
+    ///
+    /// Prints the exact settings for the agent; with --write, updates its
+    /// config file (keeping a .bak copy) or writes an environment file.
+    /// Content (prompts, responses) stays off unless --content says
+    /// otherwise.
+    Connect(connect_cmd::ConnectArgs),
 
     /// Storage operations
     ///
@@ -1821,6 +1830,7 @@ async fn main() -> anyhow::Result<()> {
         }
 
         Commands::Eval(args) => eval_cmd::run(args).await?,
+        Commands::Connect(args) => connect_cmd::run(args)?,
 
         Commands::Storage { command, remote } => {
             let target = |data_dir: Option<PathBuf>| storage_cmd::Target {

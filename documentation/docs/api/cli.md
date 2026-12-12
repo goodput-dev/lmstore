@@ -9,6 +9,7 @@ The `lmstore` binary runs the server and works with its data.
 | `lmstore server` | Run the server: HTTP API and web UI, OTLP gRPC and OTLP/HTTP ingest, metrics |
 | `lmstore query` | Run an LMQL query over a local data directory |
 | `lmstore eval` | Score spans with Rhai scorers, locally or against a server |
+| `lmstore connect` | Point a coding agent's OpenTelemetry export at LMStore |
 | `lmstore storage` | Segment maintenance: list, verify, migrate, retention, compaction, project deletion |
 | `lmstore index` | Index lookups |
 | `lmstore admin` | Server and cluster status through the admin API |
@@ -120,6 +121,25 @@ summary per scorer. See [Scoring spans](../guides/scorers.md).
 | `--ingest-key <KEY>` | Ingest key for `--emit`; env `LMSTORE_INGEST_KEY` | - |
 | `-f, --format <FORMAT>` | `table` or `json` | `table` |
 | `--max-rows <N>` | Score rows to print (the summary covers all) | `50` |
+
+### lmstore connect
+
+```bash
+lmstore connect <harness> [--endpoint URL] [--key lms_ingest_...] \
+  [--content off|prompts|full] [--traces] [--scope user|managed] [--write]
+```
+
+Prints the exact settings that send the agent's telemetry to LMStore. With
+`--write`, it merges them into the agent's own config file (keeping every
+other setting and a `.bak` copy) or writes an environment file under
+`~/.config/lmstore/connect/` (mode 0600). Harnesses: `claude-code`,
+`claude-agent-sdk`, `codex`, `gemini-cli`, `qwen-code`, `copilot-cli`,
+`copilot-vscode`, `opencode`, `goose`, `cline`, `cursor`, `kiro`. Details per
+harness are in [Coding agents](../guides/coding-agents.md).
+
+`--endpoint` defaults to `http://localhost:4318` (`LMSTORE_OTLP_ENDPOINT`),
+`--key` to `LMSTORE_INGEST_KEY`. Content export stays off unless `--content`
+asks for it.
 
 ### lmstore storage
 
