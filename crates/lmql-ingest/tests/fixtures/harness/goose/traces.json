@@ -30,7 +30,7 @@
      },
      "spans": [
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "1ed77c2ebe07f51dba3e6b89608568ef",
        "spanId": "0000000000000001",
        "name": "stream_response_from_provider",
        "kind": 3,
@@ -89,7 +89,7 @@
        "status": {}
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "1ed77c2ebe07f51dba3e6b89608568ef",
        "spanId": "0000000000000002",
        "name": "execute_tool",
        "kind": 1,

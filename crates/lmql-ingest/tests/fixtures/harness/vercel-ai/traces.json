@@ -18,7 +18,7 @@
      },
      "spans": [
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "83d951b817417ca14f3d4d46bc7f5f06",
        "spanId": "0000000000000001",
        "name": "ai.generateText",
        "kind": 1,
@@ -65,7 +65,7 @@
        "status": {}
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "83d951b817417ca14f3d4d46bc7f5f06",
        "spanId": "0000000000000002",
        "name": "ai.generateText.doGenerate",
        "kind": 3,

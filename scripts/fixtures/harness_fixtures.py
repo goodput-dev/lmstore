@@ -84,7 +84,11 @@ def metrics(res, scope, items, temporality=1):
     return {"resourceMetrics": [{"resource": resource(res), "scopeMetrics": [{"scope": {"name": scope}, "metrics": ms}]}]}
 
 
-def traces(res, scope, spans, trace="0af7651916cd43dd8448eb211c80319c"):
+def traces(res, scope, spans):
+    # One trace per fixture: the id is derived from the service and first span
+    import hashlib
+
+    trace = hashlib.sha256((str(res) + spans[0]["name"]).encode()).hexdigest()[:32]
     out = []
     for i, s in enumerate(spans):
         span = {

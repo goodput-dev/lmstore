@@ -30,7 +30,7 @@
      },
      "spans": [
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "1b3e406b4b059dc4f5c4a3c5ce0b6e46",
        "spanId": "0000000000000001",
        "name": "invoke_agent copilot",
        "kind": 1,
@@ -71,7 +71,7 @@
        "status": {}
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "1b3e406b4b059dc4f5c4a3c5ce0b6e46",
        "spanId": "0000000000000002",
        "name": "chat gpt-5-mini",
        "kind": 3,
@@ -131,7 +131,7 @@
        "parentSpanId": "0000000000000001"
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "1b3e406b4b059dc4f5c4a3c5ce0b6e46",
        "spanId": "0000000000000003",
        "name": "execute_tool read_file",
        "kind": 1,

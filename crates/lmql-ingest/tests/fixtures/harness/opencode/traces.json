@@ -36,7 +36,7 @@
      },
      "spans": [
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "bfee3d492e2cc04f0df45cd4655c64fc",
        "spanId": "0000000000000001",
        "name": "SessionStep.attempt",
        "kind": 1,
@@ -83,7 +83,7 @@
        "status": {}
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "bfee3d492e2cc04f0df45cd4655c64fc",
        "spanId": "0000000000000002",
        "name": "LLM.stream",
        "kind": 3,

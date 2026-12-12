@@ -18,7 +18,7 @@
      },
      "spans": [
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "cc3cccd9ae9691157af19a7a786b6ddb",
        "spanId": "0000000000000001",
        "name": "invoke_agent triage",
        "kind": 1,
@@ -47,7 +47,7 @@
        "status": {}
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "cc3cccd9ae9691157af19a7a786b6ddb",
        "spanId": "0000000000000002",
        "name": "chat gpt-4o-mini",
        "kind": 3,

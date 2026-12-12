@@ -30,7 +30,7 @@
      },
      "spans": [
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "d0b89bde14b9dde2187c6e8093fed672",
        "spanId": "0000000000000001",
        "name": "qwen-code.interaction",
        "kind": 1,
@@ -71,7 +71,7 @@
        "status": {}
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "d0b89bde14b9dde2187c6e8093fed672",
        "spanId": "0000000000000002",
        "name": "qwen-code.llm_request",
        "kind": 1,

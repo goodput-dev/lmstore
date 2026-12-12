@@ -24,7 +24,7 @@
      },
      "spans": [
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "b575f19fa9a200d07c0853e0b82eab07",
        "spanId": "0000000000000001",
        "name": "invoke_agent",
        "kind": 1,
@@ -101,7 +101,7 @@
        "status": {}
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "b575f19fa9a200d07c0853e0b82eab07",
        "spanId": "0000000000000002",
        "name": "chat claude-sonnet-4.5",
        "kind": 3,
@@ -173,7 +173,7 @@
        "parentSpanId": "0000000000000001"
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "b575f19fa9a200d07c0853e0b82eab07",
        "spanId": "0000000000000003",
        "name": "execute_tool bash",
        "kind": 1,
@@ -203,7 +203,7 @@
        "parentSpanId": "0000000000000001"
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "b575f19fa9a200d07c0853e0b82eab07",
        "spanId": "0000000000000004",
        "name": "chat claude-sonnet-4.5",
        "kind": 3,

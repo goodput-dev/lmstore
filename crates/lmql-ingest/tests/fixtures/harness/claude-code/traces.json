@@ -24,7 +24,7 @@
      },
      "spans": [
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "5e55511cd7feef388a72b848239280f1",
        "spanId": "0000000000000001",
        "name": "claude_code.interaction",
        "kind": 1,
@@ -59,7 +59,7 @@
        "status": {}
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "5e55511cd7feef388a72b848239280f1",
        "spanId": "0000000000000002",
        "name": "claude_code.llm_request",
        "kind": 1,
@@ -143,7 +143,7 @@
        "parentSpanId": "0000000000000001"
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "5e55511cd7feef388a72b848239280f1",
        "spanId": "0000000000000003",
        "name": "claude_code.tool",
        "kind": 1,
@@ -173,7 +173,7 @@
        "parentSpanId": "0000000000000001"
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "5e55511cd7feef388a72b848239280f1",
        "spanId": "0000000000000004",
        "name": "claude_code.tool.blocked_on_user",
        "kind": 1,

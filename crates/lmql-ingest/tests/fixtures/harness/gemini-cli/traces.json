@@ -30,7 +30,7 @@
      },
      "spans": [
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "d913ff15da1efd1cbf1997a6cedb8c8f",
        "spanId": "0000000000000001",
        "name": "agent_call",
        "kind": 1,
@@ -59,7 +59,7 @@
        "status": {}
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "d913ff15da1efd1cbf1997a6cedb8c8f",
        "spanId": "0000000000000002",
        "name": "llm_call",
        "kind": 1,
@@ -107,7 +107,7 @@
        "parentSpanId": "0000000000000001"
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "d913ff15da1efd1cbf1997a6cedb8c8f",
        "spanId": "0000000000000003",
        "name": "tool_call",
        "kind": 1,

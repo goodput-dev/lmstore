@@ -18,7 +18,7 @@
      },
      "spans": [
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "9ebb914b858faccf9f12cfd0ae31bc9f",
        "spanId": "0000000000000001",
        "name": "support.workflow",
        "kind": 1,
@@ -47,7 +47,7 @@
        "status": {}
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "9ebb914b858faccf9f12cfd0ae31bc9f",
        "spanId": "0000000000000002",
        "name": "anthropic.chat",
        "kind": 3,

@@ -18,7 +18,7 @@
      },
      "spans": [
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "52c75690ee189cff79e416eed263bf36",
        "spanId": "0000000000000001",
        "name": "RunnableSequence",
        "kind": 1,
@@ -41,7 +41,7 @@
        "status": {}
       },
       {
-       "traceId": "0af7651916cd43dd8448eb211c80319c",
+       "traceId": "52c75690ee189cff79e416eed263bf36",
        "spanId": "0000000000000002",
        "name": "ChatOpenAI",
        "kind": 3,
