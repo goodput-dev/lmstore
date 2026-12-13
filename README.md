@@ -103,6 +103,7 @@ More: [sign-in](docs/assets/ui-login.png), [traces](docs/assets/ui-traces.png), 
 | LangSmith SDK | `LANGSMITH_ENDPOINT=http://host:4318`, ingest key as the API key | [SDK compatibility](documentation/docs/api/sdk-compat.md) |
 | Coding agents | `lmstore connect <agent>`; see below | [Coding agents](documentation/docs/guides/coding-agents.md) |
 | LLM SDKs and frameworks (OpenInference, OpenLLMetry, OTel GenAI) | OTLP/HTTP `:4318` with an ingest key | [LLM SDKs and frameworks](documentation/docs/guides/llm-frameworks.md) |
+| ultrallm gateway | `success_callback: ["lmstore"]` with `LMSTORE_ENDPOINT=http://host:4318`, `LMSTORE_API_KEY=lms_ingest_...` | [LLM SDKs and frameworks](documentation/docs/guides/llm-frameworks.md#gateways) |
 | LiteLLM | `callbacks: ["otel"]` with `OTEL_ENDPOINT=http://host:4318/v1/traces` | [LLM SDKs and frameworks](documentation/docs/guides/llm-frameworks.md#gateways) |
 
 Traces become rows of `from spans()`, OTLP logs of `from events()`, OTLP metrics of `from metrics()`. With authentication on (the default), every export needs a key (`Authorization: Bearer`, `x-lmstore-key` or `x-api-key`). A project **ingest key** always writes into its own project.

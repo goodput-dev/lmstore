@@ -27,7 +27,7 @@ Vendor context:
 | Vercel AI SDK (`ai.*`) mapping | yes | yes | yes | yes | yes | no |
 | Langfuse SDK ingest API | yes | yes (native) | no | no | no | no |
 | LangSmith SDK ingest API | yes | no | no | yes (native) | no | no |
-| Proxy / gateway capture | roadmap ([#25](https://github.com/goodput-dev/lmstore/issues/25)) | yes | yes | yes (beta) | no | yes (core product) |
+| Proxy / gateway capture | roadmap ([#25](https://github.com/goodput-dev/lmstore/issues/25)): ultrallm's `lmstore` callback works; the example and CI check are still to come | yes | yes | yes (beta) | no | yes (core product) |
 
 ## 2. Coding agents
 
