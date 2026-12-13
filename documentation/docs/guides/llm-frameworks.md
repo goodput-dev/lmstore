@@ -88,6 +88,32 @@ Sessions: OpenInference's `using_session(id)` and OpenLLMetry's
 
 ## Gateways
 
+- **[ultrallm](https://ultrallm.goodput.dev)** (0.2.0 and later): the
+  `lmstore` callback exports one OTLP/HTTP span per request, in the OTel GenAI
+  conventions plus `agent.cost.usd`, so the `gen-ai-semconv` profile maps model,
+  tokens and cost with no extra setup. In ultrallm's `config.yaml`:
+
+  ```yaml
+  litellm_settings:
+    success_callback: ["lmstore"]
+    failure_callback: ["lmstore"]
+  ```
+
+  and in its environment:
+
+  ```bash
+  export LMSTORE_ENDPOINT=http://localhost:4318   # ultrallm appends /v1/traces
+  export LMSTORE_API_KEY=lms_ingest_...           # sent as Authorization: Bearer
+  export OTEL_SERVICE_NAME=ultrallm               # span.resource.service_name
+  ```
+
+  `gen_ai.request.model` is the model name the client asked for (the
+  ultrallm model group); `gen_ai.response.model` is what the provider answered
+  with. Failed requests arrive as error spans with `error.type`. Clients that
+  only change their base URL to ultrallm are captured this way, which also
+  covers coding agents that emit no telemetry of their own. The span attributes
+  are listed in ultrallm's
+  [TELEMETRY.md](https://github.com/goodput-dev/ultrallm/blob/main/docs/TELEMETRY.md#lmstore-lmstore-preset).
 - **LiteLLM proxy**: `litellm_settings: callbacks: ["otel"]` with the same
   `OTEL_*` variables as the SDK above.
 - **Langfuse and LangSmith SDKs**: point them at LMStore's
@@ -107,5 +133,5 @@ from spans()
 ```
 
 Cost is stored only when the library reports it (OpenInference's
-`llm.cost.total`, or `gen_ai.usage.cost`). LMStore does not yet estimate
-cost from a price table.
+`llm.cost.total`, `gen_ai.usage.cost`, or ultrallm's `agent.cost.usd`).
+LMStore does not yet estimate cost from a price table.
