@@ -304,7 +304,7 @@ curl http://query-node:8080/health
 
 # Query node status (includes node_mode)
 curl http://query-node:8080/status
-# {"status":"running","version":"0.1.0","node_mode":"query_only",...}
+# {"status":"running","version":"0.2.0","node_mode":"query_only",...}
 ```
 
 ### Redis Monitoring
