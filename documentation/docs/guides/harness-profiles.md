@@ -80,7 +80,7 @@ has fixtures recorded from a real session.
 ## Repeated deliveries
 
 Exporters retry, and vendor push (Cursor) is at-least-once. Profiles give
-such events an `event_uid` (Claude Code: session and `event.sequence`;
+such events an `event_uid` (Claude Code: session, `event.sequence` and `event.timestamp`;
 Cursor: `cursor.event.id`; Kiro: message and tool-use ids). The server
 remembers the most recent ids (`ingest.dedupe_window`, 200,000 by default)
 and drops repeats. The window is in memory and per server process, so a

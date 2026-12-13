@@ -39,6 +39,7 @@ fn claude_code_api_request_fills_canonical_columns() {
             ("session.id", json!("s1")),
             ("prompt.id", json!("p1")),
             ("event.sequence", json!(7)),
+            ("event.timestamp", json!("2026-12-13T04:40:28.713Z")),
             ("model", json!("claude-haiku-4-5")),
             ("input_tokens", json!("12")),
             ("output_tokens", json!(5)),
@@ -61,7 +62,7 @@ fn claude_code_api_request_fills_canonical_columns() {
     assert_eq!(e.tokens_cache_write, Some(3));
     assert_eq!(e.cost_usd, Some(0.0012));
     assert_eq!(e.duration_ms, Some(850.0));
-    assert_eq!(e.event_uid.as_deref(), Some("claude-code:s1/7"));
+    assert_eq!(e.event_uid.as_deref(), Some("claude-code:s1/7/2026-12-13T04:40:28.713Z"));
     assert_eq!(e.attributes[KIND_ATTR], json!("llm_call"));
     assert_eq!(e.attributes[COST_BASIS_ATTR], json!("estimate"));
     assert_eq!(e.attributes[HARNESS_ATTR], json!("claude-code"));
@@ -294,4 +295,32 @@ fn load_dir_replaces_builtins_by_name() {
     );
     std::fs::write(dir.path().join("bad.toml"), "nope").unwrap();
     assert!(ProfileSet::builtin().load_dir(dir.path()).is_err());
+}
+
+/// `claude --continue` starts a new process that reuses the session id and
+/// counts `event.sequence` from 0 again: its events must not be dropped as
+/// repeats of the first run's, while a retried export still is.
+#[test]
+fn claude_code_resumed_session_is_not_deduplicated_away() {
+    let event = |seq: i64, ts: &str| {
+        let mut e = EventRecord {
+            event_name: Some("claude_code.user_prompt".into()),
+            service_name: Some("claude-code".into()),
+            attributes: attrs(&[
+                ("session.id", json!("s1")),
+                ("event.sequence", json!(seq)),
+                ("event.timestamp", json!(ts)),
+            ]),
+            ..Default::default()
+        };
+        ProfileSet::builtin().apply_event(&mut e);
+        e.event_uid.expect("claude code events get a uid")
+    };
+    let dedupe = Deduper::new(100);
+    let first_run = event(5, "2026-12-13T04:40:23.646Z");
+    let retry = event(5, "2026-12-13T04:40:23.646Z");
+    let resumed = event(5, "2026-12-13T04:41:59.102Z");
+    assert!(dedupe.first_time("p", &first_run));
+    assert!(!dedupe.first_time("p", &retry), "a retried export is a repeat");
+    assert!(dedupe.first_time("p", &resumed), "a resumed session's event is new");
 }

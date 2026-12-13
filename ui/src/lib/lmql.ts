@@ -89,7 +89,7 @@ export function eventSessions(window: Window, limit = 500): string {
   return [
     'from events()',
     `| where event.time > ago(${window}) and ${EV.session} is not null`,
-    `| summarize events = count(), calls = sum(case when ${EVENT_LLM} then 1 else 0 end), started = min(event.time), last = max(event.time), cost = sum(${EV.cost}), tokens_in = sum(${EV.tokensIn}), tokens_out = sum(${EV.tokensOut}), cache_read = sum(${EV.cacheRead}), decisions = count(${EV.decision}), rejects = sum(case when ${EV.decision} = "reject" then 1 else 0 end) by ${EV.session}, ${EV.harness}`,
+    `| summarize events = count(), calls = sum(case when ${EVENT_LLM} then 1 else 0 end), started = min(event.time), last = max(event.time), cost = sum(${EV.cost}), tokens_in = sum(${EV.tokensIn}), tokens_out = sum(${EV.tokensOut}), cache_read = sum(${EV.cacheRead}), decisions = count(${EV.decision}), rejects = sum(case when ${EV.decision} = "reject" then 1 else 0 end), steps = count(${EV.kind}), profiled = count(${EV.profile}) by ${EV.session}, ${EV.harness}`,
     `| limit ${limit}`,
   ].join('\n')
 }

@@ -54,6 +54,12 @@
          }
         },
         {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2025-12-06T05:46:40.000Z"
+         }
+        },
+        {
          "key": "app.entrypoint",
          "value": {
           "stringValue": "sdk-py"
@@ -104,6 +110,12 @@
          "key": "event.sequence",
          "value": {
           "intValue": "2"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2025-12-06T05:46:41.000Z"
          }
         },
         {
@@ -196,6 +208,12 @@
          }
         },
         {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2025-12-06T05:46:42.000Z"
+         }
+        },
+        {
          "key": "app.entrypoint",
          "value": {
           "stringValue": "sdk-py"
@@ -252,6 +270,12 @@
          "key": "event.sequence",
          "value": {
           "intValue": "3"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2025-12-06T05:46:42.000Z"
          }
         },
         {

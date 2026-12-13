@@ -109,6 +109,21 @@ describe('merge', () => {
     expect(sessions[1]).toMatchObject({ source: 'events', calls: 2, rejects: 1 })
   })
 
+  it('drops profiled sessions that hold only housekeeping events', () => {
+    const base = { group_1: 'claude-code', events: 5, calls: 0, started: '2026-01-01T00:00:00Z', last: '2026-01-01T00:00:01Z', cost: null, tokens_in: 0, tokens_out: 0, cache_read: 0, decisions: 0, rejects: 0 }
+    const sessions = mergeSessions(
+      [
+        { ...base, group_0: 'startup-only', steps: 0, profiled: 5 },
+        { ...base, group_0: 'real', steps: 3, profiled: 8, calls: 1 },
+        // no profile matched: keep it, steps are unknown
+        { ...base, group_0: 'unprofiled', steps: 0, profiled: 0 },
+      ],
+      [],
+      [],
+    )
+    expect(sessions.map((s) => s.id).sort()).toEqual(['real', 'unprofiled'])
+  })
+
   it('counts an agent once and uses metric cost only when events have none', () => {
     const rows = mergeSpend(
       [

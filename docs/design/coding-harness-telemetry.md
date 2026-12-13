@@ -127,7 +127,7 @@ Spans gain the same promoted GenAI columns. The new ones are cache tokens, reaso
 
 **Deduplication.** The `event_uid` key is chosen by the profile, for example:
 - `cursor.event.id`
-- Claude Code `(session.id, event.sequence)`
+- Claude Code `(session.id, event.sequence, event.timestamp)`: the sequence restarts in each process, and a resumed session keeps its id
 - Codex `(conversation.id, event.timestamp, event.name)`
 
 Duplicates seen within a 24-hour window are dropped at ingest (a bloom filter plus an exact check against the hot index). Late duplicates are removed at compaction.

@@ -20,7 +20,11 @@ span_name_prefix = ["claude_code."]
 session = ["session.id"]
 turn = ["prompt.id"]
 model = ["model"]
-uid = ["session.id", "event.sequence"]
+# event.sequence restarts at 0 in every process, and a resumed session
+# (`claude --continue` / `--resume`) reuses its session.id, so the
+# timestamp is part of the key: a retried export repeats all three, a new
+# process does not. Without event.timestamp the record is not deduplicated.
+uid = ["session.id", "event.sequence", "event.timestamp"]
 
 [[event]]
 match = ["claude_code.api_request", "api_request"]
