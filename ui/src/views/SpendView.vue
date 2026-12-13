@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client'
-import { session } from '../api/session'
+import { canQuery, scopeLabel, session } from '../api/session'
 import BarList from '../components/BarList.vue'
 import WindowPicker from '../components/WindowPicker.vue'
 import { formatCost, formatDuration, formatNumber } from '../lib/format'
@@ -14,7 +14,7 @@ const errors = ref<string[]>([])
 const rows = ref<SpendRow[]>([])
 
 async function load() {
-  if (!session.project) return
+  if (!canQuery()) return
   loading.value = true
   errors.value = []
   const [spans, events, metrics] = await Promise.allSettled([
@@ -66,7 +66,7 @@ watch(window, load)
       <div>
         <h1>Spend &amp; tokens</h1>
         <div class="sub">
-          By agent and model in {{ session.project }}, last {{ window }}. Tokens from coding-agent events and
+          By agent and model in {{ scopeLabel() }}, last {{ window }}. Tokens from coding-agent events and
           model-call spans; cost as reported by the agent or library (usually an estimate).
         </div>
       </div>

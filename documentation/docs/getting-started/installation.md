@@ -14,11 +14,11 @@ curl -fsSL https://raw.githubusercontent.com/goodput-dev/lmstore/main/install.sh
 
 The script picks the archive for your OS and CPU, verifies its SHA-256, and
 installs `lmstore` to `~/.local/bin`. Set `INSTALL_DIR` to install elsewhere
-and `LMSTORE_VERSION` (e.g. `v0.2.0`) to pin a release:
+and `LMSTORE_VERSION` (e.g. `v0.2.1`) to pin a release:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/goodput-dev/lmstore/main/install.sh \
-  | INSTALL_DIR=/usr/local/bin LMSTORE_VERSION=v0.2.0 sh
+  | INSTALL_DIR=/usr/local/bin LMSTORE_VERSION=v0.2.1 sh
 ```
 
 musl-based distributions (Alpine) and Windows have no prebuilt binary yet:
@@ -48,7 +48,7 @@ for a local, unauthenticated try-out.
 ## Manual download
 
 ```bash
-v=v0.2.0; t=x86_64-unknown-linux-gnu   # or aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
+v=v0.2.1; t=x86_64-unknown-linux-gnu   # or aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
 curl -fsSLO https://github.com/goodput-dev/lmstore/releases/download/$v/lmstore-$v-$t.tar.gz
 curl -fsSLO https://github.com/goodput-dev/lmstore/releases/download/$v/lmstore-$v-$t.tar.gz.sha256
 sha256sum -c lmstore-$v-$t.tar.gz.sha256      # macOS: shasum -a 256 -c
@@ -61,8 +61,8 @@ Each release also carries the extension as `lmstore-vscode-<version>.vsix`
 (it is not on the Visual Studio Marketplace yet):
 
 ```bash
-curl -fsSLO https://github.com/goodput-dev/lmstore/releases/download/v0.2.0/lmstore-vscode-0.2.0.vsix
-code --install-extension lmstore-vscode-0.2.0.vsix
+curl -fsSLO https://github.com/goodput-dev/lmstore/releases/download/v0.2.1/lmstore-vscode-0.2.1.vsix
+code --install-extension lmstore-vscode-0.2.1.vsix
 ```
 
 or **Extensions: Install from VSIX...** in the command palette. See

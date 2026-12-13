@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
-import { session } from '../api/session'
+import { canQuery, scopeLabel, session } from '../api/session'
 import WindowPicker from '../components/WindowPicker.vue'
 import { formatCost, formatDuration, formatNumber, formatTime, relativeTime, shortId } from '../lib/format'
 import { eventSessions, sessionTraces, traceUsage, type Window } from '../lib/lmql'
@@ -15,7 +15,7 @@ const errors = ref<string[]>([])
 const sessions = ref<SessionItem[]>([])
 
 async function load() {
-  if (!session.project) return
+  if (!canQuery()) return
   loading.value = true
   errors.value = []
   const [events, traces, usage] = await Promise.allSettled([
@@ -47,7 +47,7 @@ watch(window, load)
       <div>
         <h1>Sessions</h1>
         <div class="sub">
-          Coding-agent and chat sessions in {{ session.project }} · {{ sessions.length }} sessions ·
+          Coding-agent and chat sessions in {{ scopeLabel() }} · {{ sessions.length }} sessions ·
           {{ formatNumber(totals.tokens) }} tokens<template v-if="totals.cost"> · {{ formatCost(totals.cost) }}</template>
         </div>
       </div>

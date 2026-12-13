@@ -169,6 +169,24 @@ describe('TracesView', () => {
   })
 })
 
+describe('TracesView without authentication', () => {
+  it('lists traces from all stored data', async () => {
+    session.config = { auth_enabled: false, accounts: true, signup: true, device_login: false } as never
+    session.me = { principal: 'open', admin: true, user: null, orgs: [], projects: [] } as never
+    const bodies: unknown[] = []
+    setFetch(vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      return json({ rows: [], stats: { rows_returned: 0, segments_scanned: 0, execution_time_ms: 1 } })
+    }) as typeof fetch)
+    const w = mount(TracesView, { global: { plugins: [router()] } })
+    await flushPromises()
+    expect(bodies.length).toBeGreaterThan(0)
+    expect(bodies.every((b) => !('project' in (b as object)))).toBe(true)
+    expect(w.text()).toContain('traces in all stored data')
+    expect(w.text()).not.toContain('Pick or create a project')
+  })
+})
+
 describe('QueryView', () => {
   it('runs LMQL in the selected project and shows rows', async () => {
     session.me = me as never
@@ -185,6 +203,22 @@ describe('QueryView', () => {
     expect(sent).toEqual({ query: 'from spans() | limit 1', project: 'alpha' })
     expect(w.text()).toContain('1 rows · 5 ms · 2 segments')
     expect(w.findAll('td').map((t) => t.text())).toEqual(['chat', '4'])
+  })
+
+  it('reads all stored data when authentication is off', async () => {
+    session.config = { auth_enabled: false, accounts: true, signup: true, device_login: false } as never
+    session.me = { principal: 'open', admin: true, user: null, orgs: [], projects: [] } as never
+    let sent: unknown = null
+    setFetch(vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body))
+      return json({ rows: [], stats: { rows_returned: 0, segments_scanned: 0, execution_time_ms: 1 } })
+    }) as typeof fetch)
+    const w = mount(QueryView, { global: { plugins: [router()] } })
+    expect(w.find('.sub').text()).toBe('Authentication is off: queries read all stored data.')
+    await w.find('textarea').setValue('from spans() | limit 1')
+    await w.find('button.primary').trigger('click')
+    await flushPromises()
+    expect(sent).toEqual({ query: 'from spans() | limit 1' })
   })
 
   it('shows query errors', async () => {
