@@ -8,9 +8,17 @@ priority = 10
 [detect]
 attribute_prefix = ["openinference.", "llm.model_name", "llm.token_count."]
 
+# An LLM span is a model call when it reports token usage. LlamaIndex wraps
+# each call in an outer LLM span of the same name without usage; counting
+# that one too would double the calls. LLM spans without usage become `llm`
+# steps (shown, not counted).
+[[span]]
+when = ["llm.token_count.prompt", "llm.token_count.completion", "llm.token_count.total"]
+kind = { from = ["openinference.span.kind"], strict = true, map = { LLM = "llm_call" } }
+
 [[span]]
 when = ["openinference.span.kind"]
-kind = { from = ["openinference.span.kind"], strict = true, map = { LLM = "llm_call", TOOL = "tool", AGENT = "agent", CHAIN = "chain", RETRIEVER = "retriever", EMBEDDING = "embedding", RERANKER = "reranker", GUARDRAIL = "guardrail", EVALUATOR = "evaluator", PROMPT = "prompt" } }
+kind = { from = ["openinference.span.kind"], strict = true, map = { LLM = "llm", TOOL = "tool", AGENT = "agent", CHAIN = "chain", RETRIEVER = "retriever", EMBEDDING = "embedding", RERANKER = "reranker", GUARDRAIL = "guardrail", EVALUATOR = "evaluator", PROMPT = "prompt" } }
 
 [[span]]
 cost_basis = "estimate"
