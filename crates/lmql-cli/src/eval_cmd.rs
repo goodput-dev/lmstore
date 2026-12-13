@@ -70,6 +70,110 @@ pub struct EvalArgs {
     /// Maximum score rows to print (the summary covers all)
     #[arg(long, default_value = "50")]
     pub max_rows: usize,
+
+    /// Fail (exit 1) if any scorer with a threshold passes fewer than this
+    /// share of spans (0 to 1), e.g. 0.95. For CI regression gates.
+    #[arg(long, value_name = "RATE")]
+    pub min_pass_rate: Option<f64>,
+
+    /// Fail if this scorer's mean score is below VALUE (`scorer=VALUE`,
+    /// repeatable), e.g. `relevance=0.8`
+    #[arg(long, value_name = "SCORER=VALUE", value_parser = parse_min_mean)]
+    pub min_mean: Vec<(String, f64)>,
+
+    /// Fail if the query selected no spans
+    #[arg(long)]
+    pub fail_on_empty: bool,
+
+    /// Append a Markdown summary (and the gate's result) to this file, e.g.
+    /// "$GITHUB_STEP_SUMMARY"
+    #[arg(long, value_name = "PATH")]
+    pub summary_markdown: Option<PathBuf>,
+}
+
+fn parse_min_mean(s: &str) -> Result<(String, f64), String> {
+    let (name, value) = s
+        .split_once('=')
+        .ok_or_else(|| format!("expected SCORER=VALUE, got {s:?}"))?;
+    let value: f64 = value
+        .trim()
+        .parse()
+        .map_err(|_| format!("not a number: {value:?}"))?;
+    Ok((name.trim().to_string(), value))
+}
+
+/// The gate's failures for a run's summary (empty: passed).
+pub fn gate_failures(
+    summary: &[Value],
+    spans: usize,
+    min_pass_rate: Option<f64>,
+    min_mean: &[(String, f64)],
+    fail_on_empty: bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if fail_on_empty && spans == 0 {
+        out.push("the query selected no spans".to_string());
+    }
+    if let Some(min) = min_pass_rate {
+        for s in summary {
+            if let Some(rate) = s["pass_rate"].as_f64() {
+                if rate < min {
+                    out.push(format!(
+                        "{}: pass rate {:.1}% is below {:.1}%",
+                        s["scorer"].as_str().unwrap_or("?"),
+                        rate * 100.0,
+                        min * 100.0
+                    ));
+                }
+            }
+        }
+    }
+    for (name, min) in min_mean {
+        match summary
+            .iter()
+            .find(|s| s["scorer"].as_str() == Some(name.as_str()))
+        {
+            None => out.push(format!("{name}: no scores (is the scorer loaded?)")),
+            Some(s) => {
+                let mean = s["mean"].as_f64().unwrap_or(f64::NAN);
+                if mean.is_nan() || mean < *min {
+                    out.push(format!("{name}: mean {mean:.3} is below {min}"));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn markdown(summary: &[Value], spans: usize, failures: &[String], gated: bool) -> String {
+    let mut md = String::from(
+        "### lmstore eval\n\n| Scorer | Spans | Mean | Pass rate |\n|---|---:|---:|---:|\n",
+    );
+    for s in summary {
+        md.push_str(&format!(
+            "| {} | {} | {:.2} | {} |\n",
+            s["scorer"].as_str().unwrap_or(""),
+            s["spans"],
+            s["mean"].as_f64().unwrap_or(0.0),
+            s["pass_rate"]
+                .as_f64()
+                .map(|r| format!("{:.1}%", r * 100.0))
+                .unwrap_or_else(|| "-".into())
+        ));
+    }
+    md.push_str(&format!("\n{spans} spans scored.\n"));
+    if gated {
+        if failures.is_empty() {
+            md.push_str("\n**Gate passed.**\n");
+        } else {
+            md.push_str("\n**Gate failed:**\n\n");
+            for f in failures {
+                md.push_str(&format!("- {f}\n"));
+            }
+        }
+    }
+    md.push('\n');
+    md
 }
 
 fn scorers(args: &EvalArgs) -> anyhow::Result<Vec<Scorer>> {
@@ -282,5 +386,88 @@ pub async fn run(args: EvalArgs) -> anyhow::Result<()> {
             lmql_eval::SCORE_EVENT
         );
     }
+
+    let summary = lmql_eval::summary(&out.scores);
+    let gated = args.min_pass_rate.is_some() || !args.min_mean.is_empty() || args.fail_on_empty;
+    let failures = gate_failures(
+        &summary,
+        rows.len(),
+        args.min_pass_rate,
+        &args.min_mean,
+        args.fail_on_empty,
+    );
+    if let Some(path) = &args.summary_markdown {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?
+            .write_all(markdown(&summary, rows.len(), &failures, gated).as_bytes())?;
+    }
+    if !failures.is_empty() {
+        for f in &failures {
+            eprintln!("gate: {f}");
+        }
+        anyhow::bail!("eval gate failed ({} checks)", failures.len());
+    }
+    if gated {
+        eprintln!("gate passed");
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary() -> Vec<Value> {
+        vec![
+            json!({"scorer": "relevance", "spans": 10, "mean": 0.7, "pass_rate": 0.8}),
+            json!({"scorer": "latency", "spans": 10, "mean": 0.95, "pass_rate": 1.0}),
+            json!({"scorer": "custom", "spans": 10, "mean": 0.5, "pass_rate": null}),
+        ]
+    }
+
+    #[test]
+    fn gate_checks_pass_rate_mean_and_empty() {
+        assert!(gate_failures(&summary(), 10, Some(0.8), &[], false).is_empty());
+        let f = gate_failures(&summary(), 10, Some(0.9), &[], false);
+        assert_eq!(f.len(), 1);
+        assert!(f[0].starts_with("relevance: pass rate 80.0%"), "{f:?}");
+        let f = gate_failures(
+            &summary(),
+            10,
+            None,
+            &[
+                ("latency".into(), 0.9),
+                ("relevance".into(), 0.75),
+                ("nope".into(), 0.1),
+            ],
+            false,
+        );
+        assert_eq!(f.len(), 2, "{f:?}");
+        assert!(f[0].starts_with("relevance: mean 0.700"));
+        assert!(f[1].starts_with("nope: no scores"));
+        assert_eq!(
+            gate_failures(&[], 0, None, &[], true),
+            ["the query selected no spans"]
+        );
+    }
+
+    #[test]
+    fn parses_min_mean() {
+        assert_eq!(
+            parse_min_mean("relevance=0.8").unwrap(),
+            ("relevance".into(), 0.8)
+        );
+        assert!(parse_min_mean("relevance").is_err());
+        assert!(parse_min_mean("relevance=x").is_err());
+    }
+
+    #[test]
+    fn markdown_has_table_and_gate_result() {
+        let md = markdown(&summary(), 10, &["relevance: low".into()], true);
+        assert!(md.contains("| relevance | 10 | 0.70 | 80.0% |"), "{md}");
+        assert!(md.contains("**Gate failed:**") && md.contains("- relevance: low"));
+    }
 }

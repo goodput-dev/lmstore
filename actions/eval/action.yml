@@ -1,0 +1,103 @@
+name: LMStore eval gate
+description: >
+  Score spans in LMStore with `lmstore eval` (built-in and Rhai scorers) and
+  fail the job when pass rates or mean scores drop below your thresholds.
+  Writes a summary table to the job summary.
+branding:
+  icon: check-circle
+  color: blue
+
+inputs:
+  server:
+    description: LMStore HTTP URL (e.g. https://lmstore.example.com)
+    required: true
+  api-key:
+    description: LMStore API key with read access to the project (pass a secret)
+    required: false
+    default: ""
+  project:
+    description: Project to query
+    required: false
+    default: ""
+  query:
+    description: LMQL selecting the spans to score (default, model calls of the last 24 hours, at most 1000)
+    required: false
+    default: ""
+  scorers:
+    description: Scorer files or directories of *.rhai scorers, one per line
+    required: false
+    default: ""
+  only:
+    description: Run only these scorers, one name per line
+    required: false
+    default: ""
+  min-pass-rate:
+    description: Fail if any scorer with a threshold passes fewer than this share of spans (0 to 1)
+    required: false
+    default: ""
+  min-mean:
+    description: "Minimum mean per scorer, one `scorer=value` per line (e.g. relevance=0.8)"
+    required: false
+    default: ""
+  fail-on-empty:
+    description: Fail if the query selects no spans
+    required: false
+    default: "true"
+  version:
+    description: lmstore release to install (e.g. v0.2.0), or "latest". Ignored if lmstore is already on PATH.
+    required: false
+    default: latest
+
+runs:
+  using: composite
+  steps:
+    - name: Install lmstore
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        if command -v lmstore >/dev/null; then lmstore --version; exit 0; fi
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
+          Linux-aarch64) target=aarch64-unknown-linux-gnu ;;
+          Darwin-arm64) target=aarch64-apple-darwin ;;
+          Darwin-x86_64) target=x86_64-apple-darwin ;;
+          *) echo "unsupported runner: $(uname -s)-$(uname -m)"; exit 1 ;;
+        esac
+        tag="$VERSION"
+        if [ "$tag" = latest ]; then
+          tag=$(gh release view -R goodput-dev/lmstore --json tagName -q .tagName)
+        fi
+        dir="$RUNNER_TEMP/lmstore-$tag"
+        mkdir -p "$dir"
+        gh release download "$tag" -R goodput-dev/lmstore -D "$dir" \
+          -p "lmstore-$tag-$target.tar.gz" -p "lmstore-$tag-$target.tar.gz.sha256"
+        (cd "$dir" && sha256sum -c "lmstore-$tag-$target.tar.gz.sha256")
+        tar -xzf "$dir/lmstore-$tag-$target.tar.gz" -C "$dir"
+        bin=$(find "$dir" -type f -name lmstore | head -1)
+        mkdir -p "$RUNNER_TEMP/lmstore-bin" && install -m 0755 "$bin" "$RUNNER_TEMP/lmstore-bin/lmstore"
+        echo "$RUNNER_TEMP/lmstore-bin" >> "$GITHUB_PATH"
+
+    - name: Run lmstore eval
+      shell: bash
+      env:
+        LMSTORE_API_KEY: ${{ inputs.api-key }}
+        SERVER: ${{ inputs.server }}
+        PROJECT: ${{ inputs.project }}
+        QUERY: ${{ inputs.query }}
+        SCORERS: ${{ inputs.scorers }}
+        ONLY: ${{ inputs.only }}
+        MIN_PASS_RATE: ${{ inputs.min-pass-rate }}
+        MIN_MEAN: ${{ inputs.min-mean }}
+        FAIL_ON_EMPTY: ${{ inputs.fail-on-empty }}
+      run: |
+        args=(eval --server "$SERVER" --summary-markdown "$GITHUB_STEP_SUMMARY" --max-rows 20)
+        [ -n "$PROJECT" ] && args+=(--project "$PROJECT")
+        [ -n "$QUERY" ] && args+=(--query "$QUERY")
+        [ -n "$MIN_PASS_RATE" ] && args+=(--min-pass-rate "$MIN_PASS_RATE")
+        [ "$FAIL_ON_EMPTY" = true ] && args+=(--fail-on-empty)
+        while IFS= read -r line; do [ -n "$line" ] && args+=(--scorers "$line"); done <<< "$SCORERS"
+        while IFS= read -r line; do [ -n "$line" ] && args+=(--only "$line"); done <<< "$ONLY"
+        while IFS= read -r line; do [ -n "$line" ] && args+=(--min-mean "$line"); done <<< "$MIN_MEAN"
+        lmstore "${args[@]}"

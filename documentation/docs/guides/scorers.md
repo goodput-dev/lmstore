@@ -76,3 +76,53 @@ from events()
 | where event.name = "lmstore.score"
 | summarize n = count(), mean = avg(event.attributes.score.value) by event.attributes.score.name
 ```
+
+## Gate CI on scores
+
+`lmstore eval` exits with status 1 when a threshold is missed, so a CI job
+can fail on a quality regression:
+
+```bash
+lmstore eval --server https://lmstore.example.com --api-key "$LMSTORE_API_KEY" -p my-app \
+  --query 'from spans() | where span.resource.service_name = "my-app-ci" and span.start_time > ago(1h)' \
+  --scorers scorers/ \
+  --min-pass-rate 0.95 \
+  --min-mean relevance=0.8 \
+  --fail-on-empty \
+  --summary-markdown "$GITHUB_STEP_SUMMARY"
+```
+
+| Flag | Fails when |
+|---|---|
+| `--min-pass-rate RATE` | any scorer with a threshold passes fewer than `RATE` (0 to 1) of the spans |
+| `--min-mean SCORER=VALUE` | that scorer's mean is below `VALUE`, or it produced no scores (repeatable) |
+| `--fail-on-empty` | the query selected no spans |
+
+`--summary-markdown PATH` appends the summary table and the gate's result
+to a file, such as GitHub's job summary.
+
+### GitHub Action
+
+The `actions/eval` action in this repository installs `lmstore` from a
+release and runs the gate:
+
+```yaml
+- uses: goodput-dev/lmstore/actions/eval@v0.2.0
+  with:
+    server: https://lmstore.example.com
+    api-key: ${{ secrets.LMSTORE_API_KEY }}
+    project: my-app
+    query: from spans() | where span.resource.service_name = "my-app-ci" and span.start_time > ago(1h)
+    scorers: scorers/
+    min-pass-rate: "0.95"
+    min-mean: |
+      relevance=0.8
+```
+
+A typical setup runs the app's test suite against
+[simllm](https://github.com/goodput-dev/simllm) or a real model, with its
+traces sent to LMStore under a CI service name. The gate step then runs
+afterwards. Inputs: `server`, `api-key`, `project`, `query`, `scorers` and
+`only` (one per line), `min-pass-rate`, `min-mean` (one `scorer=value` per
+line), `fail-on-empty` (default `true`) and `version` (default `latest`; an
+`lmstore` already on `PATH` is used as is).
