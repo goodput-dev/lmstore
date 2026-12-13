@@ -67,6 +67,7 @@ nav:
     - Ingest (OTLP): api/otlp-ingest.md
     - Langfuse and LangSmith SDKs: api/sdk-compat.md
     - Coding Agents: guides/coding-agents.md
+    - LLM SDKs and Frameworks: guides/llm-frameworks.md
     - Harness Profiles: guides/harness-profiles.md
     - VS Code Extension: guides/vscode.md
     - Scoring Spans: guides/scorers.md

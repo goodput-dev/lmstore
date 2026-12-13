@@ -1,0 +1,52 @@
+# simllm (https://github.com/goodput-dev/simllm) as the LLM upstream for the
+# example checks: OpenAI- and Anthropic-compatible, no errors, short replies.
+#   simllm serve -c examples/simllm.yaml -l 127.0.0.1:8081
+server:
+  listen: 127.0.0.1:8081
+  seed: 42
+
+profiles:
+  - name: gpt-4o-mini
+    protocol: openai
+    model_family: chat
+    latency:
+      ttft_ms: { dist: lognormal, p50: 50, p95: 120 }
+      itl_ms: { dist: normal_pos, mean: 2, jitter_pct: 25 }
+    tokens:
+      input_overhead_tokens: 8
+      output_len_tokens: { dist: negbin, mean: 30, dispersion: 0.6 }
+    pricing:
+      input_per_1k: 0.00015
+      output_per_1k: 0.0006
+
+  - name: claude-3-sonnet
+    protocol: openai
+    model_family: chat
+    latency:
+      ttft_ms: { dist: lognormal, p50: 50, p95: 120 }
+      itl_ms: { dist: normal_pos, mean: 2, jitter_pct: 25 }
+    tokens:
+      input_overhead_tokens: 8
+      output_len_tokens: { dist: negbin, mean: 30, dispersion: 0.6 }
+    pricing:
+      input_per_1k: 0.003
+      output_per_1k: 0.015
+
+# Required by simllm's config; only used by `simllm bench`.
+bots:
+  - name: user
+    weight: 1.0
+    prompt_set: general
+    turns: { dist: negbin, mean: 2, dispersion: 0.8 }
+    output_len_tokens: { dist: negbin, mean: 30, dispersion: 0.5 }
+
+observability:
+  otel:
+    enabled: false
+    endpoint: http://127.0.0.1:4318
+  prometheus:
+    enabled: false
+    listen: 127.0.0.1:19090
+
+storage:
+  path: ./simllm_data
