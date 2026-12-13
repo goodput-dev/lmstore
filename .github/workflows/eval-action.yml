@@ -53,11 +53,9 @@ jobs:
         with:
           server: http://127.0.0.1:8080
           project: demo
-          only: |
-            latency
-            errors
-          min-pass-rate: "0.5"
-          min-mean: errors=0.5
+          only: errors
+          min-pass-rate: "0.9"
+          min-mean: errors=0.9
 
       - name: Gate that must fail
         id: strict
@@ -66,7 +64,11 @@ jobs:
         with:
           server: http://127.0.0.1:8080
           project: demo
-          min-mean: latency=1.01
+          # The fixtures' model calls take seconds: the latency scorer fails them.
+          only: |
+            errors
+            latency
+          min-pass-rate: "0.5"
 
       - name: Check the strict gate failed
         run: test "${{ steps.strict.outcome }}" = failure
