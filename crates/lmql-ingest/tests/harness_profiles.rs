@@ -589,3 +589,56 @@ fn llm_app_conventions() {
         );
     }
 }
+
+#[test]
+fn usage_metrics_count_calls_tokens_cost_and_decisions() {
+    use lmql_core::metrics::{
+        LLM_CALLS_TOTAL, LLM_COST_USD_TOTAL, LLM_TOKENS_TOTAL, TOOL_DECISIONS_TOTAL,
+    };
+    use lmql_ingest::profiles::usage::{record_event, record_span};
+
+    // Codex: one model call (the response.completed sse_event), cost on the
+    // separate turn_cost event, two tool decisions.
+    for e in events("codex") {
+        record_event(&e);
+    }
+    let codex = ["p", "codex", "gpt-5-codex"];
+    assert_eq!(LLM_CALLS_TOTAL.with_label_values(&codex).get(), 1);
+    let tokens = |l: [&str; 3], t: &str| {
+        LLM_TOKENS_TOTAL
+            .with_label_values(&[l[0], l[1], l[2], t])
+            .get()
+    };
+    assert_eq!(tokens(codex, "input"), 8200);
+    assert_eq!(tokens(codex, "output"), 640);
+    assert!(LLM_COST_USD_TOTAL.with_label_values(&codex).get() > 0.0);
+    assert_eq!(
+        TOOL_DECISIONS_TOTAL
+            .with_label_values(&["p", "codex", "apply_patch", "reject"])
+            .get(),
+        1
+    );
+
+    // Copilot CLI: model-call spans only; the agent span repeats their usage
+    // and is not counted.
+    let s = spans("copilot-cli");
+    for span in &s {
+        record_span(span);
+    }
+    let calls = llm_calls(&s);
+    let model = text(calls[0], "gen_ai.request.model").unwrap();
+    let harness = [calls[0].project.as_str(), "copilot", model.as_str()];
+    let in_fixture: i64 = calls
+        .iter()
+        .filter(|c| text(c, "gen_ai.request.model").as_deref() == Some(model.as_str()))
+        .filter_map(|c| int(c, "gen_ai.usage.input_tokens"))
+        .sum();
+    assert_eq!(tokens(harness, "input") as i64, in_fixture);
+    assert_eq!(
+        LLM_CALLS_TOTAL.with_label_values(&harness).get() as usize,
+        calls
+            .iter()
+            .filter(|c| text(c, "gen_ai.request.model").as_deref() == Some(model.as_str()))
+            .count()
+    );
+}

@@ -5,9 +5,11 @@
 
 use once_cell::sync::Lazy;
 use prometheus::{
-    Gauge, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, Opts,
-    Registry,
+    CounterVec, Gauge, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge,
+    Opts, Registry,
 };
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 
 /// Global metrics registry
 pub static REGISTRY: Lazy<Registry> = Lazy::new(Registry::new);
@@ -386,6 +388,159 @@ pub fn record_ingest_auth_failure(transport: &str) {
     INGEST_AUTH_FAILURES.with_label_values(&[transport]).inc();
 }
 
+// ============================================================================
+// LLM usage (from model calls, coding-agent events and tool decisions)
+// ============================================================================
+
+fn llm_counter(name: &str, help: &str, labels: &[&str]) -> IntCounterVec {
+    let counter = IntCounterVec::new(Opts::new(name, help), labels)
+        .unwrap_or_else(|e| panic!("Failed to create {name}: {e}"));
+    REGISTRY
+        .register(Box::new(counter.clone()))
+        .unwrap_or_else(|e| panic!("Failed to register {name}: {e}"));
+    counter
+}
+
+/// Model calls, by project, harness (agent or service) and model
+pub static LLM_CALLS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    llm_counter(
+        "lmql_llm_calls_total",
+        "Model calls ingested (spans and events marked agent.event.kind = llm_call)",
+        &["project", "harness", "model"],
+    )
+});
+
+/// Tokens of model calls, by project, harness, model and token type
+pub static LLM_TOKENS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    llm_counter(
+        "lmql_llm_tokens_total",
+        "Tokens of ingested model calls, by type (input, output, cache_read, cache_write, reasoning)",
+        &["project", "harness", "model", "type"],
+    )
+});
+
+/// Reported cost in US dollars, by project, harness and model
+pub static LLM_COST_USD_TOTAL: Lazy<CounterVec> = Lazy::new(|| {
+    let counter = CounterVec::new(
+        Opts::new(
+            "lmql_llm_cost_usd_total",
+            "Cost reported by the agent or library (usually an estimate), in US dollars",
+        ),
+        &["project", "harness", "model"],
+    )
+    .expect("Failed to create LLM_COST_USD_TOTAL metric");
+    REGISTRY
+        .register(Box::new(counter.clone()))
+        .expect("Failed to register LLM_COST_USD_TOTAL metric");
+    counter
+});
+
+/// Tool decisions of coding agents, by project, harness, tool and decision
+pub static TOOL_DECISIONS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    llm_counter(
+        "lmql_tool_decisions_total",
+        "Tool decisions of coding agents (accept, reject, modify, ...)",
+        &["project", "harness", "tool", "decision"],
+    )
+});
+
+/// Most distinct label sets kept per LLM usage metric; later ones are
+/// counted under `other` so a stream of unique model or tool names cannot
+/// grow `/metrics` without bound.
+pub const LLM_LABEL_SET_LIMIT: usize = 2000;
+
+/// Label sets seen, per metric.
+type LabelSets = HashMap<&'static str, HashSet<Vec<String>>>;
+
+static LLM_LABEL_SETS: Lazy<Mutex<LabelSets>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+fn bounded_labels(metric: &'static str, values: &[&str], collapse: usize) -> Vec<String> {
+    let mut all = LLM_LABEL_SETS.lock().unwrap_or_else(|e| e.into_inner());
+    bound(
+        all.entry(metric).or_default(),
+        values,
+        collapse,
+        LLM_LABEL_SET_LIMIT,
+    )
+}
+
+/// `values` if already seen or if fewer than `limit` sets are known (and
+/// remember them); otherwise the values with labels from index `collapse`
+/// on replaced by `other`.
+fn bound(
+    seen: &mut HashSet<Vec<String>>,
+    values: &[&str],
+    collapse: usize,
+    limit: usize,
+) -> Vec<String> {
+    let key: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+    if seen.contains(&key) {
+        return key;
+    }
+    if seen.len() < limit {
+        seen.insert(key.clone());
+        return key;
+    }
+    key.into_iter()
+        .enumerate()
+        .map(|(i, v)| {
+            if i >= collapse {
+                "other".to_string()
+            } else {
+                v
+            }
+        })
+        .collect()
+}
+
+/// One model call's usage, for [`record_llm_usage`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LlmUsage<'a> {
+    pub project: &'a str,
+    pub harness: &'a str,
+    pub model: &'a str,
+    /// Count this record as a model call (false: cost only, e.g. Codex's turn cost)
+    pub call: bool,
+    pub tokens_in: Option<i64>,
+    pub tokens_out: Option<i64>,
+    pub tokens_cache_read: Option<i64>,
+    pub tokens_cache_write: Option<i64>,
+    pub tokens_reasoning: Option<i64>,
+    pub cost_usd: Option<f64>,
+}
+
+/// Record a model call's count, tokens and cost.
+pub fn record_llm_usage(u: &LlmUsage<'_>) {
+    let labels = bounded_labels("calls", &[u.project, u.harness, u.model], 2);
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    if u.call {
+        LLM_CALLS_TOTAL.with_label_values(&labels).inc();
+    }
+    for (kind, n) in [
+        ("input", u.tokens_in),
+        ("output", u.tokens_out),
+        ("cache_read", u.tokens_cache_read),
+        ("cache_write", u.tokens_cache_write),
+        ("reasoning", u.tokens_reasoning),
+    ] {
+        if let Some(n) = n.filter(|n| *n > 0) {
+            LLM_TOKENS_TOTAL
+                .with_label_values(&[labels[0], labels[1], labels[2], kind])
+                .inc_by(n as u64);
+        }
+    }
+    if let Some(c) = u.cost_usd.filter(|c| c.is_finite() && *c > 0.0) {
+        LLM_COST_USD_TOTAL.with_label_values(&labels).inc_by(c);
+    }
+}
+
+/// Record a coding agent's tool decision.
+pub fn record_tool_decision(project: &str, harness: &str, tool: &str, decision: &str) {
+    let labels = bounded_labels("tools", &[project, harness, tool, decision], 2);
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    TOOL_DECISIONS_TOTAL.with_label_values(&labels).inc();
+}
+
 /// Encode metrics in Prometheus text format
 pub fn encode_metrics() -> Result<Vec<u8>, prometheus::Error> {
     use prometheus::Encoder;
@@ -410,6 +565,61 @@ mod tests {
         // Verify they're registered
         let metrics = REGISTRY.gather();
         assert!(!metrics.is_empty());
+    }
+
+    #[test]
+    fn llm_usage_counts_calls_tokens_and_cost() {
+        let u = LlmUsage {
+            project: "p-llm-test",
+            harness: "codex",
+            model: "gpt-5-codex",
+            call: true,
+            tokens_in: Some(100),
+            tokens_out: Some(20),
+            tokens_cache_read: Some(0),
+            cost_usd: Some(0.5),
+            ..Default::default()
+        };
+        record_llm_usage(&u);
+        record_llm_usage(&LlmUsage {
+            call: false,
+            tokens_in: None,
+            tokens_out: None,
+            ..u
+        });
+        let labels = ["p-llm-test", "codex", "gpt-5-codex"];
+        assert_eq!(LLM_CALLS_TOTAL.with_label_values(&labels).get(), 1);
+        assert!((LLM_COST_USD_TOTAL.with_label_values(&labels).get() - 1.0).abs() < 1e-9);
+        let tokens = |t| {
+            LLM_TOKENS_TOTAL
+                .with_label_values(&[labels[0], labels[1], labels[2], t])
+                .get()
+        };
+        assert_eq!(
+            (tokens("input"), tokens("output"), tokens("cache_read")),
+            (100, 20, 0)
+        );
+        record_tool_decision("p-llm-test", "codex", "shell", "reject");
+        assert_eq!(
+            TOOL_DECISIONS_TOTAL
+                .with_label_values(&["p-llm-test", "codex", "shell", "reject"])
+                .get(),
+            1
+        );
+        let text = String::from_utf8(encode_metrics().unwrap()).unwrap();
+        assert!(text.contains("lmql_llm_calls_total{harness=\"codex\",model=\"gpt-5-codex\",project=\"p-llm-test\"} 1"));
+    }
+
+    #[test]
+    fn label_sets_beyond_the_limit_become_other() {
+        let mut seen = HashSet::new();
+        assert_eq!(bound(&mut seen, &["p", "h", "m1"], 2, 2), ["p", "h", "m1"]);
+        assert_eq!(bound(&mut seen, &["p", "h", "m2"], 2, 2), ["p", "h", "m2"]);
+        assert_eq!(
+            bound(&mut seen, &["p", "h", "m3"], 2, 2),
+            ["p", "h", "other"]
+        );
+        assert_eq!(bound(&mut seen, &["p", "h", "m1"], 2, 2), ["p", "h", "m1"]);
     }
 
     #[test]

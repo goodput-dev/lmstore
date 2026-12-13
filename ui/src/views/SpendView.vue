@@ -4,63 +4,30 @@ import { api } from '../api/client'
 import { session } from '../api/session'
 import BarList from '../components/BarList.vue'
 import WindowPicker from '../components/WindowPicker.vue'
-import { formatCost, formatDuration, formatNumber, num } from '../lib/format'
-import { eventSpendByModel, sortBy, spanUsageByModel, type Window } from '../lib/lmql'
-
-interface ModelRow {
-  model: string
-  source: string
-  calls: number
-  tokensIn: number
-  tokensOut: number
-  cacheRead: number
-  cost: number | null
-  p95: number | null
-}
+import { formatCost, formatDuration, formatNumber } from '../lib/format'
+import { eventSpendByModel, metricCostByModel, sortBy, spanUsageByModel, type Window } from '../lib/lmql'
+import { mergeSpend, type SpendRow } from '../lib/merge'
 
 const window = ref<Window>('7d')
 const loading = ref(false)
 const errors = ref<string[]>([])
-const rows = ref<ModelRow[]>([])
+const rows = ref<SpendRow[]>([])
 
 async function load() {
   if (!session.project) return
   loading.value = true
   errors.value = []
-  const [spans, events] = await Promise.allSettled([
+  const [spans, events, metrics] = await Promise.allSettled([
     api.query(spanUsageByModel(window.value), session.project),
     api.query(eventSpendByModel(window.value), session.project),
+    api.query(metricCostByModel(window.value), session.project),
   ])
-  const out: ModelRow[] = []
-  if (spans.status === 'fulfilled') {
-    for (const r of spans.value.rows) {
-      out.push({
-        model: String(r['span.attributes.gen_ai.request.model']),
-        source: 'traces',
-        calls: num(r.calls),
-        tokensIn: num(r.tokens_in),
-        tokensOut: num(r.tokens_out),
-        cacheRead: 0,
-        cost: null,
-        p95: r.p95_ms === null || r.p95_ms === undefined ? null : num(r.p95_ms),
-      })
-    }
-  } else errors.value.push(String(spans.reason?.message ?? spans.reason))
-  if (events.status === 'fulfilled') {
-    for (const r of events.value.rows) {
-      out.push({
-        model: String(r.group_0),
-        source: String(r.group_1 || 'agent events'),
-        calls: num(r.calls),
-        tokensIn: num(r.tokens_in),
-        tokensOut: num(r.tokens_out),
-        cacheRead: num(r.cache_read),
-        cost: r.cost === null || r.cost === undefined ? null : num(r.cost),
-        p95: null,
-      })
-    }
-  } else errors.value.push(String(events.reason?.message ?? events.reason))
-  rows.value = sortBy(out, (r) => (r.cost ?? 0) * 1e9 + r.tokensIn + r.tokensOut)
+  const got = (r: PromiseSettledResult<{ rows: Record<string, unknown>[] }>) => {
+    if (r.status === 'fulfilled') return r.value.rows
+    errors.value.push(String(r.reason?.message ?? r.reason))
+    return []
+  }
+  rows.value = sortBy(mergeSpend(got(spans), got(events), got(metrics)), (r) => (r.cost ?? 0) * 1e9 + r.tokensIn + r.tokensOut)
   loading.value = false
 }
 
@@ -72,16 +39,18 @@ const totals = computed(() => ({
   cacheRead: rows.value.reduce((s, r) => s + r.cacheRead, 0),
 }))
 
-const byModel = (pick: (r: ModelRow) => number) => {
+const byKey = (key: (r: SpendRow) => string, pick: (r: SpendRow) => number) => {
   const m = new Map<string, number>()
-  for (const r of rows.value) m.set(r.model, (m.get(r.model) ?? 0) + pick(r))
+  for (const r of rows.value) m.set(key(r), (m.get(key(r)) ?? 0) + pick(r))
   return [...m.entries()]
     .map(([label, value]) => ({ label, value }))
     .filter((x) => x.value > 0)
     .sort((a, b) => b.value - a.value)
 }
-const tokensByModel = computed(() => byModel((r) => r.tokensIn + r.tokensOut))
-const costByModel = computed(() => byModel((r) => r.cost ?? 0))
+const tokensByModel = computed(() => byKey((r) => r.model, (r) => r.tokensIn + r.tokensOut))
+const costByModel = computed(() => byKey((r) => r.model, (r) => r.cost ?? 0))
+const costByAgent = computed(() => byKey((r) => r.harness || 'unknown', (r) => r.cost ?? 0))
+const tokensByAgent = computed(() => byKey((r) => r.harness || 'unknown', (r) => r.tokensIn + r.tokensOut))
 const cacheShare = computed(() => {
   const denom = totals.value.tokensIn + totals.value.cacheRead
   return denom ? totals.value.cacheRead / denom : null
@@ -97,8 +66,8 @@ watch(window, load)
       <div>
         <h1>Spend &amp; tokens</h1>
         <div class="sub">
-          By model in {{ session.project }}, last {{ window }}. Tokens from GenAI spans and agent events; cost from
-          agent events (reported by the agent, usually an estimate).
+          By agent and model in {{ session.project }}, last {{ window }}. Tokens from coding-agent events and
+          model-call spans; cost as reported by the agent or library (usually an estimate).
         </div>
       </div>
       <div class="row">
@@ -120,6 +89,17 @@ watch(window, load)
       </div>
     </div>
 
+    <div class="grid cols-2" style="margin-bottom: 16px">
+      <div class="card">
+        <h2>Cost by agent</h2>
+        <BarList :items="costByAgent" :format="formatCost" empty="No cost reported in this window." />
+      </div>
+      <div class="card">
+        <h2>Tokens by agent (input + output)</h2>
+        <BarList :items="tokensByAgent" :format="formatNumber" empty="No model calls in this window." />
+      </div>
+    </div>
+
     <div class="grid cols-2">
       <div class="card">
         <h2>Tokens by model (input + output)</h2>
@@ -136,6 +116,7 @@ watch(window, load)
         <thead>
           <tr>
             <th>Model</th>
+            <th>Agent / service</th>
             <th>Source</th>
             <th class="num">Calls</th>
             <th class="num">Input</th>
@@ -146,9 +127,10 @@ watch(window, load)
           </tr>
         </thead>
         <tbody>
-          <tr v-for="r in rows" :key="`${r.model}-${r.source}`">
+          <tr v-for="r in rows" :key="`${r.model}-${r.harness}-${r.source}`">
             <td>{{ r.model }}</td>
-            <td><span class="pill">{{ r.source }}</span></td>
+            <td><span class="pill">{{ r.harness || 'unknown' }}</span></td>
+            <td class="muted">{{ r.source }}</td>
             <td class="num">{{ formatNumber(r.calls) }}</td>
             <td class="num">{{ formatNumber(r.tokensIn) }}</td>
             <td class="num">{{ formatNumber(r.tokensOut) }}</td>

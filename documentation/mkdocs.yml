@@ -69,6 +69,7 @@ nav:
     - Coding Agents: guides/coding-agents.md
     - LLM SDKs and Frameworks: guides/llm-frameworks.md
     - Harness Profiles: guides/harness-profiles.md
+    - Prometheus and Grafana: guides/prometheus.md
     - VS Code Extension: guides/vscode.md
     - Scoring Spans: guides/scorers.md
   - Why LMQL?: comparison.md

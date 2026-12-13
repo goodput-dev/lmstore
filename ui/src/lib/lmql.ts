@@ -5,9 +5,10 @@
 // - `sort` and `where` after `summarize` do not take effect yet, so
 //   summaries are sorted client-side (see sortBy below).
 // - Unaliased `by` expressions come back as `group_0`, `group_1`, ...
-// - Event columns (`event.session_id`, `event.model`, ...) are filled by
-//   harness profiles; until a profile matches, the raw attribute is used
-//   through `coalesce` (Claude Code / Codex / Gemini attribute names).
+// - Event columns (`event.session_id`, `event.model`, ...) and the span
+//   attributes `agent.event.kind`, `agent.harness.name`, `gen_ai.*` are
+//   filled by harness profiles on ingest. Data stored before profiles
+//   existed falls back to raw attributes through `coalesce`.
 
 export type Window = '1h' | '24h' | '7d' | '30d'
 
@@ -29,7 +30,32 @@ export const EV = {
   cacheRead: 'coalesce(event.tokens_cache_read, event.attributes.cache_read_tokens)',
   cost: 'coalesce(event.cost_usd, event.attributes.cost_usd)',
   decision: 'coalesce(event.tool_decision, event.attributes.decision)',
+  kind: 'event.attributes.agent.event.kind',
+  profile: 'event.attributes.lmstore.profile',
 }
+
+/** Span fields (canonical attributes set by harness profiles). */
+export const SP = {
+  kind: 'span.attributes.agent.event.kind',
+  profile: 'span.attributes.lmstore.profile',
+  harness: 'coalesce(span.attributes.agent.harness.name, span.resource.service_name)',
+  session: 'span.attributes.gen_ai.conversation.id',
+  model: 'span.attributes.gen_ai.request.model',
+  tokensIn: 'span.attributes.gen_ai.usage.input_tokens',
+  tokensOut: 'span.attributes.gen_ai.usage.output_tokens',
+  cacheRead: 'span.attributes.gen_ai.usage.cache_read.input_tokens',
+  cost: 'span.attributes.agent.cost.usd',
+}
+
+/** Model-call spans: marked llm_call by a profile, or unprofiled GenAI spans. */
+const SPAN_LLM = `(${SP.kind} = "llm_call" or (${SP.profile} is null and ${SP.kind} is null and ${SP.model} is not null))`
+
+/**
+ * Model-call events: marked llm_call, or (no profile matched, e.g. data stored
+ * before profiles) carrying a model. A matched profile's other events carry
+ * the session's model too but are not model calls.
+ */
+const EVENT_LLM = `(${EV.kind} = "llm_call" or (${EV.profile} is null and ${EV.kind} is null and ${EV.model} is not null))`
 
 const ERROR = 'span.status matches "^error"'
 
@@ -63,17 +89,27 @@ export function eventSessions(window: Window, limit = 500): string {
   return [
     'from events()',
     `| where event.time > ago(${window}) and ${EV.session} is not null`,
-    `| summarize events = count(), started = min(event.time), last = max(event.time), cost = sum(${EV.cost}), tokens_in = sum(${EV.tokensIn}), tokens_out = sum(${EV.tokensOut}), cache_read = sum(${EV.cacheRead}), decisions = count(${EV.decision}), rejects = sum(case when ${EV.decision} = "reject" then 1 else 0 end) by ${EV.session}, ${EV.harness}`,
+    `| summarize events = count(), calls = sum(case when ${EVENT_LLM} then 1 else 0 end), started = min(event.time), last = max(event.time), cost = sum(${EV.cost}), tokens_in = sum(${EV.tokensIn}), tokens_out = sum(${EV.tokensOut}), cache_read = sum(${EV.cacheRead}), decisions = count(${EV.decision}), rejects = sum(case when ${EV.decision} = "reject" then 1 else 0 end) by ${EV.session}, ${EV.harness}`,
     `| limit ${limit}`,
   ].join('\n')
 }
 
-/** Sessions from spans that carry a conversation id (GenAI semconv). */
-export function spanSessions(window: Window, limit = 500): string {
+/** Traces that belong to a session (any span with gen_ai.conversation.id): group_2 = harness. */
+export function sessionTraces(window: Window, limit = 2000): string {
   return [
     'from spans()',
-    `| where span.start_time > ago(${window}) and span.attributes.gen_ai.conversation.id is not null`,
-    '| summarize span_count = count(), started = min(span.start_time), last = max(span.end_time), tokens_in = sum(span.attributes.gen_ai.usage.input_tokens), tokens_out = sum(span.attributes.gen_ai.usage.output_tokens) by span.attributes.gen_ai.conversation.id, span.resource.service_name',
+    `| where span.start_time > ago(${window}) and ${SP.session} is not null`,
+    `| summarize span_count = count(), started = min(span.start_time), last = max(span.end_time) by span.trace_id, ${SP.session}, ${SP.harness}`,
+    `| limit ${limit}`,
+  ].join('\n')
+}
+
+/** Model-call usage per trace (joined to sessions through sessionTraces). */
+export function traceUsage(window: Window, limit = 5000): string {
+  return [
+    'from spans()',
+    `| where span.start_time > ago(${window}) and ${SPAN_LLM}`,
+    `| summarize calls = count(), tokens_in = sum(${SP.tokensIn}), tokens_out = sum(${SP.tokensOut}), cache_read = sum(${SP.cacheRead}), cost = sum(${SP.cost}) by span.trace_id`,
     `| limit ${limit}`,
   ].join('\n')
 }
@@ -84,37 +120,56 @@ export function sessionEvents(sessionId: string, limit = 2000): string {
     'from events()',
     `| where ${EV.session} = ${str(sessionId)}`,
     '| sort event.time asc',
-    '| select event.time, event.name, event.model, event.tokens_in, event.tokens_out, event.tokens_cache_read, event.cost_usd, event.tool_name, event.tool_decision, event.duration_ms, event.attributes.event.name, event.attributes.model, event.attributes.input_tokens, event.attributes.output_tokens, event.attributes.cache_read_tokens, event.attributes.cost_usd, event.attributes.tool_name, event.attributes.decision, event.attributes.duration_ms, event.attributes.prompt.id',
+    '| select event.time, event.name, event.harness, event.attributes.agent.event.kind, event.attributes.lmstore.profile, event.model, event.tokens_in, event.tokens_out, event.tokens_cache_read, event.cost_usd, event.tool_name, event.tool_decision, event.duration_ms, event.attributes.event.name, event.attributes.model, event.attributes.input_tokens, event.attributes.output_tokens, event.attributes.cache_read_tokens, event.attributes.cost_usd, event.attributes.tool_name, event.attributes.decision, event.attributes.duration_ms, event.attributes.prompt.id',
     `| limit ${limit}`,
   ].join('\n')
 }
 
-/** Spans of one session (by conversation id), in order. */
-export function sessionSpans(sessionId: string, limit = 2000): string {
+/** Trace ids of one session. */
+export function sessionTraceIds(sessionId: string, limit = 200): string {
   return [
     'from spans()',
-    `| where span.attributes.gen_ai.conversation.id = ${str(sessionId)}`,
-    '| sort span.start_time asc',
-    '| select span.trace_id, span.name, span.start_time, span.duration_ms, span.status, span.attributes.gen_ai.request.model, span.attributes.gen_ai.usage.input_tokens, span.attributes.gen_ai.usage.output_tokens',
+    `| where ${SP.session} = ${str(sessionId)}`,
+    '| summarize n = count() by span.trace_id',
     `| limit ${limit}`,
   ].join('\n')
 }
 
-/** Tokens and calls by model, from GenAI spans. */
+/** Every span of the given traces, in order. */
+export function spansOfTraces(traceIds: string[], limit = 5000): string {
+  return [
+    'from spans()',
+    `| where span.trace_id in (${traceIds.map(str).join(', ')})`,
+    '| sort span.start_time asc',
+    `| select span.trace_id, span.name, span.start_time, span.duration_ms, span.status, ${SP.kind}, ${SP.model}, ${SP.tokensIn}, ${SP.tokensOut}, ${SP.cost}, span.attributes.gen_ai.tool.name, span.attributes.agent.harness.name, ${SP.profile}`,
+    `| limit ${limit}`,
+  ].join('\n')
+}
+
+/** Model calls by model and harness, from spans: group_0 = model, group_1 = harness. */
 export function spanUsageByModel(window: Window): string {
   return [
     'from spans()',
-    `| where span.start_time > ago(${window}) and span.attributes.gen_ai.request.model is not null`,
-    '| summarize calls = count(), tokens_in = sum(span.attributes.gen_ai.usage.input_tokens), tokens_out = sum(span.attributes.gen_ai.usage.output_tokens), p95_ms = p95(span.duration_ms) by span.attributes.gen_ai.request.model',
+    `| where span.start_time > ago(${window}) and ${SPAN_LLM}`,
+    `| summarize calls = count(), tokens_in = sum(${SP.tokensIn}), tokens_out = sum(${SP.tokensOut}), cache_read = sum(${SP.cacheRead}), cost = sum(${SP.cost}), p95_ms = p95(span.duration_ms) by coalesce(${SP.model}, "unknown"), ${SP.harness}`,
   ].join('\n')
 }
 
-/** Cost, tokens and calls by model and harness, from events: group_0 = model, group_1 = harness. */
+/** Model calls, tokens and cost by model and harness, from events: group_0 = model, group_1 = harness. */
 export function eventSpendByModel(window: Window): string {
   return [
     'from events()',
     `| where event.time > ago(${window}) and ${EV.model} is not null`,
-    `| summarize calls = count(), cost = sum(${EV.cost}), tokens_in = sum(${EV.tokensIn}), tokens_out = sum(${EV.tokensOut}), cache_read = sum(${EV.cacheRead}) by ${EV.model}, ${EV.harness}`,
+    `| summarize calls = sum(case when ${EVENT_LLM} then 1 else 0 end), cost = sum(${EV.cost}), tokens_in = sum(${EV.tokensIn}), tokens_out = sum(${EV.tokensOut}), cache_read = sum(${EV.cacheRead}) by ${EV.model}, ${EV.harness}`,
+  ].join('\n')
+}
+
+/** Cost reported only as a metric (Cursor, Cline): group_0 = model, group_1 = harness. */
+export function metricCostByModel(window: Window): string {
+  return [
+    'from metrics()',
+    `| where metric.time > ago(${window}) and metric.attributes.agent.metric = "agent.cost.usd"`,
+    '| summarize cost = sum(metric.value) by coalesce(metric.model, "unknown"), coalesce(metric.harness, metric.service_name)',
   ].join('\n')
 }
 

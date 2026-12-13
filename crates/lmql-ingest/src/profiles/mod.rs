@@ -36,6 +36,7 @@ use std::path::Path;
 
 mod dedupe;
 pub use dedupe::Deduper;
+pub mod usage;
 
 /// Attribute recording which profiles normalised a record (comma-separated).
 pub const PROFILE_ATTR: &str = "lmstore.profile";

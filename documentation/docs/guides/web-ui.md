@@ -50,13 +50,18 @@ span.
 
 ![Trace waterfall](https://raw.githubusercontent.com/goodput-dev/lmstore/main/docs/assets/ui-trace.png)
 
-**Sessions.** Coding-agent sessions with tokens, cache reads, cost and
-rejected tool decisions.
+**Sessions.** One row per session from every source: coding agents that
+report on events (Claude Code, Codex, Gemini CLI, Qwen Code, Cline, Cursor,
+Kiro), agents and apps that report on spans (Copilot, OpenCode, Goose, and
+LLM libraries that set `gen_ai.conversation.id`), with model calls, tokens,
+cache reads, cost and rejected tool decisions. An agent that sends both
+events and traces is counted once.
 
 ![Coding-agent sessions](https://raw.githubusercontent.com/goodput-dev/lmstore/main/docs/assets/ui-sessions.png)
 
-**Agent session.** Every prompt, model call and tool decision of one Claude
-Code session.
+**Agent session.** Every prompt, model call, tool decision and cost record of
+one session (here Codex CLI), or the spans of its traces for span-based
+agents.
 
 ![Coding-agent session](https://raw.githubusercontent.com/goodput-dev/lmstore/main/docs/assets/ui-session.png)
 
@@ -64,7 +69,9 @@ Code session.
 
 ![LMQL console](https://raw.githubusercontent.com/goodput-dev/lmstore/main/docs/assets/ui-query.png)
 
-**Spend.**
+**Spend.** Cost and tokens by agent and by model. Cost is what the agent or
+library reported (usually an estimate); cost reported only as a metric
+(Cursor) is used when the agent's events carry none.
 
 ![Tokens and cost by model](https://raw.githubusercontent.com/goodput-dev/lmstore/main/docs/assets/ui-spend.png)
 

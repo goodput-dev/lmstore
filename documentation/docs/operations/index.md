@@ -56,10 +56,13 @@ lmstore admin ready --server http://localhost:8080
 
 LMQL exposes Prometheus metrics on the configured metrics address (default: `:9090`):
 
-- `lmql_spans_ingested_total` - Total spans ingested
-- `lmql_query_duration_seconds` - Query execution time histogram
+- `lmql_ingest_spans_total` - Total spans ingested
+- `lmql_query_latency_seconds` - Query execution time histogram
 - `lmql_segments_total` - Number of segments
 - `lmql_query_in_flight` - Currently executing queries
+- `lmql_llm_calls_total`, `lmql_llm_tokens_total`, `lmql_llm_cost_usd_total`,
+  `lmql_tool_decisions_total` - model calls, tokens, cost and tool decisions
+  by project, agent and model (see [Prometheus and Grafana](../guides/prometheus.md))
 
 ## Key Configuration
 
