@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -110,15 +110,15 @@ tempfile = "3.10"
 criterion = { version = "0.5", features = ["async_tokio", "html_reports"] }
 
 # Internal crates
-lmql-core = { path = "crates/lmql-core", version = "0.2.0" }
-lmql-auth = { path = "crates/lmql-auth", version = "0.2.0" }
-lmql-eval = { path = "crates/lmql-eval", version = "0.2.0" }
-lmql-storage = { path = "crates/lmql-storage", version = "0.2.0" }
-lmql-index = { path = "crates/lmql-index", version = "0.2.0" }
-lmql-ingest = { path = "crates/lmql-ingest", version = "0.2.0" }
-lmql-transport = { path = "crates/lmql-transport", version = "0.2.0" }
-lmql-server = { path = "crates/lmql-server", version = "0.2.0" }
-lmql-query = { path = "crates/lmql-query", version = "0.2.0" }
+lmql-core = { path = "crates/lmql-core", version = "0.2.1" }
+lmql-auth = { path = "crates/lmql-auth", version = "0.2.1" }
+lmql-eval = { path = "crates/lmql-eval", version = "0.2.1" }
+lmql-storage = { path = "crates/lmql-storage", version = "0.2.1" }
+lmql-index = { path = "crates/lmql-index", version = "0.2.1" }
+lmql-ingest = { path = "crates/lmql-ingest", version = "0.2.1" }
+lmql-transport = { path = "crates/lmql-transport", version = "0.2.1" }
+lmql-server = { path = "crates/lmql-server", version = "0.2.1" }
+lmql-query = { path = "crates/lmql-query", version = "0.2.1" }
 
 [profile.release]
 lto = true

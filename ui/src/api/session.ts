@@ -23,6 +23,21 @@ export function currentProject(): Project | undefined {
   return session.me?.projects.find((p) => p.slug === session.project)
 }
 
+/** Authentication is off (`--no-auth`): there are no projects and queries read all stored data. */
+export function authDisabled(): boolean {
+  return session.config?.auth_enabled === false
+}
+
+/** True when the views can query: a project is selected, or authentication is off. */
+export function canQuery(): boolean {
+  return Boolean(session.project) || authDisabled()
+}
+
+/** What the current queries read, for page subtitles. */
+export function scopeLabel(): string {
+  return session.project ?? (authDisabled() ? 'all stored data' : 'no project')
+}
+
 export function selectProject(slug: string | null) {
   session.project = slug
   try {

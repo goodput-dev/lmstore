@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { api } from '../api/client'
-import { session } from '../api/session'
+import { authDisabled, session } from '../api/session'
 import ResultsTable from '../components/ResultsTable.vue'
 import { EXAMPLES } from '../lib/lmql'
 import { useQuery } from '../lib/useQuery'
@@ -79,7 +79,9 @@ function exportCsv() {
     <div class="page-head">
       <div>
         <h1>LMQL console</h1>
-        <div class="sub">Queries run in <b>{{ session.project }}</b>. Sources without a project read it.</div>
+        <div v-if="session.project" class="sub">Queries run in <b>{{ session.project }}</b>. Sources without a project read it.</div>
+        <div v-else-if="authDisabled()" class="sub">Authentication is off: queries read all stored data.</div>
+        <div v-else class="sub">No project selected.</div>
       </div>
       <a href="https://lmstore.goodput.dev/language/overview/" target="_blank" rel="noopener">Language reference</a>
     </div>

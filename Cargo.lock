@@ -2785,7 +2785,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "lmql-auth"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "argon2",
  "chrono",
@@ -2802,7 +2802,7 @@ dependencies = [
 
 [[package]]
 name = "lmql-bench"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arrow",
  "async-trait",
@@ -2831,7 +2831,7 @@ dependencies = [
 
 [[package]]
 name = "lmql-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum 0.7.9",
@@ -2860,7 +2860,7 @@ dependencies = [
 
 [[package]]
 name = "lmql-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytes",
  "chrono",
@@ -2879,7 +2879,7 @@ dependencies = [
 
 [[package]]
 name = "lmql-eval"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rhai",
  "serde",
@@ -2891,7 +2891,7 @@ dependencies = [
 
 [[package]]
 name = "lmql-index"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2910,7 +2910,7 @@ dependencies = [
 
 [[package]]
 name = "lmql-ingest"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2941,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "lmql-query"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arrow",
  "async-trait",
@@ -2966,7 +2966,7 @@ dependencies = [
 
 [[package]]
 name = "lmql-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3008,7 +3008,7 @@ dependencies = [
 
 [[package]]
 name = "lmql-storage"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arrow",
  "async-trait",
@@ -3037,7 +3037,7 @@ dependencies = [
 
 [[package]]
 name = "lmql-transport"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "bytes",

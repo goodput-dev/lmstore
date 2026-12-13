@@ -107,7 +107,7 @@ The `actions/eval` action in this repository installs `lmstore` from a
 release and runs the gate:
 
 ```yaml
-- uses: goodput-dev/lmstore/actions/eval@v0.2.0
+- uses: goodput-dev/lmstore/actions/eval@v0.2.1
   with:
     server: https://lmstore.example.com
     api-key: ${{ secrets.LMSTORE_API_KEY }}

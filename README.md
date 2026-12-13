@@ -230,7 +230,7 @@ LMStore is part of Goodput OSS. Each tool stands on its own; they work best toge
 | **[route-switch](https://github.com/goodput-dev/route-switch)** | Route across providers and let prompts improve themselves: an OpenAI-compatible router with MIPROv2 prompt optimisation and per-route analytics. | [route-switch.goodput.dev](https://route-switch.goodput.dev) |
 | **[goodput](https://github.com/goodput-dev/goodput)** | Drive Goodput from your terminal or scripts: workloads, receipts, guards, estimates and chat. | [docs.goodput.dev](https://docs.goodput.dev) |
 
-LMStore is where the suite's traces land: point ultrallm's or route-switch's OpenTelemetry export at its OTLP port, use simllm as an offline upstream to generate traffic in tests, and query the stored runs to pick the workloads lmdistill should work on.
+LMStore is where the suite's traces land: turn on ultrallm's `lmstore` callback (ultrallm 0.2.0 and later) to store one span per gateway request with tokens and cost, use simllm as an offline upstream to generate traffic in tests, send lmdistill's held-out evals with `lmdistill-train eval --lmstore-otlp`, and query the stored runs to pick the workloads lmdistill should work on. route-switch has no OpenTelemetry export of its own; point it at ultrallm and its requests reach LMStore through the same callback (route-switch → ultrallm → LMStore).
 
 ## Docs and configuration
 

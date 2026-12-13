@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
-import { session } from '../api/session'
+import { canQuery, scopeLabel, session } from '../api/session'
 import WindowPicker from '../components/WindowPicker.vue'
 import { formatDuration, formatTime, num, relativeTime, shortId } from '../lib/format'
 import { rootSpans, sortBy, traceSummaries, type Window } from '../lib/lmql'
@@ -25,7 +25,7 @@ const error = ref('')
 const traces = ref<TraceItem[]>([])
 
 async function load() {
-  if (!session.project) return
+  if (!canQuery()) return
   loading.value = true
   error.value = ''
   try {
@@ -74,7 +74,7 @@ watch(window, load)
     <div class="page-head">
       <div>
         <h1>Traces</h1>
-        <div class="sub">{{ traces.length }} traces in {{ session.project }} · last {{ window }}</div>
+        <div class="sub">{{ traces.length }} traces in {{ scopeLabel() }} · last {{ window }}</div>
       </div>
       <div class="row">
         <input v-model="filter" placeholder="Filter by name, service or id" style="width: 260px" />
@@ -83,7 +83,7 @@ watch(window, load)
       </div>
     </div>
 
-    <div v-if="!session.project" class="card empty">Pick or create a project to see its traces.</div>
+    <div v-if="!canQuery()" class="card empty">Pick or create a project to see its traces.</div>
     <div v-else-if="error" class="error-box">{{ error }}</div>
     <div v-else class="card" style="padding: 0">
       <table class="data">
