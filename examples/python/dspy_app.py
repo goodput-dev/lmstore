@@ -26,6 +26,7 @@ lm = dspy.LM(
     f"openai/{model()}",
     api_base=os.environ.get("OPENAI_BASE_URL"),
     api_key=os.environ.get("OPENAI_API_KEY", "sk-test"),
+    model_type="chat",  # Chat Completions: what simllm and most compatible servers serve
     max_tokens=64,
     cache=False,
 )
