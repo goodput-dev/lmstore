@@ -2,7 +2,7 @@
   "name": "lmstore",
   "displayName": "LMStore",
   "description": "Recent traces and coding-agent sessions from an LMStore server, and one command to send this editor's agents' telemetry to it",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "goodput",
   "license": "Apache-2.0",
   "repository": {
