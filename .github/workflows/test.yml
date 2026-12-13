@@ -110,3 +110,26 @@ jobs:
           name: lmstore
           path: target/release/lmstore
           if-no-files-found: error
+
+  web:
+    name: Web UI and VS Code extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Web UI (typecheck, build, test, audit)
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+          npm test
+          npm audit --audit-level=low
+      - name: VS Code extension (unit tests, package, audit)
+        working-directory: extensions/vscode
+        run: |
+          npm ci
+          npm run test:unit
+          npx vsce package --no-dependencies -o /tmp/lmstore-ci.vsix
+          npm audit --audit-level=low
