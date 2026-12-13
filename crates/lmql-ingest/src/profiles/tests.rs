@@ -62,7 +62,10 @@ fn claude_code_api_request_fills_canonical_columns() {
     assert_eq!(e.tokens_cache_write, Some(3));
     assert_eq!(e.cost_usd, Some(0.0012));
     assert_eq!(e.duration_ms, Some(850.0));
-    assert_eq!(e.event_uid.as_deref(), Some("claude-code:s1/7/2026-12-13T04:40:28.713Z"));
+    assert_eq!(
+        e.event_uid.as_deref(),
+        Some("claude-code:s1/7/2026-12-13T04:40:28.713Z")
+    );
     assert_eq!(e.attributes[KIND_ATTR], json!("llm_call"));
     assert_eq!(e.attributes[COST_BASIS_ATTR], json!("estimate"));
     assert_eq!(e.attributes[HARNESS_ATTR], json!("claude-code"));
@@ -321,6 +324,12 @@ fn claude_code_resumed_session_is_not_deduplicated_away() {
     let retry = event(5, "2026-12-13T04:40:23.646Z");
     let resumed = event(5, "2026-12-13T04:41:59.102Z");
     assert!(dedupe.first_time("p", &first_run));
-    assert!(!dedupe.first_time("p", &retry), "a retried export is a repeat");
-    assert!(dedupe.first_time("p", &resumed), "a resumed session's event is new");
+    assert!(
+        !dedupe.first_time("p", &retry),
+        "a retried export is a repeat"
+    );
+    assert!(
+        dedupe.first_time("p", &resumed),
+        "a resumed session's event is new"
+    );
 }
