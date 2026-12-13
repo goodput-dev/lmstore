@@ -101,7 +101,9 @@ More: [sign-in](docs/assets/ui-login.png), [traces](docs/assets/ui-traces.png), 
 | OpenTelemetry SDKs and collectors | OTLP gRPC `:4317`, OTLP/HTTP `:4318/v1/{traces,logs,metrics}` (protobuf or JSON, gzip) | [OTLP ingest](documentation/docs/api/otlp-ingest.md) |
 | Langfuse SDK (v2 batch API, v3+ OpenTelemetry) | `LANGFUSE_HOST=http://host:4318`, ingest key as the secret key | [SDK compatibility](documentation/docs/api/sdk-compat.md) |
 | LangSmith SDK | `LANGSMITH_ENDPOINT=http://host:4318`, ingest key as the API key | [SDK compatibility](documentation/docs/api/sdk-compat.md) |
-| Coding agents | OTLP/HTTP with an ingest key; see below | [Coding agents](documentation/docs/guides/coding-agents.md) |
+| Coding agents | `lmstore connect <agent>`; see below | [Coding agents](documentation/docs/guides/coding-agents.md) |
+| LLM SDKs and frameworks (OpenInference, OpenLLMetry, OTel GenAI) | OTLP/HTTP `:4318` with an ingest key | [LLM SDKs and frameworks](documentation/docs/guides/llm-frameworks.md) |
+| LiteLLM | `callbacks: ["otel"]` with `OTEL_ENDPOINT=http://host:4318/v1/traces` | [LLM SDKs and frameworks](documentation/docs/guides/llm-frameworks.md#gateways) |
 
 Traces become rows of `from spans()`, OTLP logs of `from events()`, OTLP metrics of `from metrics()`. With authentication on (the default), every export needs a key (`Authorization: Bearer`, `x-lmstore-key` or `x-api-key`). A project **ingest key** always writes into its own project.
 
@@ -109,22 +111,36 @@ Clients that take only a URL and cannot send headers can put the key in the path
 
 ## Coding agents
 
-Point a coding agent's OpenTelemetry exporter at `:4318` with an ingest key. For Claude Code:
+Coding agents already export OpenTelemetry. LMStore's [harness profiles](documentation/docs/guides/harness-profiles.md) map each agent's own events, metrics and traces onto one schema (session, model, tokens, cost, tool decisions), so the **Sessions** and **Spend** pages and the same LMQL work for every agent. `lmstore connect` writes or prints the exact config:
 
 ```bash
-export CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOGS_EXPORTER=otlp OTEL_METRICS_EXPORTER=otlp
-export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer lms_ingest_..."
+lmstore connect claude-code --endpoint http://localhost:4318 --key lms_ingest_...          # print
+lmstore connect claude-code --endpoint http://localhost:4318 --key lms_ingest_... --write  # apply
 ```
 
-| Harness | Today |
-|---|---|
-| Claude Code (and the Agent SDK) | Works: events and metrics are stored, and the UI's Sessions and Spend pages show sessions, tokens, cache reads, cost and tool decisions. Tested against recorded Claude Code exports. |
-| GitHub Copilot (VS Code) | Works: its GenAI spans are stored; the VS Code extension writes the settings (key-in-path endpoint). |
-| Cline | Stored; the VS Code extension produces the `CLINE_OTEL_*` variables. |
-| Codex CLI, Gemini CLI, Copilot CLI | Stored and queryable under their own attribute names; their tokens and cost are not mapped into Sessions and Spend yet. |
+| Agent | `connect` | What you get |
+|---|---|---|
+| Claude Code, Claude Agent SDK | `~/.claude/settings.json` / SDK `env` | sessions, model calls, tokens, cost, tool decisions |
+| Codex CLI | `~/.codex/config.toml` | sessions, tokens (cached, reasoning), cost per turn, tool decisions |
+| Gemini CLI, Qwen Code | `settings.json` (+ env file for Qwen) | sessions, tokens, tool decisions |
+| GitHub Copilot CLI, Copilot in VS Code | env file / VS Code settings | sessions, model calls, tokens, tool calls |
+| OpenCode, Goose | env file | sessions, model calls, tokens (OpenCode: cost) |
+| Cline | env file | tasks, tokens, cost, tool approvals |
+| Cursor, Kiro (enterprise cloud push) | dashboard / AWS steps | sessions, model calls, tokens (Kiro: credits) |
 
-Per-harness settings: [Coding agents](documentation/docs/guides/coding-agents.md). Normalising every harness into one schema (harness profiles), `lmstore connect <harness>`, and server-pushed sources such as Cursor and Kiro are designed, not built ([design](docs/design/coding-harness-telemetry.md)).
+Every agent is tested with golden OTLP payloads in its documented format (Claude Code also with recorded ones). Guide: [Coding agents](documentation/docs/guides/coding-agents.md).
+
+## LLM SDKs and frameworks
+
+Libraries traced with OTel GenAI conventions, OpenInference or OpenLLMetry need no LMStore SDK. Point their OTLP exporter at `:4318` and model calls, tokens, cost and sessions are mapped. [`examples/`](examples/) has a runnable example for each library below, and CI runs every one against [simllm](https://github.com/goodput-dev/simllm), checking what LMStore stored:
+
+- OpenAI and Anthropic SDKs (Python and TypeScript)
+- LangChain and LangGraph, LlamaIndex, OpenAI Agents SDK
+- Pydantic AI, DSPy, CrewAI, Haystack
+- LiteLLM (`otel` callback), Traceloop SDK
+- Vercel AI SDK, Mastra
+
+Guide: [LLM SDKs and frameworks](documentation/docs/guides/llm-frameworks.md). For how this compares with Langfuse, Braintrust, LangSmith, Phoenix and Helicone, see [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
 
 ## LMQL at a glance
 
@@ -143,13 +159,13 @@ from spans(project = "support")
 | limit 20
 ```
 
-What Claude Code spent per model this week:
+What each coding agent spent per model this week:
 
 ```lmql
 from events(project = "coding-agents")
-| where event.name = "claude_code.api_request" and event.time > ago(7d)
-| summarize calls = count(), cost = sum(event.attributes.cost_usd)
-  by event.attributes.model
+| where event.time > ago(7d) and event.attributes.agent.event.kind = "llm_call"
+| summarize calls = count(), cost = sum(event.cost_usd), input = sum(event.tokens_in)
+  by event.harness, event.model
 ```
 
 Every ```lmql block in this README, [`docs/language.md`](docs/language.md) and `documentation/docs/` is parsed in CI. `--explain` (or `POST /query/explain`) shows the plan, the time range and the predicates pushed into the segment scan. The [language reference](docs/language.md) covers the grammar, fields, functions and limitations.
@@ -170,28 +186,31 @@ Every ```lmql block in this README, [`docs/language.md`](docs/language.md) and `
   <img src="docs/assets/eval.png" alt="Terminal: lmstore eval against a running server scores chat and execute_tool spans with the errors and latency scorers; a failed execute_tool refund_order span scores 0 with label timeout; the summary shows 40 spans per scorer, errors 88 percent pass and latency 100 percent" width="760">
 </p>
 
-The content scorers are heuristics for flagging outliers, not a judge of quality. Guide: [Scoring spans](documentation/docs/guides/scorers.md).
+The content scorers are heuristics for flagging outliers, not a judge of quality. In CI, `--min-pass-rate` and `--min-mean scorer=value` make `lmstore eval` exit non-zero on a regression, and the [`actions/eval`](actions/eval/action.yml) GitHub Action wraps it. Guide: [Scoring spans](documentation/docs/guides/scorers.md).
 
 ## Features
 
 | Area | What exists today |
 |---|---|
 | **Ingest** | OTLP gRPC and OTLP/HTTP (protobuf and JSON, gzip) for traces, logs and metrics, with a write-ahead log; key-in-path route for header-less clients |
-| **SDK compatibility** | Langfuse (OpenTelemetry and batch ingestion) and LangSmith (runs API) |
+| **SDK compatibility** | Langfuse (OpenTelemetry and batch ingestion) and LangSmith (runs API); OTel GenAI, OpenInference, OpenLLMetry and Vercel AI SDK conventions mapped onto one schema |
+| **Coding agents** | Harness profiles for 12 agents, `lmstore connect`, dedupe of repeated cloud pushes |
 | **Accounts** | Users (Argon2id passwords), organizations, roles (`viewer`, `member`, `admin`, `owner`), projects, ingest and API keys (stored hashed), daily quotas per project |
 | **Web UI** | Traces and waterfall, coding-agent sessions, LMQL console, tokens and spend, projects, keys and members (`--features ui`) |
 | **Query language** | `where`, `select`, `summarize ... by` (`count`, `count(distinct)`, `sum`, `avg`, `min`, `max`, `p50`/`p90`/`p95`/`p99`), `sort`, `limit`, `toTraces`, `match` with `->`/`within`, `not`, `parent_of`/`child_of`/`ancestor_of`/`descendant_of`, `let` + `exists`, `window tumble/hop`, `diff ... vs ...`, regex and full-text; SQL `SELECT` is also accepted |
 | **Query surfaces** | HTTP `POST /query` and `/query/explain`; `lmstore query` with `--explain`, `--profile`, `--estimate` and table, JSON or CSV output; the VS Code extension |
-| **Scorers** | `lmstore eval` with built-in and custom Rhai scorers; scores stored as events |
+| **Scorers** | `lmstore eval` with built-in and custom Rhai scorers; scores stored as events; CI gate flags and a GitHub Action |
 | **Storage** | Vortex columnar segments with per-range checksums, scan pushdown (time, project, name, service, status, kind, GenAI model and token columns), local disk or S3-compatible object storage, hot/archive tiers and retention |
-| **Operations** | Prometheus metrics, `/health` and `/status`, admin API, compaction, index repair, retention and blob GC; `lmstore storage ...` |
+| **Operations** | Prometheus metrics (including model calls, tokens, cost and tool decisions by project, agent and model), `/health` and `/status`, admin API, compaction, index repair, retention and blob GC; `lmstore storage ...` |
 | **Configuration** | TOML file (`--config`, see [`config/example.toml`](config/example.toml)), `LMQL_*` environment variables, flags |
 
 ## Roadmap
 
-- Harness profiles that map every coding agent onto one schema (`event.session_id`, `event.model`, `event.tokens_in`, `event.cost_usd`, ...), and `lmstore connect <harness>`
-- Server-pushed and non-OTLP agent sources: Cursor, Kiro, Continue, Aider, local session-file importers
-- Scores in the web UI, datasets built from queries, and experiment comparisons
+- Alerts and webhooks, Slack and generic ([#22](https://github.com/goodput-dev/lmstore/issues/22))
+- Export to S3/GCS as Parquet or JSONL, and a warehouse export ([#23](https://github.com/goodput-dev/lmstore/issues/23))
+- Datasets and experiments: REST API, Python `Eval()` SDK and the UI ([#24](https://github.com/goodput-dev/lmstore/issues/24))
+- Cost estimated from a price table for agents that report none ([#26](https://github.com/goodput-dev/lmstore/issues/26))
+- A stored `sessions()` source, local session-file importers, Continue, Aider ([#27](https://github.com/goodput-dev/lmstore/issues/27)); capture through [ultrallm](https://github.com/goodput-dev/ultrallm) ([#25](https://github.com/goodput-dev/lmstore/issues/25))
 - Login with a Goodput account (the device-flow endpoints answer `501` for now) and a shared identity store for distributed deployments
 - `sort` and `where` over aggregated rows ([known limitations](docs/language.md#12-known-limitations))
 
