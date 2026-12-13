@@ -102,6 +102,10 @@ jobs:
         run: npm ci --prefix examples/typescript
       - name: Run and check
         run: python3 examples/check.py ${{ matrix.example }}
+      - name: Model calls reached the Prometheus endpoint
+        run: |
+          curl -sf http://127.0.0.1:9464/metrics | grep -E '^lmql_llm_(calls|tokens)_total\{' | tee metrics.txt
+          grep -q '^lmql_llm_calls_total{.*harness="check-${{ matrix.example }}-' metrics.txt
       - name: Server logs
         if: failure()
         run: tail -50 simllm.log lmstore.log
