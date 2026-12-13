@@ -231,6 +231,7 @@ impl OtlpHandler {
         };
         for span in &mut spans {
             self.profiles.apply_span(span);
+            crate::profiles::usage::record_span(span);
         }
         let rejected = total - spans.len();
         let partial_success = (rejected > 0).then(|| ExportTracePartialSuccess {
@@ -285,6 +286,9 @@ impl OtlpHandler {
             self.duplicates_dropped
                 .fetch_add(dropped as u64, Ordering::Relaxed);
             debug!(dropped, "Dropped repeated log records");
+        }
+        for e in &events {
+            crate::profiles::usage::record_event(e);
         }
         debug!(records = events.len(), "Received log records");
         records.events.ingest(events).await.map_err(|e| {

@@ -183,6 +183,23 @@ fn openinference_spans_get_gen_ai_attributes() {
 }
 
 #[test]
+fn openinference_llm_span_without_usage_is_not_a_model_call() {
+    // LlamaIndex wraps each call in an outer LLM span without token counts.
+    let mut outer = span(
+        "OpenAILike.chat",
+        &[
+            ("openinference.span.kind", s("LLM")),
+            ("llm.model_name", s("gpt-4o-mini")),
+        ],
+    );
+    ProfileSet::builtin().apply_span(&mut outer);
+    assert_eq!(outer.attributes[KIND_ATTR], s("llm"));
+    let mut tool = span("search", &[("openinference.span.kind", s("TOOL"))]);
+    ProfileSet::builtin().apply_span(&mut tool);
+    assert_eq!(tool.attributes[KIND_ATTR], s("tool"));
+}
+
+#[test]
 fn openllmetry_old_usage_names_are_mapped() {
     let mut sp = span(
         "openai.chat",

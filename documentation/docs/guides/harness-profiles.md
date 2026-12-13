@@ -67,7 +67,7 @@ usage (Copilot's `invoke_agent`, the Vercel AI SDK's `ai.generateText`).
 | `kiro` | `kiro-enterprise` | Enterprise push. Usage is in credits, not tokens or dollars. |
 | `vercel-ai` | `ai.*` spans | Only `doGenerate` / `doStream` spans count as model calls. |
 | `langfuse` | `langfuse.*` attributes | Langfuse SDK v3+ OTel attributes, including usage and cost details. |
-| `openinference` | `openinference.*`, `llm.*` | Arize OpenInference instrumentations (LangChain, LlamaIndex, DSPy, CrewAI, Haystack, OpenAI Agents, ...). |
+| `openinference` | `openinference.*`, `llm.*` | Arize OpenInference instrumentations (LangChain, LlamaIndex, DSPy, CrewAI, Haystack, OpenAI Agents, ...). An `LLM` span is a model call only when it reports token counts: LlamaIndex wraps each call in an outer `LLM` span without usage, which becomes an `llm` step instead ([#28](https://github.com/goodput-dev/lmstore/issues/28)). |
 | `openllmetry` | `traceloop.*`, `llm.request.type` | Traceloop / OpenLLMetry, including the older `gen_ai.usage.prompt_tokens` names. |
 | `gen-ai-semconv` | `gen_ai.*` | OpenTelemetry GenAI semantic conventions, both generations. Runs last and fills what the others left. |
 

@@ -15,7 +15,12 @@ The phases below are the original plan; some tables in it (such as "OTLP ingest:
 - the VS Code extension (`extensions/vscode`)
 - Rhai scorers and `lmstore eval`
 
-Next, in no fixed order: harness profiles and `lmstore connect` for coding agents ([design](design/coding-harness-telemetry.md)); scores, datasets and experiments in the UI; sign-in with a Goodput account; `sort` and `where` over aggregated rows.
+- harness profiles and `lmstore connect` for 12 coding agents ([design](design/coding-harness-telemetry.md)); Sessions and Spend across all of them
+- examples for 15 LLM SDKs and frameworks, run in CI against simllm
+- LLM usage counters on the Prometheus endpoint
+- CI gate flags for `lmstore eval` and the `actions/eval` GitHub Action
+
+Next, in no fixed order: scores, datasets and experiments in the UI and API ([#24](https://github.com/goodput-dev/lmstore/issues/24)); alerts and webhooks ([#22](https://github.com/goodput-dev/lmstore/issues/22)); exports ([#23](https://github.com/goodput-dev/lmstore/issues/23)); sign-in with a Goodput account; `sort` and `where` over aggregated rows.
 
 ## Phase Structure
 
