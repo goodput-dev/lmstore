@@ -9,6 +9,12 @@ use lmql_storage::EventRecord;
 
 const UNKNOWN: &str = "unknown";
 
+/// Agents that report every model call's usage on an event and can also send
+/// spans for the same calls (Claude Code and Codex with `--traces`, Gemini
+/// CLI, Qwen Code). Their usage is counted from the events only, as the
+/// Sessions and Spend pages do, so a call is not counted twice.
+const EVENT_USAGE_HARNESSES: &[&str] = &["claude-code", "codex", "gemini-cli", "qwen-code"];
+
 fn text(v: Option<&AttributeValue>) -> Option<&str> {
     match v {
         Some(AttributeValue::String(s)) if !s.is_empty() => Some(s),
@@ -44,6 +50,9 @@ pub fn record_span(span: &Span) {
     let harness = text(a.get(HARNESS_ATTR))
         .or_else(|| text(span.resource.attributes.get("service.name")))
         .unwrap_or(UNKNOWN);
+    if EVENT_USAGE_HARNESSES.contains(&harness) {
+        return;
+    }
     let model = text(a.get("gen_ai.request.model"))
         .or_else(|| text(a.get("gen_ai.response.model")))
         .unwrap_or(UNKNOWN);
@@ -90,5 +99,40 @@ pub fn record_event(e: &EventRecord) {
     if let Some(decision) = e.tool_decision.as_deref() {
         let tool = e.tool_name.as_deref().unwrap_or(UNKNOWN);
         record_tool_decision(&e.project, harness, tool, decision);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lmql_core::metrics::encode_metrics;
+
+    fn llm_span(project: &str, harness: &str) -> Span {
+        let mut s = Span::new("llm call", project);
+        s.attributes
+            .insert(KIND_ATTR.into(), AttributeValue::String("llm_call".into()));
+        s.attributes
+            .insert(HARNESS_ATTR.into(), AttributeValue::String(harness.into()));
+        s.attributes.insert(
+            "gen_ai.request.model".into(),
+            AttributeValue::String("m".into()),
+        );
+        s.attributes
+            .insert("gen_ai.usage.input_tokens".into(), AttributeValue::Int(10));
+        s
+    }
+
+    #[test]
+    fn spans_of_event_usage_agents_are_not_counted_twice() {
+        record_span(&llm_span("p-usage-cc", "claude-code"));
+        record_span(&llm_span("p-usage-copilot", "copilot"));
+        let text = String::from_utf8(encode_metrics().unwrap()).unwrap();
+        assert!(
+            !text.contains("p-usage-cc"),
+            "claude-code usage comes from its events"
+        );
+        assert!(text.contains(
+            "lmql_llm_calls_total{harness=\"copilot\",model=\"m\",project=\"p-usage-copilot\"} 1"
+        ));
     }
 }
