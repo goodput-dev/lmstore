@@ -1,0 +1,76 @@
+name: Eval action
+
+# Tests actions/eval (the eval regression gate) against an LMStore server
+# loaded with the golden fixtures: one run that must pass, one that must fail.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - "actions/eval/**"
+      - "crates/lmql-cli/src/eval_cmd.rs"
+      - "crates/lmql-eval/**"
+      - ".github/workflows/eval-action.yml"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build lmstore
+        run: |
+          cargo build --locked -p lmql-cli --bin lmstore
+          mkdir -p "$RUNNER_TEMP/bin" && cp target/debug/lmstore "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Start LMStore and load fixtures
+        run: |
+          lmstore server -d "$RUNNER_TEMP/data" --no-auth --http-address 127.0.0.1:8080 \
+            --otlp-address 127.0.0.1:4317 --otlp-http-address 127.0.0.1:4318 \
+            --metrics-address 127.0.0.1:9464 > lmstore.log 2>&1 &
+          for i in $(seq 60); do curl -sf http://127.0.0.1:8080/health >/dev/null && break; sleep 1; done
+          python3 scripts/fixtures/replay.py --endpoint http://127.0.0.1:4318 --project demo
+          for i in $(seq 30); do
+            n=$(curl -s http://127.0.0.1:8080/query -H 'content-type: application/json' \
+              -d '{"project":"demo","query":"from spans() | where span.attributes.gen_ai.request.model is not null | summarize n = count()"}' \
+              | python3 -c 'import json,sys; r=json.load(sys.stdin)["rows"]; print(r[0]["n"] if r else 0)')
+            [ "$n" -gt 0 ] && echo "$n model spans" && exit 0
+            sleep 1
+          done
+          cat lmstore.log; exit 1
+
+      - name: Gate that passes
+        uses: ./actions/eval
+        with:
+          server: http://127.0.0.1:8080
+          project: demo
+          only: |
+            latency
+            errors
+          min-pass-rate: "0.5"
+          min-mean: errors=0.5
+
+      - name: Gate that must fail
+        id: strict
+        continue-on-error: true
+        uses: ./actions/eval
+        with:
+          server: http://127.0.0.1:8080
+          project: demo
+          min-mean: latency=1.01
+
+      - name: Check the strict gate failed
+        run: test "${{ steps.strict.outcome }}" = failure
+
+      - name: Server log
+        if: failure()
+        run: tail -50 lmstore.log
