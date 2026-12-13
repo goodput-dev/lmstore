@@ -21,6 +21,9 @@ Spend pages:
 - a model call is a span or event with `agent.event.kind = llm_call`, so
   agent and chain spans that repeat their children's usage are not counted
   twice;
+- agents that report usage on events and can also send spans for the same
+  calls (Claude Code and Codex with `--traces`, Gemini CLI, Qwen Code) are
+  counted from their events only;
 - repeated records from cloud pushes (Cursor) are dropped before counting;
 - cost is what the agent or library reported, usually an estimate. It is
   counted wherever the agent reports it (Codex reports it on a separate

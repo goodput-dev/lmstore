@@ -48,6 +48,10 @@ export function mergeSessions(eventRows: Row[], traceRows: Row[], usageRows: Row
   const out = new Map<string, SessionItem>()
   for (const r of eventRows) {
     const id = text(r.group_0)
+    // A profiled agent's session with no steps (prompts, model calls, tool
+    // decisions) holds only housekeeping events, e.g. the startup events
+    // `claude --continue` sends under a fresh id before resuming a session.
+    if (num(r.profiled) > 0 && r.steps !== undefined && num(r.steps) === 0) continue
     out.set(id, {
       id,
       harness: text(r.group_1),

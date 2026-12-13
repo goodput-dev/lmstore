@@ -121,11 +121,11 @@ FIXTURES["claude-code/traces.json"] = traces(CC, "com.anthropic.claude_code.trac
     {"name": "claude_code.tool.blocked_on_user", "parent": 3, "start": 1.5, "dur": 1, "attrs": {"session.id": "cc-session-1", "decision": "accept", "source": "user_temporary"}},
 ])
 FIXTURES["claude-code-agent-sdk/logs.json"] = logs({**CC, "service.name": "claude-code"}, "com.anthropic.claude_code.events", [
-    {"body": "claude_code.user_prompt", "attrs": {"event.name": "user_prompt", "session.id": "sdk-session-1", "prompt.id": "sdk-prompt-1", "event.sequence": 1, "app.entrypoint": "sdk-py", "prompt_length": 42, "prompt": "<REDACTED>"}},
-    {"body": "claude_code.api_request", "attrs": {"event.name": "api_request", "session.id": "sdk-session-1", "prompt.id": "sdk-prompt-1", "event.sequence": 2, "app.entrypoint": "sdk-py", "model": "claude-haiku-4-5", "input_tokens": 30, "output_tokens": 12, "cache_read_tokens": 0, "cache_creation_tokens": 1800, "cost_usd": 0.00261, "duration_ms": 900, "ttft_ms": 300}},
-    {"body": "claude_code.tool_decision", "attrs": {"event.name": "tool_decision", "session.id": "sdk-session-1", "prompt.id": "sdk-prompt-1", "event.sequence": 3, "app.entrypoint": "sdk-py", "tool_name": "Write", "decision": "reject", "source": "config"}},
-    # An exporter retry: the same event (session, sequence) delivered again
-    {"body": "claude_code.tool_decision", "attrs": {"event.name": "tool_decision", "session.id": "sdk-session-1", "prompt.id": "sdk-prompt-1", "event.sequence": 3, "app.entrypoint": "sdk-py", "tool_name": "Write", "decision": "reject", "source": "config"}},
+    {"body": "claude_code.user_prompt", "attrs": {"event.name": "user_prompt", "session.id": "sdk-session-1", "prompt.id": "sdk-prompt-1", "event.sequence": 1, "event.timestamp": "2025-12-06T05:46:40.000Z", "app.entrypoint": "sdk-py", "prompt_length": 42, "prompt": "<REDACTED>"}},
+    {"body": "claude_code.api_request", "attrs": {"event.name": "api_request", "session.id": "sdk-session-1", "prompt.id": "sdk-prompt-1", "event.sequence": 2, "event.timestamp": "2025-12-06T05:46:41.000Z", "app.entrypoint": "sdk-py", "model": "claude-haiku-4-5", "input_tokens": 30, "output_tokens": 12, "cache_read_tokens": 0, "cache_creation_tokens": 1800, "cost_usd": 0.00261, "duration_ms": 900, "ttft_ms": 300}},
+    {"body": "claude_code.tool_decision", "attrs": {"event.name": "tool_decision", "session.id": "sdk-session-1", "prompt.id": "sdk-prompt-1", "event.sequence": 3, "event.timestamp": "2025-12-06T05:46:42.000Z", "app.entrypoint": "sdk-py", "tool_name": "Write", "decision": "reject", "source": "config"}},
+    # An exporter retry: the same event (session, sequence, timestamp) delivered again
+    {"body": "claude_code.tool_decision", "attrs": {"event.name": "tool_decision", "session.id": "sdk-session-1", "prompt.id": "sdk-prompt-1", "event.sequence": 3, "event.timestamp": "2025-12-06T05:46:42.000Z", "app.entrypoint": "sdk-py", "tool_name": "Write", "decision": "reject", "source": "config"}},
 ])
 
 # --- Codex -------------------------------------------------------------------
