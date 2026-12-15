@@ -43,7 +43,9 @@ The image (linux/amd64 and linux/arm64) runs `lmstore server` with the web UI
 at `/ui/` and its data in `/var/lib/lmql/data`. Pass server flags after the
 image name (they replace the default `--data-dir` argument), e.g.
 `ghcr.io/goodput-dev/lmstore:latest --data-dir /var/lib/lmql/data --no-auth`
-for a local, unauthenticated try-out.
+for a local, unauthenticated try-out. With `--no-auth`, publish the ports on
+localhost only (`-p 127.0.0.1:8080:8080`, and so on), never on a network
+interface.
 
 ## Manual download
 

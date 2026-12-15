@@ -332,9 +332,9 @@ async fn accounts_projects_keys_and_scoped_queries() {
     );
     // Files are not readable by scoped callers
     let (s, _) = server
-        .query(&bob, "from csv(\"/etc/passwd\")", Some("alpha"))
+        .query(&bob, "SELECT * FROM csv('/etc/passwd')", Some("alpha"))
         .await;
-    assert!(s == 403 || s == 400, "{s}");
+    assert_eq!(s, 403);
     // Viewers cannot list keys or create projects; other orgs are invisible
     assert_eq!(
         server

@@ -3,6 +3,7 @@
 pub mod context;
 pub mod diff;
 pub mod eval;
+pub mod file_access;
 pub mod operators;
 pub mod regex_cache;
 pub mod subquery;
@@ -10,6 +11,7 @@ pub mod subquery;
 pub use context::{ExecutionContext, ProjectScope};
 pub use diff::DiffExecutor;
 pub use eval::{reset_eval_cache, Evaluator};
+pub use file_access::FileSourcePolicy;
 pub use operators::{
     compare_values, CTEContext, CTEScanOperator, CsvScanOperator, DistinctOperator, FilterOperator,
     HashAggregateOperator, HashJoinOperator, HavingFilterOperator, HotScanOperator, LimitOperator,
@@ -1042,15 +1044,18 @@ impl QueryExecutor {
             ))),
             PlanNode::CsvScan { path } => {
                 self.deny_unscoped_source("CSV file")?;
-                Ok(Box::new(CsvScanOperator::new(path.clone())))
+                let path = self.ctx.file_sources.resolve(path)?;
+                Ok(Box::new(CsvScanOperator::new(path)))
             }
             PlanNode::ParquetScan { path } => {
                 self.deny_unscoped_source("Parquet file")?;
-                Ok(Box::new(ParquetScanOperator::new(path.clone())))
+                let path = self.ctx.file_sources.resolve(path)?;
+                Ok(Box::new(ParquetScanOperator::new(path)))
             }
             PlanNode::VortexScan { path } => {
                 self.deny_unscoped_source("Vortex file")?;
-                Ok(Box::new(VortexScanOperator::new(path.clone())))
+                let path = self.ctx.file_sources.resolve(path)?;
+                Ok(Box::new(VortexScanOperator::new(path)))
             }
             PlanNode::TableScan { name } => {
                 self.deny_unscoped_source("Table")?;

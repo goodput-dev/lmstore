@@ -134,6 +134,20 @@ See the comments in `config/example.toml` and
 for `[maintenance]`. Each key has an `LMQL_<SECTION>_<KEY>` variable, e.g.
 `LMQL_MAINTENANCE_ENABLED=false`.
 
+### `[query]`
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `file_source_roots` | `[]` | Directories whose files SQL queries may read with `csv(...)`, `parquet(...)` and `vortex(...)` |
+
+File sources are disabled in the server unless `file_source_roots` lists at
+least one directory (`--file-source-root DIR`, repeatable, or
+`LMQL_QUERY_FILE_SOURCE_ROOTS=/a,/b`). A requested path is resolved (`..` and
+symlinks) and must name a file inside one of the directories; a relative path
+is taken relative to the first one, and URLs are refused. Keys scoped to
+projects can never read files. `lmstore query`, which reads a local data
+directory without a server, is not restricted.
+
 ## Command-Line Reference
 
 ### lmstore server
@@ -150,6 +164,7 @@ lmstore server [OPTIONS]
       --api-key <KEY>            Accepted API key (repeatable)
       --ingest-key <PROJECT=KEY> Accepted OTLP ingest key for PROJECT (repeatable)
       --no-auth                  Disable authentication (HTTP API and OTLP)
+      --file-source-root <DIR>   Directory file sources may read (repeatable)
 ```
 
 The server stops gracefully on SIGINT or SIGTERM: it stops accepting

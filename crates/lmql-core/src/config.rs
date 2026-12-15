@@ -230,6 +230,22 @@ pub struct Config {
     /// repair and backfill) run by the server
     #[serde(default)]
     pub maintenance: MaintenanceConfig,
+
+    /// Query execution settings of the server
+    #[serde(default)]
+    pub query: QueryConfig,
+}
+
+/// Query execution settings of the server.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QueryConfig {
+    /// Directories whose files queries may read with `csv(...)`,
+    /// `parquet(...)` and `vortex(...)`. Empty (the default) disables file
+    /// sources in the server. Paths are resolved (`..`, symlinks) and must
+    /// stay inside one of these; a relative path is taken relative to the
+    /// first. Project-scoped keys can never read files.
+    pub file_source_roots: Vec<PathBuf>,
 }
 
 /// Scheduled storage maintenance run by the server.

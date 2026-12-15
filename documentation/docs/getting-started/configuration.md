@@ -28,6 +28,7 @@ lmstore server [OPTIONS]
       --api-key <KEY>                      Accepted API key (repeatable)
       --ingest-key <PROJECT=KEY>           Accepted OTLP ingest key for PROJECT (repeatable)
       --no-auth                            Disable authentication of the API and OTLP (development only)
+      --file-source-root <DIR>             Directory that csv()/parquet()/vortex() may read (repeatable; none: disabled)
 ```
 
 Logging follows `RUST_LOG` (default `info` for the server).

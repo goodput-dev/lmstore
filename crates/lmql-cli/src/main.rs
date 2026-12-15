@@ -153,6 +153,12 @@ struct ServerArgs {
     #[arg(long, conflicts_with_all = ["api_keys", "ingest_keys"])]
     no_auth: bool,
 
+    /// Let queries read files in this directory with csv(...), parquet(...)
+    /// and vortex(...) (repeatable; added to query.file_source_roots /
+    /// LMQL_QUERY_FILE_SOURCE_ROOTS). Without it the server reads no files.
+    #[arg(long = "file-source-root", value_name = "DIR")]
+    file_source_roots: Vec<PathBuf>,
+
     /// Create this server administrator on start if missing (with an
     /// organization and project named "default"); the password comes from
     /// LMQL_AUTH_ADMIN_PASSWORD. Sign in to the UI with it.
@@ -388,6 +394,10 @@ async fn run_server(args: ServerArgs) -> anyhow::Result<()> {
     if args.no_auth {
         config.auth.enabled = false;
     }
+    config
+        .query
+        .file_source_roots
+        .extend(args.file_source_roots);
     if let Some(email) = args.admin_email {
         config.auth.admin_email = Some(email);
     }

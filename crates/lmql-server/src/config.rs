@@ -32,6 +32,7 @@ const SECTIONS: &[&str] = &[
     "tls",
     "auth",
     "maintenance",
+    "query",
 ];
 
 /// Load the configuration: defaults, overlaid with the file at `path` (if
@@ -265,6 +266,7 @@ mod tests {
                 ("LMQL_DISTRIBUTED_NODE_MODE", "query_only"),
                 ("LMQL_DISTRIBUTED_NODE_ID", "node-7"),
                 ("LMQL_MAINTENANCE_ENABLED", "0"),
+                ("LMQL_QUERY_FILE_SOURCE_ROOTS", "/srv/a,/srv/b"),
                 // Client-side and unrelated variables are ignored
                 ("LMQL_SERVER", "http://localhost:8080"),
                 ("LMQL_API_KEY", "x"),
@@ -286,7 +288,11 @@ mod tests {
         assert_eq!(config.distributed.node_mode, NodeMode::QueryOnly);
         assert_eq!(config.distributed.node_id.as_deref(), Some("node-7"));
         assert!(!config.maintenance.enabled);
-        assert_eq!(applied.len(), 9);
+        assert_eq!(
+            config.query.file_source_roots,
+            [Path::new("/srv/a"), Path::new("/srv/b")]
+        );
+        assert_eq!(applied.len(), 10);
     }
 
     #[test]

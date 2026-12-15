@@ -226,3 +226,87 @@ async fn unflushed_spans_survive_shutdown_and_restart() {
     stop_tx.send(()).unwrap();
     server.await.unwrap().unwrap();
 }
+
+/// Status and body of `lmql` sent with `key` (None: no Authorization).
+async fn query_as(http: &str, key: Option<&str>, lmql: &str) -> (u16, Value) {
+    let mut request = reqwest::Client::new()
+        .post(format!("{}/query", http))
+        .json(&json!({ "query": lmql }));
+    if let Some(key) = key {
+        request = request.bearer_auth(key);
+    }
+    let response = request.send().await.unwrap();
+    let status = response.status().as_u16();
+    (status, response.json().await.unwrap())
+}
+
+fn file_source_config(data: &std::path::Path) -> Config {
+    let mut config = Config::default();
+    config.storage.data_dir = data.to_path_buf();
+    config.server.http_address = "127.0.0.1:0".into();
+    config.server.otlp_address = "127.0.0.1:0".into();
+    config.server.otlp_http_address = String::new();
+    config.server.metrics_address = String::new();
+    config.maintenance.enabled = false;
+    config
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_sources_are_off_unless_roots_are_configured() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("files");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("data.csv"), "name,n\nalpha,1\n").unwrap();
+    let secret = tmp.path().join("secret.csv");
+    std::fs::write(&secret, "name,n\nsecret,2\n").unwrap();
+    let inside = format!("SELECT * FROM csv('{}')", root.join("data.csv").display());
+    let outside = format!("SELECT * FROM csv('{}')", secret.display());
+
+    // Default, without authentication: no file is readable
+    let mut config = file_source_config(&tmp.path().join("data1"));
+    config.auth.enabled = false;
+    let bound = Server::new(config).bind().await.unwrap();
+    let http = format!("http://{}", bound.http_addr().unwrap());
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(bound.run(async move {
+        let _ = stop_rx.await;
+    }));
+    for q in [
+        &inside,
+        &outside,
+        &"SELECT * FROM parquet('/etc/passwd')".to_string(),
+    ] {
+        let (s, b) = query_as(&http, None, q).await;
+        assert_eq!(s, 403, "{q}: {b}");
+    }
+    stop_tx.send(()).unwrap();
+    server.await.unwrap().unwrap();
+
+    // With a root and an admin key: files inside it only
+    let mut config = file_source_config(&tmp.path().join("data2"));
+    config.auth.api_keys = vec![API_KEY.to_string()];
+    config.query.file_source_roots = vec![root.clone()];
+    let bound = Server::new(config).bind().await.unwrap();
+    let http = format!("http://{}", bound.http_addr().unwrap());
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(bound.run(async move {
+        let _ = stop_rx.await;
+    }));
+    let (s, b) = query_as(&http, Some(API_KEY), &inside).await;
+    assert_eq!(s, 200, "{b}");
+    assert!(b["rows"].to_string().contains("alpha"), "{b}");
+    let (s, b) = query_as(&http, Some(API_KEY), "SELECT * FROM csv('data.csv')").await;
+    assert_eq!(s, 200, "{b}");
+    for q in [
+        outside.clone(),
+        "SELECT * FROM csv('../secret.csv')".to_string(),
+        "SELECT * FROM csv('/etc/passwd')".to_string(),
+        "SELECT * FROM csv('file:///etc/passwd')".to_string(),
+    ] {
+        let (s, b) = query_as(&http, Some(API_KEY), &q).await;
+        assert_eq!(s, 403, "{q}: {b}");
+        assert!(!b.to_string().contains("secret,"), "{q}: {b}");
+    }
+    stop_tx.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
