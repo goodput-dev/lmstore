@@ -9,7 +9,7 @@ use lmql_ingest::{
     DistributedHotWal, DistributedIngestPipeline, DistributedPipelineBuilder, IngestPipeline,
     RecordPipelines, Wal, WalCoordinator,
 };
-use lmql_query::exec::{ExecutionContext, QueryExecutor};
+use lmql_query::exec::{ExecutionContext, FileSourcePolicy, QueryExecutor};
 use lmql_storage::ObjectStorage;
 use std::sync::Arc;
 use std::time::Instant;
@@ -180,6 +180,16 @@ impl ServerState {
         Ok(Some(Arc::new(store)))
     }
 
+    /// Which local files queries may read with `csv(...)` and the like:
+    /// none unless `query.file_source_roots` names directories.
+    fn file_source_policy(config: &Config) -> lmql_core::Result<FileSourcePolicy> {
+        let policy = FileSourcePolicy::with_roots(&config.query.file_source_roots)?;
+        if let FileSourcePolicy::Roots(roots) = &policy {
+            info!(roots = ?roots, "File sources enabled for these directories");
+        }
+        Ok(policy)
+    }
+
     /// Initialize full mode (both ingest and query)
     async fn init_full_mode(config: Config) -> lmql_core::Result<Self> {
         let config = Arc::new(config);
@@ -213,7 +223,8 @@ impl ServerState {
         let mut exec_ctx = ExecutionContext::new(storage.clone())
             .with_trace_index(trace_index.clone())
             .with_partition_index(partition_index.clone())
-            .with_records(records.clone());
+            .with_records(records.clone())
+            .with_file_sources(Self::file_source_policy(&config)?);
 
         if let Some(hw) = hot_wal {
             exec_ctx = exec_ctx.with_hot_wal(hw);
@@ -340,7 +351,8 @@ impl ServerState {
         // Create execution context with hot_wal for distributed mode
         let mut exec_ctx = ExecutionContext::new(storage.clone())
             .with_trace_index(trace_index.clone())
-            .with_partition_index(partition_index.clone());
+            .with_partition_index(partition_index.clone())
+            .with_file_sources(Self::file_source_policy(&config)?);
 
         if let Some(hw) = hot_wal {
             exec_ctx = exec_ctx.with_hot_wal(hw);

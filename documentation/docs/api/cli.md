@@ -45,6 +45,7 @@ lmstore server [OPTIONS]
 | `--api-key <KEY>` | Accepted API key (repeatable) | - |
 | `--ingest-key <PROJECT=KEY>` | Accepted OTLP ingest key for PROJECT (repeatable) | - |
 | `--no-auth` | Disable authentication of the API and OTLP ingest (development only) | - |
+| `--file-source-root <DIR>` | Directory whose files SQL `csv(...)`, `parquet(...)` and `vortex(...)` may read (repeatable); without it the server reads no files | - |
 | `--admin-email <EMAIL>` | Create this server administrator on start if missing (password from `LMQL_AUTH_ADMIN_PASSWORD`), with an organization and project named `default` | - |
 | `--allow-signup` | Let anyone create an account in the web UI | off |
 

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::catalog::TableRegistry;
+use crate::exec::file_access::FileSourcePolicy;
 
 /// The projects a query may read. Set per request by the server from the
 /// caller's API key or session; `None` in [`ExecutionContext`] means
@@ -115,6 +116,9 @@ pub struct ExecutionContext {
     pub records: Option<Arc<RecordPipelines>>,
     /// Projects this query may read (None: unrestricted)
     pub project_scope: Option<ProjectScope>,
+    /// Local files that `csv(...)`, `parquet(...)` and `vortex(...)` may
+    /// read (default: any; the server restricts it)
+    pub file_sources: FileSourcePolicy,
 }
 
 impl ExecutionContext {
@@ -131,7 +135,14 @@ impl ExecutionContext {
             include_archive: false,
             records: None,
             project_scope: None,
+            file_sources: FileSourcePolicy::Unrestricted,
         }
+    }
+
+    /// Restrict which local files file sources may read.
+    pub fn with_file_sources(mut self, policy: FileSourcePolicy) -> Self {
+        self.file_sources = policy;
+        self
     }
 
     /// Restrict queries to the projects of `scope`.

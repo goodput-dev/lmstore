@@ -80,7 +80,7 @@ A query reads the caller's projects:
   If the user can read more than one project and the query names none, it is refused with a message listing their projects.
 - **Admin key or server admin:** every project. A picked project becomes the default for the query.
 
-Scoped callers cannot read files (`from csv(...)`, `parquet(...)`, `vortex(...)`) or registered tables.
+Scoped callers cannot read files (`from csv(...)`, `parquet(...)`, `vortex(...)`) or registered tables. Unscoped callers can read files only inside the directories listed in `query.file_source_roots` (none by default; see [Configuration](../reference/configuration.md#query)).
 
 ```bash
 curl -X POST http://localhost:8080/query \

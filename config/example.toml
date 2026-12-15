@@ -184,6 +184,12 @@ compaction_interval = "10s"
 # - query_only: HTTP API only, no OTLP
 node_mode = "full"
 
+# Query execution. SQL file sources (csv(...), parquet(...), vortex(...)) are
+# disabled unless file_source_roots lists the directories they may read;
+# paths are resolved (.., symlinks) and must stay inside one of them.
+[query]
+file_source_roots = []
+
 # =============================================================================
 # Deployment Examples
 # =============================================================================

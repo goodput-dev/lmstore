@@ -20,7 +20,7 @@ pub use circuit_breaker::{
 };
 pub use config::{
     AuthConfig, CompactionConfig, Config, DistributedConfig, IngestKeyConfig, MaintenanceConfig,
-    NodeMode, StorageBackend, TlsConfig,
+    NodeMode, QueryConfig, StorageBackend, TlsConfig,
 };
 pub use error::{Error, Result};
 pub use retry::{

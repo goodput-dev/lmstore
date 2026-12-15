@@ -32,8 +32,11 @@ LMStore is an open-source trace store for AI observability. It takes OpenTelemet
 ```bash
 curl -fsSL https://raw.githubusercontent.com/goodput-dev/lmstore/main/install.sh | sh   # Linux, macOS
 brew install goodput-dev/tap/lmstore                                                     # Homebrew
-docker run --rm -p 8080:8080 -p 4317:4317 -p 4318:4318 ghcr.io/goodput-dev/lmstore:latest --no-auth
+docker run --rm -p 127.0.0.1:8080:8080 -p 127.0.0.1:4317:4317 -p 127.0.0.1:4318:4318 \
+  ghcr.io/goodput-dev/lmstore:latest --no-auth                                           # local try-out
 ```
+
+`--no-auth` turns authentication off, so the `docker run` line publishes the ports on `127.0.0.1` only. Use API keys (see below) before exposing the server on a network. SQL file sources (`csv(...)`, `parquet(...)`, `vortex(...)`) are off in the server unless you list the directories they may read with `--file-source-root`.
 
 Prebuilt binaries (web UI included) and the VS Code extension `.vsix` are on [Releases](https://github.com/goodput-dev/lmstore/releases); see [Installing LMStore](documentation/docs/getting-started/installation.md) for every method.
 
