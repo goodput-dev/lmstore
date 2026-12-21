@@ -22,7 +22,7 @@ thiserror = { workspace = true }
 chrono = { workspace = true }
 tracing = { workspace = true }
 regex = { workspace = true }
-tdigest = "0.2"  # Streaming percentile estimation with O(1) memory
+tdigest = "1.1"  # Streaming percentile estimation with O(1) memory
 parquet = { workspace = true }
 arrow = { workspace = true }
 futures = { workspace = true }
