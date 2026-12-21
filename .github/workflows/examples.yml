@@ -16,6 +16,9 @@ on:
       - ".github/workflows/examples.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
@@ -26,11 +29,13 @@ jobs:
     name: Build lmstore
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked -p lmql-cli --bin lmstore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: lmstore
           path: target/release/lmstore
@@ -64,8 +69,10 @@ jobs:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://127.0.0.1:4318
       SIMLLM_URL: http://127.0.0.1:8081
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: lmstore
           path: bin
@@ -91,9 +98,9 @@ jobs:
             sleep 1
           done
           cat simllm.log lmstore.log; exit 1
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         if: ${{ !endsWith(matrix.example, '-ts') && matrix.example != 'vercel-ai' && matrix.example != 'mastra' }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: ${{ endsWith(matrix.example, '-ts') || matrix.example == 'vercel-ai' || matrix.example == 'mastra' }}
         with:
           node-version: 24
