@@ -4,7 +4,7 @@
 # =============================================================================
 # Web UI Stage (Vue + Vite; embedded into the binary with --features ui)
 # =============================================================================
-FROM node:22-bookworm-slim AS ui
+FROM node:25-bookworm-slim AS ui
 
 WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ./
@@ -15,7 +15,7 @@ RUN npm run build
 # =============================================================================
 # Build Stage
 # =============================================================================
-FROM rust:1.95-bookworm AS builder
+FROM rust:1.99-bookworm AS builder
 
 # Install build dependencies (libclang: bindgen in vortex's custom-labels)
 RUN apt-get update && apt-get install -y \
