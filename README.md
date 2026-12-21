@@ -255,8 +255,14 @@ cd ui && npm ci && npm run typecheck && npm test && npm run build
 
 Screenshots are regenerated from a real server: `scripts/screenshots/run.sh` (terminal captures) and `scripts/screenshots/ui.sh` (web UI, `lmstore eval`, and the VS Code extension with `LMSTORE_SHOT_VSCODE`). They need `uv`, `jq` and a headless Chromium.
 
+### Releasing
+
+1. Move the `[Unreleased]` entries in [CHANGELOG.md](CHANGELOG.md) under a new `## [X.Y.Z] - YYYY-MM-DD` heading, and bump the workspace and `extensions/vscode/package.json` versions (the release checks that the tag matches the extension version).
+2. Tag `vX.Y.Z` on main and push the tag (`git tag vX.Y.Z && git push origin vX.Y.Z`).
+3. The release workflow builds and publishes; the GitHub Release notes are that CHANGELOG.md section. If the section is missing, the release job fails and the crates.io and VS Code publish jobs after it do not run.
+
 ## Contributing, security, licence
 
-Issues and pull requests are welcome; run the checks above before opening one. Report security problems privately through GitHub's "Report a vulnerability", not in a public issue.
+Issues and pull requests are welcome; run the checks above before opening one. Report security problems privately through GitHub's "Report a vulnerability", not in a public issue (see [SECURITY.md](SECURITY.md)).
 
 [Apache-2.0](LICENSE). © Goodput.
