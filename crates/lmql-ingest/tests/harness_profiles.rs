@@ -642,3 +642,46 @@ fn usage_metrics_count_calls_tokens_cost_and_decisions() {
             .count()
     );
 }
+
+#[test]
+fn agent_framework() {
+    let run = spans("agent-framework");
+    let calls = llm_calls(&run);
+    assert_eq!(calls.len(), 2);
+    let mut totals = (0, 0);
+    for call in calls {
+        assert_eq!(
+            text(call, "gen_ai.request.model").as_deref(),
+            Some("fixture")
+        );
+        totals.0 += int(call, "gen_ai.usage.input_tokens").unwrap();
+        totals.1 += int(call, "gen_ai.usage.output_tokens").unwrap();
+    }
+    assert_eq!(totals, (30, 8));
+
+    let agent = run
+        .iter()
+        .find(|s| text(s, "agent.event.kind").as_deref() == Some("agent"))
+        .unwrap();
+    assert_eq!(
+        text(agent, "gen_ai.conversation.id").as_deref(),
+        Some("service-session")
+    );
+    let tool = run
+        .iter()
+        .find(|s| text(s, "agent.event.kind").as_deref() == Some("tool"))
+        .unwrap();
+    assert_eq!(text(tool, "gen_ai.tool.name").as_deref(), Some("double"));
+
+    let usage = metrics("agent-framework");
+    assert_eq!(usage.len(), 2);
+    for (direction, expected) in [("input", 30.0), ("output", 8.0)] {
+        let point = usage
+            .iter()
+            .find(|m| m.metric_type.as_deref() == Some(direction))
+            .unwrap();
+        assert_eq!(point.attributes["agent.metric"], "agent.tokens");
+        assert_eq!(point.count, Some(2));
+        assert_eq!(point.sum, Some(expected));
+    }
+}

@@ -1,0 +1,82 @@
+{
+ "resourceMetrics": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "agent-framework-demo"
+      }
+     }
+    ]
+   },
+   "scopeMetrics": [
+    {
+     "scope": {
+      "name": "agent_framework"
+     },
+     "metrics": [
+      {
+       "name": "gen_ai.client.token.usage",
+       "unit": "{token}",
+       "histogram": {
+        "aggregationTemporality": 2,
+        "dataPoints": [
+         {
+          "attributes": [
+           {
+            "key": "gen_ai.token.type",
+            "value": {
+             "stringValue": "input"
+            }
+           },
+           {
+            "key": "gen_ai.request.model",
+            "value": {
+             "stringValue": "fixture"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000004000000000",
+          "count": "2",
+          "sum": 30,
+          "explicitBounds": [],
+          "bucketCounts": [
+           "2"
+          ]
+         },
+         {
+          "attributes": [
+           {
+            "key": "gen_ai.token.type",
+            "value": {
+             "stringValue": "output"
+            }
+           },
+           {
+            "key": "gen_ai.request.model",
+            "value": {
+             "stringValue": "fixture"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1765000000000000000",
+          "timeUnixNano": "1765000004000000000",
+          "count": "2",
+          "sum": 8,
+          "explicitBounds": [],
+          "bucketCounts": [
+           "2"
+          ]
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
