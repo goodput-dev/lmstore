@@ -273,6 +273,37 @@ FIXTURES["gen-ai-semconv/traces.json"] = traces({"service.name": "agents-app"}, 
 ])
 
 
+# Agent Framework 1.29.0, shaped after a mock chat -> tool -> chat run with
+# sensitive telemetry disabled. The provider-side session ID is on the agent.
+AF = {"service.name": "agent-framework-demo"}
+AF_SCOPE = "agent_framework"
+def af_usage(inputs, outputs):
+    return {"gen_ai.usage.input_tokens": inputs, "gen_ai.usage.output_tokens": outputs}
+
+af_chat = {"gen_ai.operation.name": "chat", "gen_ai.request.model": "fixture",
+           "gen_ai.provider.name": "openai"}
+FIXTURES["agent-framework/traces.json"] = traces(AF, AF_SCOPE, [
+    {"name": "invoke_agent demo", "dur": 4, "attrs": {"gen_ai.operation.name": "invoke_agent",
+        "gen_ai.agent.name": "demo", "gen_ai.conversation.id": "service-session", **af_usage(30, 8)}},
+    {"name": "chat fixture", "kind": 3, "parent": 1, "start": 0.1, "attrs": {**af_chat, **af_usage(11, 5)}},
+    {"name": "execute_tool double", "parent": 1, "start": 1, "attrs": {
+        "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "double"}},
+    {"name": "chat fixture", "kind": 3, "parent": 1, "start": 2, "attrs": {**af_chat, **af_usage(19, 3)}},
+])
+# Two cumulative histogram points describe the same calls, by token type.
+FIXTURES["agent-framework/metrics.json"] = {"resourceMetrics": [{
+    "resource": resource(AF), "scopeMetrics": [{"scope": {"name": AF_SCOPE}, "metrics": [{
+        "name": "gen_ai.client.token.usage", "unit": "{token}", "histogram": {
+            "aggregationTemporality": 2, "dataPoints": [
+                {"attributes": attrs({"gen_ai.token.type": token_type, "gen_ai.request.model": "fixture"}),
+                 "startTimeUnixNano": ts(0), "timeUnixNano": ts(4), "count": "2",
+                 "sum": total, "explicitBounds": [], "bucketCounts": ["2"]}
+                for token_type, total in [("input", 30), ("output", 8)]
+            ]}
+    }]}]
+}]}
+
+
 def main():
     check = "--check" in sys.argv
     stale = []
