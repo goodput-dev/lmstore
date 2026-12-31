@@ -16,7 +16,13 @@
     "Other",
     "Visualization"
   ],
-  "keywords": ["opentelemetry", "llm", "traces", "copilot", "cline"],
+  "keywords": [
+    "opentelemetry",
+    "llm",
+    "traces",
+    "copilot",
+    "cline"
+  ],
   "icon": "media/icon.png",
   "main": "./out/extension.js",
   "activationEvents": [
@@ -44,7 +50,12 @@
         },
         "lmstore.window": {
           "type": "string",
-          "enum": ["1h", "24h", "7d", "30d"],
+          "enum": [
+            "1h",
+            "24h",
+            "7d",
+            "30d"
+          ],
           "default": "24h",
           "description": "How far back the Traces and Sessions views look."
         },
@@ -67,8 +78,14 @@
     },
     "views": {
       "lmstore": [
-        { "id": "lmstore.traces", "name": "Traces" },
-        { "id": "lmstore.sessions", "name": "Agent sessions" }
+        {
+          "id": "lmstore.traces",
+          "name": "Traces"
+        },
+        {
+          "id": "lmstore.sessions",
+          "name": "Agent sessions"
+        }
       ]
     },
     "viewsWelcome": [
@@ -84,28 +101,89 @@
       }
     ],
     "commands": [
-      { "command": "lmstore.connect", "title": "Connect to Server", "category": "LMStore", "icon": "$(plug)" },
-      { "command": "lmstore.disconnect", "title": "Disconnect", "category": "LMStore" },
-      { "command": "lmstore.refresh", "title": "Refresh", "category": "LMStore", "icon": "$(refresh)" },
-      { "command": "lmstore.selectProject", "title": "Select Project", "category": "LMStore" },
-      { "command": "lmstore.connectAgents", "title": "Connect This Editor's Agents", "category": "LMStore", "icon": "$(radio-tower)" },
-      { "command": "lmstore.openInBrowser", "title": "Open in Web UI", "category": "LMStore", "icon": "$(link-external)" },
-      { "command": "lmstore.showDetails", "title": "Show Details", "category": "LMStore" },
-      { "command": "lmstore.copyId", "title": "Copy ID", "category": "LMStore", "icon": "$(copy)" }
+      {
+        "command": "lmstore.connect",
+        "title": "Connect to Server",
+        "category": "LMStore",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "lmstore.disconnect",
+        "title": "Disconnect",
+        "category": "LMStore"
+      },
+      {
+        "command": "lmstore.refresh",
+        "title": "Refresh",
+        "category": "LMStore",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "lmstore.selectProject",
+        "title": "Select Project",
+        "category": "LMStore"
+      },
+      {
+        "command": "lmstore.connectAgents",
+        "title": "Connect This Editor's Agents",
+        "category": "LMStore",
+        "icon": "$(radio-tower)"
+      },
+      {
+        "command": "lmstore.openInBrowser",
+        "title": "Open in Web UI",
+        "category": "LMStore",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "lmstore.showDetails",
+        "title": "Show Details",
+        "category": "LMStore"
+      },
+      {
+        "command": "lmstore.copyId",
+        "title": "Copy ID",
+        "category": "LMStore",
+        "icon": "$(copy)"
+      }
     ],
     "menus": {
       "view/title": [
-        { "command": "lmstore.refresh", "when": "view =~ /^lmstore\\./", "group": "navigation" },
-        { "command": "lmstore.connectAgents", "when": "view =~ /^lmstore\\./", "group": "navigation" }
+        {
+          "command": "lmstore.refresh",
+          "when": "view =~ /^lmstore\\./",
+          "group": "navigation"
+        },
+        {
+          "command": "lmstore.connectAgents",
+          "when": "view =~ /^lmstore\\./",
+          "group": "navigation"
+        }
       ],
       "view/item/context": [
-        { "command": "lmstore.openInBrowser", "when": "viewItem =~ /^(trace|session)$/", "group": "inline" },
-        { "command": "lmstore.copyId", "when": "viewItem =~ /^(trace|session|span)$/" }
+        {
+          "command": "lmstore.openInBrowser",
+          "when": "viewItem =~ /^(trace|session)$/",
+          "group": "inline"
+        },
+        {
+          "command": "lmstore.copyId",
+          "when": "viewItem =~ /^(trace|session|span)$/"
+        }
       ],
       "commandPalette": [
-        { "command": "lmstore.openInBrowser", "when": "false" },
-        { "command": "lmstore.showDetails", "when": "false" },
-        { "command": "lmstore.copyId", "when": "false" }
+        {
+          "command": "lmstore.openInBrowser",
+          "when": "false"
+        },
+        {
+          "command": "lmstore.showDetails",
+          "when": "false"
+        },
+        {
+          "command": "lmstore.copyId",
+          "when": "false"
+        }
       ]
     }
   },
@@ -123,13 +201,13 @@
     "@types/node": "^20.17.0",
     "@types/vscode": "^1.90.0",
     "@vscode/test-electron": "^2.5.2",
-    "@vscode/vsce": "^3.6.0",
+    "@vscode/vsce": "^4.1.1",
     "mocha": "^12.0.3",
     "typescript": "^5.9.0"
   },
   "overrides": {
-    "glob": "^14.0.6",
-    "minimatch": "^11.0.8",
+    "glob": "^15.0.20",
+    "minimatch": "^11.0.25",
     "serialize-javascript": "^7.1.3",
     "css-what": "^8.1.0"
   }
